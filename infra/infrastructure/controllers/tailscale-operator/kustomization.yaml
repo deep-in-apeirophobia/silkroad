@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - helmrepository.yaml
+  - helmrelease.yaml
+  # The OAuth client Secret, SOPS-encrypted by the owner (infra/README.md,
+  # "Create the encrypted secrets"). Uncomment once the file exists.
+  # - operator-oauth.enc.yaml
