@@ -1,0 +1,265 @@
+// Package ap implements the ap command-line tool.
+package ap
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+)
+
+// Exit codes. Agents branch on these, so they are part of the CLI's contract
+// and documented in skill/ap/SKILL.md.
+const (
+	ExitOK        = 0
+	ExitError     = 1 // network, server or unexpected errors; may be retried
+	ExitUsage     = 2 // bad command line; fix the invocation
+	ExitAuth      = 3 // no credentials, or the gateway rejected them (401)
+	ExitForbidden = 4 // 403 or owner action required; do not retry
+)
+
+const usageText = `ap: agent-platform CLI
+
+Agent commands:
+  ap notify [flags] [body...]      send a message (to the owner by default);
+                                   body from args, or stdin if none
+      --channel telegram|email     default: the owner's default channel
+      --to RECIPIENT               owner (default), telegram:<chat_id>, email:<addr>
+      --subject TEXT               email subject
+      --thread-url URL             deep link to your T3 thread
+      --idempotency-key KEY        retries with the same key send once
+  ap whoami                        show your identity and grants
+  ap message status <id>           show a sent message's delivery status
+
+Owner commands (admin key required):
+  ap identity create <name> [--kind agent|admin|ci]
+  ap identity list
+  ap identity revoke <name>
+  ap grant add <identity> --channel CHANNEL --to RECIPIENT
+  ap grant list [--identity NAME]
+  ap grant remove <identity> --channel CHANNEL --to RECIPIENT
+
+Every command accepts --json for machine-readable output.
+
+Environment:
+  AP_GATEWAY_URL    gateway URL (default ` + DefaultGatewayURL + `)
+  AP_API_KEY        API key, used outside the cluster
+  AP_SA_TOKEN_FILE  ServiceAccount token file (default ` + DefaultSATokenFile + `)
+
+Exit codes: 0 ok, 1 error, 2 usage, 3 authentication, 4 permission denied
+(owner action required; do not retry).
+`
+
+type usageError struct{ msg string }
+
+func (e *usageError) Error() string { return e.msg }
+
+func usagef(format string, a ...any) error { return &usageError{fmt.Sprintf(format, a...)} }
+
+// errHelp signals that help was printed and the command should exit 0.
+var errHelp = errors.New("help requested")
+
+type cmd struct {
+	stdin          io.Reader
+	stdout, stderr io.Writer
+	getenv         func(string) string
+	httpClient     *http.Client
+	json           bool
+}
+
+// Run executes ap with args (excluding the program name) and returns the
+// process exit code.
+func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+	return run(args, &cmd{stdin: stdin, stdout: stdout, stderr: stderr, getenv: getenv})
+}
+
+func run(args []string, c *cmd) int {
+	// Accept --json before the command name too.
+	for len(args) > 0 && (args[0] == "--json" || args[0] == "-json") {
+		c.json = true
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		fmt.Fprint(c.stderr, usageText)
+		return ExitUsage
+	}
+	var err error
+	switch name, rest := args[0], args[1:]; name {
+	case "notify":
+		err = c.notify(rest)
+	case "whoami":
+		err = c.whoami(rest)
+	case "message":
+		err = c.sub("message", rest, map[string]func([]string) error{"status": c.messageStatus})
+	case "identity":
+		err = c.sub("identity", rest, map[string]func([]string) error{
+			"create": c.identityCreate, "list": c.identityList, "revoke": c.identityRevoke,
+		})
+	case "grant":
+		err = c.sub("grant", rest, map[string]func([]string) error{
+			"add": c.grantAdd, "list": c.grantList, "remove": c.grantRemove,
+		})
+	case "help", "-h", "--help":
+		fmt.Fprint(c.stdout, usageText)
+		return ExitOK
+	default:
+		err = usagef("unknown command %q (run 'ap help')", name)
+	}
+	return c.report(err)
+}
+
+func (c *cmd) sub(group string, args []string, subs map[string]func([]string) error) error {
+	for len(args) > 0 && (args[0] == "--json" || args[0] == "-json") {
+		c.json = true
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return usagef("ap %s needs a subcommand (run 'ap help')", group)
+	}
+	f, ok := subs[args[0]]
+	if !ok {
+		return usagef("unknown command 'ap %s %s' (run 'ap help')", group, args[0])
+	}
+	return f(args[1:])
+}
+
+// report prints err (if any) in the selected format and maps it to an exit code.
+func (c *cmd) report(err error) int {
+	if err == nil || errors.Is(err, errHelp) {
+		return ExitOK
+	}
+
+	var (
+		apiErr *APIError
+		uErr   *usageError
+		cErr   *configError
+		out    = struct {
+			Error struct {
+				Code          string `json:"code"`
+				Message       string `json:"message"`
+				Status        int    `json:"status,omitempty"`
+				OwnerCommand  string `json:"owner_command,omitempty"`
+				OwnerNotified bool   `json:"owner_notified,omitempty"`
+				Retryable     bool   `json:"retryable"`
+			} `json:"error"`
+			ExitCode int `json:"exit_code"`
+		}{}
+	)
+	e := &out.Error
+	switch {
+	case errors.As(err, &apiErr):
+		e.Code, e.Message, e.Status, e.OwnerCommand = apiErr.Code, apiErr.Message, apiErr.Status, apiErr.OwnerCommand
+		e.OwnerNotified = apiErr.OwnerCommand != ""
+		switch {
+		case apiErr.OwnerCommand != "" || apiErr.Status == http.StatusForbidden:
+			out.ExitCode = ExitForbidden
+		case apiErr.Status == http.StatusUnauthorized:
+			out.ExitCode = ExitAuth
+		default:
+			out.ExitCode = ExitError
+			e.Retryable = apiErr.Status >= 500 || apiErr.Status == http.StatusTooManyRequests
+		}
+	case errors.As(err, &uErr):
+		e.Code, e.Message, out.ExitCode = "usage", uErr.msg, ExitUsage
+	case errors.As(err, &cErr):
+		e.Code, e.Message, out.ExitCode = "no_credentials", cErr.msg, ExitAuth
+	default:
+		e.Code, e.Message, out.ExitCode, e.Retryable = "error", err.Error(), ExitError, true
+	}
+
+	if c.json {
+		c.writeJSON(out)
+		return out.ExitCode
+	}
+
+	w := c.stderr
+	switch {
+	case e.OwnerCommand != "":
+		fmt.Fprintf(w, "ap: permission denied: %s: %s\n", e.Code, e.Message)
+		fmt.Fprintf(w, "The owner must run this command to allow it:\n\n    %s\n\n", e.OwnerCommand)
+		fmt.Fprintln(w, "The owner has been notified with this command. Do not retry; tell your user it is waiting on the owner.")
+	case out.ExitCode == ExitForbidden:
+		fmt.Fprintf(w, "ap: permission denied: %s: %s\n", e.Code, e.Message)
+		fmt.Fprintln(w, "Retrying will not help. Ask the owner if you need this permission.")
+	case apiErr != nil && out.ExitCode == ExitAuth:
+		fmt.Fprintf(w, "ap: authentication failed: %s: %s\n", e.Code, e.Message)
+		fmt.Fprintln(w, "The gateway rejected the credential (AP_API_KEY or ServiceAccount token). Check it; do not retry with the same one.")
+	case apiErr != nil:
+		fmt.Fprintf(w, "ap: gateway error: %s\n", apiErr.Error())
+	case uErr != nil:
+		fmt.Fprintf(w, "ap: %s\n", e.Message)
+	default:
+		fmt.Fprintf(w, "ap: %s\n", e.Message)
+	}
+	return out.ExitCode
+}
+
+func (c *cmd) writeJSON(v any) {
+	enc := json.NewEncoder(c.stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+// writeRaw prints a gateway response body in --json mode, normalised to
+// indented JSON. An empty body (e.g. 204) prints {"ok": true}.
+func (c *cmd) writeRaw(data []byte) {
+	var v any
+	if len(strings.TrimSpace(string(data))) == 0 || json.Unmarshal(data, &v) != nil {
+		v = map[string]bool{"ok": true}
+	}
+	c.writeJSON(v)
+}
+
+// flags returns a FlagSet with --json registered.
+func (c *cmd) flags(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.BoolVar(&c.json, "json", c.json, "print machine-readable JSON")
+	return fs
+}
+
+// parse parses flags that may appear before, between or after positional
+// arguments. Everything after a literal "--" is positional.
+func (c *cmd) parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	var tail []string
+	for i, a := range args {
+		if a == "--" {
+			args, tail = args[:i], args[i+1:]
+			break
+		}
+	}
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprint(c.stdout, usageText)
+				return nil, errHelp
+			}
+			return nil, &usageError{err.Error()}
+		}
+		rest := fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		pos, args = append(pos, rest[0]), rest[1:]
+	}
+	return append(pos, tail...), nil
+}
+
+func (c *cmd) client() (*Client, error) {
+	cfg, err := LoadConfig(c.getenv)
+	if err != nil {
+		return nil, err
+	}
+	return NewClient(cfg, c.httpClient), nil
+}
+
+func exactArgs(cmdName string, pos []string, names ...string) error {
+	if len(pos) != len(names) {
+		return usagef("usage: ap %s <%s>", cmdName, strings.Join(names, "> <"))
+	}
+	return nil
+}
