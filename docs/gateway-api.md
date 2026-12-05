@@ -26,6 +26,10 @@ Failure is `401`. A valid identity lacking permission is `403`.
 that case the gateway also sends the owner a notification containing the
 command, rate-limited to once per identity and command per hour.
 
+`owner_command` must be a runnable `ap` command line. For a missing grant it
+is `ap grant add <identity> --channel <channel> --to <to>`, for example
+`ap grant add sa:agents:builder --channel email --to email:bob@example.com`.
+
 ## POST /v1/messages
 
 Send a message.
@@ -63,10 +67,12 @@ Callers see only their own messages; admin sees all.
 - `POST /v1/identities` `{"name", "kind"}` returns `{"name", "api_key"}`; the
   key is shown once.
 - `DELETE /v1/identities/{name}` revokes.
-- `GET /v1/identities`.
+- `GET /v1/identities` returns
+  `{"identities": [{"name", "kind", "created_at"}]}`.
 - `POST /v1/grants` `{"identity", "channel", "to"}`.
 - `DELETE /v1/grants` same body.
-- `GET /v1/grants?identity=`.
+- `GET /v1/grants?identity=` returns
+  `{"grants": [{"identity", "channel", "to"}]}`; without `identity`, all grants.
 
 ## Health
 
