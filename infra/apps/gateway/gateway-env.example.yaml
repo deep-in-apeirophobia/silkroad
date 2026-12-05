@@ -1,0 +1,27 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# Shape of the gateway's environment Secret (variables from
+# docs/gateway-api.md). The owner creates the real one as gateway-env.enc.yaml,
+# encrypted with SOPS, without writing the plaintext into the repo:
+#
+#   cd infra/apps/gateway
+#   sops edit gateway-env.enc.yaml     # paste this content, fill values, save
+#
+# then uncomment "- gateway-env.enc.yaml" in kustomization.yaml.
+#
+# AP_DB_PATH and AP_EMAIL_PROVIDER are set in deployment.yaml, not here.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gateway-env
+  namespace: agent-platform
+type: Opaque
+stringData:
+  # Hash of the bootstrap admin key; the format is defined by gateway/.
+  AP_ADMIN_KEY_HASH: "REPLACE_ME"
+  AP_OWNER_DEFAULT_CHANNEL: "telegram"
+  AP_OWNER_TELEGRAM_CHAT_ID: "REPLACE_ME"
+  AP_TELEGRAM_BOT_TOKEN: "REPLACE_ME"
+  AP_OWNER_EMAIL: "REPLACE_ME"
+  AP_EMAIL_FROM: "REPLACE_ME"
+  AP_EMAIL_TOKEN: "REPLACE_ME"

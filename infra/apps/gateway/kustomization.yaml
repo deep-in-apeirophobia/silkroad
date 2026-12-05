@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agent-platform
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - rbac.yaml
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
+  - tailnet-ingress.yaml
+  # Gateway environment Secret, SOPS-encrypted by the owner (infra/README.md,
+  # "Create the encrypted secrets"). Uncomment once the file exists.
+  # - gateway-env.enc.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: agent-platform
+images:
+  # PLACEHOLDER: set newName to the GHCR repository the gateway CI pushes to,
+  # and newTag to a released tag (or pin a digest with `digest:`).
+  - name: gateway
+    newName: ghcr.io/REPLACE_ME_OWNER/agent-platform-gateway
+    newTag: REPLACE_ME_TAG
