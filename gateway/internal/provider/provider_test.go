@@ -123,10 +123,21 @@ func TestTelegramNormalizeAddress(t *testing.T) {
 			t.Errorf("%q: %q %v", ok, got, err)
 		}
 	}
-	for _, bad := range []string{"", "abc", "12 3", "@ab", "1;rm -rf"} {
+	for _, bad := range []string{"", "abc", "12 3", "@ab", "1;rm -rf", "0", "0123", "-0123"} {
 		if _, err := tg.NormalizeAddress(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+	if got, _ := tg.NormalizeAddress("@My_Channel"); got != "@my_channel" {
+		t.Errorf("username not lowercased: %q", got)
+	}
+}
+
+func TestTelegramMalformedTokenIsRedacted(t *testing.T) {
+	tg := &Telegram{Token: "123:SECRET%zz", BaseURL: "https://api.telegram.org", Client: http.DefaultClient}
+	_, err := tg.Send(context.Background(), Message{To: "1", Body: "x"})
+	if err == nil || strings.Contains(err.Error(), "SECRET") {
+		t.Fatalf("token leaked or no error: %v", err)
 	}
 }
 

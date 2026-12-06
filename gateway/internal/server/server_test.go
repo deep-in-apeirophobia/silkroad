@@ -771,18 +771,21 @@ func TestGrantRequiredSaysWhetherOwnerWasNotified(t *testing.T) {
 	e := newEnv(t)
 	key := e.identity("builder", "agent")
 	r := e.do("POST", "/v1/messages", key, send("hi", "to", "telegram:555"))
-	if !strings.Contains(r.str("error", "message"), "the owner has been notified") {
+	if !strings.Contains(r.str("error", "message"), "the owner has been notified") ||
+		!strings.Contains(r.raw, `"owner_notified":true`) {
 		t.Errorf("notified: %s", r.raw)
 	}
 	// Rate limited: the earlier notice still counts as notified.
 	r = e.do("POST", "/v1/messages", key, send("hi", "to", "telegram:555"))
-	if !strings.Contains(r.str("error", "message"), "the owner has been notified") {
+	if !strings.Contains(r.str("error", "message"), "the owner has been notified") ||
+		!strings.Contains(r.raw, `"owner_notified":true`) {
 		t.Errorf("rate limited: %s", r.raw)
 	}
 	// No owner channel: say so instead of claiming a notice.
 	e.srv.cfg.DefaultChannel = ""
 	r = e.do("POST", "/v1/messages", key, send("hi", "to", "telegram:556"))
-	if r.code != 403 || !strings.Contains(r.str("error", "message"), "could not notify the owner") {
+	if r.code != 403 || !strings.Contains(r.str("error", "message"), "could not notify the owner") ||
+		!strings.Contains(r.raw, `"owner_notified":false`) || r.str("error", "owner_command") == "" {
 		t.Errorf("not notified: %d %s", r.code, r.raw)
 	}
 	if notices, _ := e.st.CountQueued(context.Background()); notices != 1 {
@@ -865,5 +868,33 @@ func TestShutdownDoesNotAbortInFlightSend(t *testing.T) {
 	e.do("POST", "/v1/messages", key, send("x", "to", "telegram:9"))
 	if n := e.srv.ProcessDue(ctx); n != 0 {
 		t.Fatalf("processed %d after shutdown", n)
+	}
+}
+
+// ---- council round 2 fixes ----
+
+func TestReplayAfterCrashReportsFailure(t *testing.T) {
+	e := newEnv(t)
+	builderKey := e.identity("builder", "agent")
+	req := messageRequest{Body: "important", IdempotencyKey: "deploy-7"}
+	// The first request stored the message and died mid-send: no response.
+	m := store.Message{
+		ID: "msg_crashed", Identity: "builder", Channel: "telegram", Recipient: "owner",
+		Address: ownerChat, ToOwner: true, Body: req.Body, Status: store.StatusQueued,
+		NextAttemptAt: e.clock, IdempotencyKey: req.IdempotencyKey, RequestHash: requestHash(req),
+	}
+	if err := e.st.InsertMessage(context.Background(), m, e.clock); err != nil {
+		t.Fatal(err)
+	}
+	// The background sender takes over and the provider refuses for good.
+	e.tg.fail = []error{provider.Permanentf("telegram: HTTP 403: bot was blocked by the user")}
+	e.srv.ProcessDue(context.Background())
+
+	r := e.do("POST", "/v1/messages", builderKey, send("important", "idempotency_key", "deploy-7"))
+	if r.code != 422 || r.str("error", "code") != "delivery_failed" || !strings.Contains(r.str("error", "message"), "blocked") {
+		t.Fatalf("replay of failed message: %d %s", r.code, r.raw)
+	}
+	if len(e.tg.messages()) != 0 {
+		t.Fatal("replay resent the message")
 	}
 }

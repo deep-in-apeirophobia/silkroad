@@ -66,8 +66,9 @@ default channel with no owner address.
 ## In the cluster
 
 - ServiceAccount tokens are checked with TokenReview, audience
-  `agent-platform-gateway`. The gateway's own ServiceAccount needs to create
-  `tokenreviews`: bind it to the ClusterRole `system:auth-delegator`.
+  `agent-platform-gateway`. The gateway's own ServiceAccount needs `create`
+  on `tokenreviews` (`authentication.k8s.io`) and nothing else; infra grants
+  exactly that in `infra/apps/gateway/rbac.yaml`.
 - Agents mount a projected token with that audience and send it as the
   bearer token. Their identity is `sa:<namespace>:<serviceaccount>`.
 - The image runs as uid 65532. Mount a writable volume at `/data` (for

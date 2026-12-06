@@ -34,12 +34,18 @@ func NewTelegram(token string) *Telegram {
 
 func (t *Telegram) Channel() string { return "telegram" }
 
-// Numeric chat ids (negative for groups) or @channelusername.
-var telegramChat = regexp.MustCompile(`^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$`)
+// Numeric chat ids (negative for groups, no leading zeros) or
+// @channelusername.
+var telegramChat = regexp.MustCompile(`^(-?[1-9][0-9]{0,19}|@[A-Za-z][A-Za-z0-9_]{4,31})$`)
 
+// NormalizeAddress lowercases @usernames, which Telegram matches without
+// regard to case, so each chat has one spelling in grants.
 func (t *Telegram) NormalizeAddress(addr string) (string, error) {
 	if !telegramChat.MatchString(addr) {
 		return "", fmt.Errorf("invalid telegram chat id %q: want a numeric id or @channelname", addr)
+	}
+	if strings.HasPrefix(addr, "@") {
+		addr = strings.ToLower(addr)
 	}
 	return addr, nil
 }
@@ -79,7 +85,8 @@ func (t *Telegram) Send(ctx context.Context, m Message) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		strings.TrimRight(base, "/")+"/bot"+t.Token+"/sendMessage", bytes.NewReader(payload))
 	if err != nil {
-		return "", Permanentf("telegram: %v", err)
+		// The error quotes the URL, which holds the bot token.
+		return "", Permanentf("telegram: %s", redact(err.Error(), t.Token))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := t.Client.Do(req)

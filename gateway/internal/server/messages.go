@@ -61,9 +61,10 @@ type target struct {
 }
 
 type httpErr struct {
-	status       int
-	code, msg    string
-	ownerCommand string
+	status        int
+	code, msg     string
+	ownerCommand  string
+	ownerNotified bool
 }
 
 func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +102,11 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e := s.checkPermission(ctx, id, t); e != nil {
-		writeError(w, e.status, e.code, e.msg, e.ownerCommand)
+		if e.ownerCommand != "" {
+			writeOwnerCommandError(w, e.status, e.code, e.msg, e.ownerCommand, e.ownerNotified)
+		} else {
+			writeError(w, e.status, e.code, e.msg, "")
+		}
 		return
 	}
 
@@ -144,7 +149,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		// 422, not 5xx: the provider refused this message for good, so the
 		// caller must not retry it (the CLI treats 5xx as retryable).
 		code = http.StatusUnprocessableEntity
-		body = errorBody("delivery_failed", fmt.Sprintf("%s (message %s)", errMsg, m.ID), "")
+		body = deliveryFailedBody(m.ID, errMsg)
 	} else {
 		code = http.StatusAccepted
 		body, _ = json.Marshal(messageResponse{ID: m.ID, Status: status})
@@ -166,8 +171,18 @@ func (s *Server) replay(w http.ResponseWriter, m store.Message, reqHash string) 
 		writeRaw(w, m.ResponseCode, []byte(m.ResponseBody))
 		return
 	}
-	// The first request is still sending.
+	// No stored response: the first request is still sending, or it died
+	// before answering and the background sender took over. Answer from the
+	// message's current state, as the first request would have.
+	if m.Status == store.StatusFailed {
+		writeRaw(w, http.StatusUnprocessableEntity, deliveryFailedBody(m.ID, m.Error))
+		return
+	}
 	writeJSON(w, http.StatusAccepted, messageResponse{ID: m.ID, Status: m.Status})
+}
+
+func deliveryFailedBody(id, errMsg string) []byte {
+	return errorBody("delivery_failed", fmt.Sprintf("%s (message %s)", errMsg, id), "")
 }
 
 func requestHash(r messageRequest) string {
@@ -278,10 +293,11 @@ func (s *Server) checkPermission(ctx context.Context, id auth.Identity, t target
 		msg += "the gateway could not notify the owner, so pass the command on yourself."
 	}
 	return &httpErr{
-		status:       http.StatusForbidden,
-		code:         "grant_required",
-		msg:          msg,
-		ownerCommand: cmd,
+		status:        http.StatusForbidden,
+		code:          "grant_required",
+		msg:           msg,
+		ownerCommand:  cmd,
+		ownerNotified: notified,
 	}
 }
 

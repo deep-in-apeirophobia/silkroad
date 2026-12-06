@@ -27,8 +27,11 @@ The bootstrap admin from `AP_ADMIN_KEY_HASH` is the identity `admin`.
 ```
 
 `owner_command` is present when the owner can fix it by running a command. In
-that case the gateway also sends the owner a notification containing the
+that case the gateway also queues a notification to the owner containing the
 command, rate-limited to once per identity and command per hour.
+`owner_notified` (boolean, present with `owner_command`) says whether such a
+notice was queued, now or earlier in the hour. When it is `false` (no owner
+channel configured, or a storage error), pass the command on yourself.
 
 `owner_command` must be a runnable `ap` command line. For a missing grant it
 is `ap grant add <identity> --channel <channel> --to <to>`, for example

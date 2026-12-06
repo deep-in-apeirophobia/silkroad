@@ -209,11 +209,21 @@ type apiError struct {
 	Code         string `json:"code"`
 	Message      string `json:"message"`
 	OwnerCommand string `json:"owner_command,omitempty"`
+	// OwnerNotified accompanies owner_command: whether a notice with the
+	// command was queued for the owner (now or within the last hour).
+	OwnerNotified *bool `json:"owner_notified,omitempty"`
 }
 
 func errorBody(code, msg, ownerCmd string) []byte {
 	b, _ := json.Marshal(map[string]apiError{"error": {Code: code, Message: msg, OwnerCommand: ownerCmd}})
 	return b
+}
+
+func writeOwnerCommandError(w http.ResponseWriter, status int, code, msg, ownerCmd string, notified bool) {
+	b, _ := json.Marshal(map[string]apiError{"error": {
+		Code: code, Message: msg, OwnerCommand: ownerCmd, OwnerNotified: &notified,
+	}})
+	writeRaw(w, status, b)
 }
 
 func writeError(w http.ResponseWriter, status int, code, msg, ownerCmd string) {
