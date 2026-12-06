@@ -12,6 +12,7 @@ import (
 	"net/mail"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -58,6 +59,8 @@ func hashKey(args []string) int {
 	fmt.Printf("AP_API_KEY=%s\nAP_ADMIN_KEY_HASH=%s\n", key, auth.HashKey(key))
 	return 0
 }
+
+var telegramToken = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`)
 
 type config struct {
 	listen         string
@@ -109,6 +112,12 @@ func run(log *slog.Logger) error {
 	providers := provider.Registry{}
 	owner := map[string]string{}
 	if cfg.telegramToken != "" {
+		// Bot tokens look like 123456:ABC-def_789. Reject anything else at
+		// startup: a mis-pasted token (stray quotes, whitespace) would be
+		// URL-escaped in error text, where redaction can't find it.
+		if !telegramToken.MatchString(cfg.telegramToken) {
+			return errors.New("AP_TELEGRAM_BOT_TOKEN is malformed: want <digits>:<letters, digits, _ or ->")
+		}
 		tg := provider.NewTelegram(cfg.telegramToken)
 		providers.Add(tg)
 		if cfg.ownerChat != "" {
