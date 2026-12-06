@@ -1,0 +1,17 @@
+# In-cluster address used by the `ap` CLI's default:
+#   http://gateway.agent-platform.svc.cluster.local:8080
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/name: gateway
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

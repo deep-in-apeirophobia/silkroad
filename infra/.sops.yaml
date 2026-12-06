@@ -1,0 +1,14 @@
+# SOPS rules for secrets under infra/. sops finds this file by walking up from
+# the CURRENT DIRECTORY, so run sops from a directory inside infra/.
+#
+# Encrypted Secret manifests are named *.enc.yaml. Only data/stringData values
+# are encrypted; metadata stays readable so Flux and reviewers can see what the
+# object is.
+#
+# PLACEHOLDER: replace the recipient with the owner's age PUBLIC key (the
+# "public key: age1..." line printed by age-keygen). The private key never
+# enters the repo; a copy lives in the cluster as flux-system/sops-age.
+creation_rules:
+  - path_regex: \.enc\.yaml$
+    encrypted_regex: ^(data|stringData)$
+    age: REPLACE_ME_WITH_OWNER_AGE_PUBLIC_KEY

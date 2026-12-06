@@ -1,0 +1,19 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# Shape of the Secret the Tailscale operator reads. The owner creates the real
+# one as operator-oauth.enc.yaml, encrypted with SOPS, without ever writing
+# the plaintext into the repo:
+#
+#   cd infra/infrastructure/controllers/tailscale-operator
+#   sops edit operator-oauth.enc.yaml     # paste this content, fill values, save
+#
+# then uncomment "- operator-oauth.enc.yaml" in kustomization.yaml.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: operator-oauth
+  namespace: tailscale
+type: Opaque
+stringData:
+  client_id: "REPLACE_ME"
+  client_secret: "REPLACE_ME"

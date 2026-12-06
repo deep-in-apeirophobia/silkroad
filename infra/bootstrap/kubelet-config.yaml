@@ -1,0 +1,16 @@
+# Kubelet config file referenced from k3s-config.yaml (kubelet-arg config=...).
+# Installed to /etc/rancher/k3s/kubelet-config.yaml by node-bootstrap.sh.
+#
+# Only swap-related settings live here: they have no command-line flag.
+# Everything else is a kubelet-arg in k3s-config.yaml.
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+# The node has zram swap; do not refuse to start because of it.
+failSwapOn: false
+memorySwap:
+  # LimitedSwap: only Burstable pods may swap, each in proportion to its memory
+  # request. Guaranteed pods and system-critical pods never swap. Pod memory
+  # limits still cap RAM + swap together, so the memory budget in DESIGN.md is
+  # still enforced by limits. Set to NoSwap to keep pods out of swap entirely
+  # (zram then only absorbs host processes).
+  swapBehavior: LimitedSwap

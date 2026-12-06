@@ -28,9 +28,11 @@ The bootstrap admin from `AP_ADMIN_KEY_HASH` is the identity `admin`.
 
 `owner_command` is present when the owner can fix it by running a command. In
 that case the gateway also sends the owner a notification containing the
-command, rate-limited to once per identity and command per hour. For a
-missing grant the command is
-`ap grant add <identity> --channel <channel> --to <channel>:<address>`.
+command, rate-limited to once per identity and command per hour.
+
+`owner_command` must be a runnable `ap` command line. For a missing grant it
+is `ap grant add <identity> --channel <channel> --to <to>`, for example
+`ap grant add sa:agents:builder --channel email --to email:bob@example.com`.
 
 Other codes: `invalid_request` and `channel_unavailable` (`400`), `forbidden`
 (`403`), `not_found` (`404`), `conflict` and `idempotency_conflict` (`409`),
@@ -88,7 +90,7 @@ Callers see only their own messages; admin sees all.
   `sa:<namespace>:<serviceaccount>`.
 - `DELETE /v1/grants` same body: `204`.
 - `GET /v1/grants?identity=` returns `{"grants": [{"identity", "channel",
-  "to"}]}`.
+  "to"}]}`; without `identity`, all grants.
 
 ## Health
 

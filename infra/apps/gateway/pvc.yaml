@@ -1,0 +1,17 @@
+# SQLite file for the gateway. local-path (bundled with k3s) stores it under
+# /var/lib/rancher/k3s/storage on the node. local-path does not enforce the
+# size; it is a statement of intent. The nightly offsite copy of this file
+# (DESIGN.md) is a later step.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gateway-data
+  labels:
+    app.kubernetes.io/name: gateway
+spec:
+  storageClassName: local-path
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

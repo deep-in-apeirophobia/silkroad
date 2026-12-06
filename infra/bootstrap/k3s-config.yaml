@@ -1,0 +1,36 @@
+# /etc/rancher/k3s/config.yaml for the single agent-platform node.
+# Installed by node-bootstrap.sh. Keys mirror k3s server flags.
+#
+# Deliberately NOT set:
+#   - disable: [traefik]        -> the bundled Traefik is kept (public ingress, later steps).
+#   - disable-network-policy    -> k3s's embedded NetworkPolicy controller stays on;
+#                                  later steps rely on it (cluster-untrusted isolation).
+#   - flannel-backend: none     -> bundled flannel stays.
+
+write-kubeconfig-mode: "0600"
+
+# Encrypt Secret objects at rest in the k3s datastore.
+secrets-encryption: true
+
+# Kubelet tuning for an 8 GB / 8 core node. Flags given here are appended after
+# k3s's own defaults, so they win.
+kubelet-arg:
+  # Swap settings (failSwapOn, memorySwap.swapBehavior) only exist in the
+  # kubelet config file, so they live there.
+  - "config=/etc/rancher/k3s/kubelet-config.yaml"
+  # Memory held back from pods. The k3s server process (apiserver, controller
+  # manager, scheduler, kine/SQLite, containerd) runs outside pods; ~640Mi
+  # covers it on a quiet single node. sshd, journald, tailscaled etc. get 256Mi.
+  - "kube-reserved=cpu=250m,memory=640Mi,ephemeral-storage=5Gi"
+  - "system-reserved=cpu=250m,memory=256Mi,ephemeral-storage=5Gi"
+  # Evict before the kernel OOM killer has to act.
+  - "eviction-hard=memory.available<256Mi,nodefs.available<10%,imagefs.available<10%,nodefs.inodesFree<5%"
+  - "eviction-soft=memory.available<512Mi"
+  - "eviction-soft-grace-period=memory.available=1m30s"
+  - "eviction-max-pod-grace-period=60"
+  # Keep container logs bounded (VictoriaLogs ingests them in a later step).
+  - "container-log-max-size=10Mi"
+  - "container-log-max-files=3"
+  # Do not leave dead images around on a single node.
+  - "image-gc-high-threshold=80"
+  - "image-gc-low-threshold=70"

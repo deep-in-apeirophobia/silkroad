@@ -1,0 +1,17 @@
+# Default settings for every proxy pod the Tailscale operator creates
+# (selected by proxyConfig.defaultProxyClass in the operator HelmRelease).
+# Proxies count against the ~2 GB platform memory budget in DESIGN.md.
+apiVersion: tailscale.com/v1alpha1
+kind: ProxyClass
+metadata:
+  name: default
+spec:
+  statefulSet:
+    pod:
+      tailscaleContainer:
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi

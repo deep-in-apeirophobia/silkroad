@@ -1,0 +1,35 @@
+# Exposes the gateway on the tailnet only, as https://gateway.<tailnet>.ts.net
+# (MagicDNS + HTTPS certificates must be enabled on the tailnet). The Tailscale
+# operator runs a proxy pod for it; nothing is published on the node's public
+# IP and Traefik is not involved.
+#
+# Only /v1 and /healthz are routed: /metrics is cluster-internal per
+# docs/gateway-api.md.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gateway-tailnet
+  labels:
+    app.kubernetes.io/name: gateway
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - gateway
+  rules:
+    - http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  name: http
+          - path: /healthz
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  name: http

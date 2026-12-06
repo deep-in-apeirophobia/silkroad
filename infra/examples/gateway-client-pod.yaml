@@ -1,0 +1,51 @@
+# EXAMPLE ONLY. Not applied by Flux.
+#
+# How any in-cluster workload authenticates to the gateway: a projected
+# ServiceAccount token with audience "agent-platform-gateway", mounted at
+# /var/run/secrets/agent-platform/token. The kubelet refreshes the file before
+# it expires; read it on every request rather than caching it.
+#
+# The gateway sees this identity as sa:<namespace>:<serviceaccount>, here
+# sa:example:example-agent, kind agent.
+#
+# The default API token is not mounted: the token below is only good for the
+# gateway (audience-bound), not for the Kubernetes API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: example-agent
+  namespace: example
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: example-agent
+  namespace: example
+spec:
+  serviceAccountName: example-agent
+  automountServiceAccountToken: false
+  containers:
+    - name: agent
+      image: ghcr.io/REPLACE_ME_OWNER/some-agent:REPLACE_ME_TAG
+      # `ap` defaults to http://gateway.agent-platform.svc.cluster.local:8080
+      # and reads the token from the path below.
+      volumeMounts:
+        - name: agent-platform-token
+          mountPath: /var/run/secrets/agent-platform
+          readOnly: true
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          memory: 64Mi
+  volumes:
+    - name: agent-platform-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: agent-platform-gateway
+              # Minimum allowed is 600. The kubelet rotates at 80% of this.
+              expirationSeconds: 3600
+              path: token
