@@ -37,11 +37,11 @@ func (t *Telegram) Channel() string { return "telegram" }
 // Numeric chat ids (negative for groups) or @channelusername.
 var telegramChat = regexp.MustCompile(`^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$`)
 
-func (t *Telegram) ValidateAddress(addr string) error {
+func (t *Telegram) NormalizeAddress(addr string) (string, error) {
 	if !telegramChat.MatchString(addr) {
-		return fmt.Errorf("invalid telegram chat id %q: want a numeric id or @channelname", addr)
+		return "", fmt.Errorf("invalid telegram chat id %q: want a numeric id or @channelname", addr)
 	}
-	return nil
+	return addr, nil
 }
 
 type telegramResponse struct {
@@ -61,9 +61,15 @@ func (t *Telegram) Send(ctx context.Context, m Message) (string, error) {
 	if m.Subject != "" {
 		text = m.Subject + "\n\n" + text
 	}
+	// Shorten the text, never the link: the link is how the owner replies.
+	suffix := ""
+	if m.Link != "" {
+		suffix = "\n\nThread: " + m.Link
+	}
+	text = truncateUTF16(text, telegramMaxText-len(utf16.Encode([]rune(suffix)))) + suffix
 	payload, _ := json.Marshal(map[string]any{
 		"chat_id":                  m.To,
-		"text":                     truncateUTF16(text, telegramMaxText),
+		"text":                     text,
 		"disable_web_page_preview": true,
 	})
 	base := t.BaseURL
@@ -84,9 +90,14 @@ func (t *Telegram) Send(ctx context.Context, m Message) (string, error) {
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var tr telegramResponse
-	_ = json.Unmarshal(data, &tr)
-	if resp.StatusCode == http.StatusOK && tr.OK {
+	decodeErr := json.Unmarshal(data, &tr)
+	if resp.StatusCode == http.StatusOK && decodeErr == nil && tr.OK {
 		return strconv.FormatInt(tr.Result.MessageID, 10), nil
+	}
+	if resp.StatusCode == http.StatusOK {
+		// Unreadable success response: we can't tell whether it was sent.
+		// Retry; at-least-once beats silently losing the message.
+		return "", Transientf("telegram: HTTP 200 with unreadable response: %s", truncate(string(data), 200))
 	}
 	desc := tr.Description
 	if desc == "" {

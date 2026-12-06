@@ -116,16 +116,55 @@ func TestTelegramTruncatesLongText(t *testing.T) {
 	}
 }
 
-func TestTelegramValidateAddress(t *testing.T) {
+func TestTelegramNormalizeAddress(t *testing.T) {
 	tg := NewTelegram("x")
 	for _, ok := range []string{"123", "-1001234567890", "@my_channel"} {
-		if err := tg.ValidateAddress(ok); err != nil {
-			t.Errorf("%q: %v", ok, err)
+		if got, err := tg.NormalizeAddress(ok); err != nil || got != ok {
+			t.Errorf("%q: %q %v", ok, got, err)
 		}
 	}
 	for _, bad := range []string{"", "abc", "12 3", "@ab", "1;rm -rf"} {
-		if err := tg.ValidateAddress(bad); err == nil {
+		if _, err := tg.NormalizeAddress(bad); err == nil {
 			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestTelegramLongTextKeepsLink(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&got)
+		io.WriteString(w, `{"ok":true,"result":{"message_id":1}}`)
+	}))
+	defer srv.Close()
+	tg := &Telegram{Token: "t", BaseURL: srv.URL, Client: srv.Client()}
+	link := "https://t3.example/thread/42"
+	if _, err := tg.Send(context.Background(), Message{To: "1", Body: strings.Repeat("x", 5000), Link: link}); err != nil {
+		t.Fatal(err)
+	}
+	text := got["text"].(string)
+	if n := len(utf16.Encode([]rune(text))); n > telegramMaxText {
+		t.Fatalf("text is %d units", n)
+	}
+	if !strings.HasSuffix(text, "\n\nThread: "+link) || !strings.Contains(text, "[truncated]") {
+		t.Fatalf("link lost or not truncated: ...%s", text[len(text)-80:])
+	}
+}
+
+func TestUnreadableSuccessIsTransient(t *testing.T) {
+	for _, body := range []string{``, `{"ok":tr`, `<html>proxy</html>`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, body)
+		}))
+		tg := &Telegram{Token: "t", BaseURL: srv.URL, Client: srv.Client()}
+		_, terr := tg.Send(context.Background(), Message{To: "1", Body: "x"})
+		pm := &Postmark{Token: "t", From: "a@example.com", BaseURL: srv.URL, Client: srv.Client()}
+		_, perr := pm.Send(context.Background(), Message{To: "b@example.com", Body: "x"})
+		srv.Close()
+		for name, err := range map[string]error{"telegram": terr, "postmark": perr} {
+			if err == nil || IsPermanent(err) {
+				t.Errorf("%s, 200 %q: want transient error, got %v", name, body, err)
+			}
 		}
 	}
 }
@@ -145,14 +184,14 @@ func TestPostmarkSend(t *testing.T) {
 	defer srv.Close()
 
 	pm := &Postmark{Token: "pm-token", From: "Agents <agents@example.com>", BaseURL: srv.URL, Client: srv.Client()}
-	id, err := pm.Send(context.Background(), Message{To: "owner@example.com", Subject: "Hi", Body: "text"})
+	id, err := pm.Send(context.Background(), Message{To: "owner@example.com", Subject: "Hi", Body: "text", Link: "https://t3.example/t/1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if id != "b7bc2f4a-e38e-4336-af7d-e6c392c2f817" {
 		t.Errorf("id %q", id)
 	}
-	want := postmarkRequest{From: "Agents <agents@example.com>", To: "owner@example.com", Subject: "Hi", TextBody: "text", MessageStream: "outbound"}
+	want := postmarkRequest{From: "Agents <agents@example.com>", To: "owner@example.com", Subject: "Hi", TextBody: "text\n\nThread: https://t3.example/t/1", MessageStream: "outbound"}
 	if got != want {
 		t.Errorf("payload %+v", got)
 	}
@@ -183,14 +222,23 @@ func TestPostmarkErrors(t *testing.T) {
 	}
 }
 
-func TestValidateEmail(t *testing.T) {
-	for _, ok := range []string{"a@example.com", "first.last+tag@sub.example.org"} {
-		if err := ValidateEmail(ok); err != nil {
-			t.Errorf("%q: %v", ok, err)
+func TestNormalizeEmail(t *testing.T) {
+	for in, want := range map[string]string{
+		"a@example.com":                  "a@example.com",
+		"First.Last+tag@Sub.Example.org": "first.last+tag@sub.example.org",
+		"x_y%z@a-b.co":                   "x_y%z@a-b.co",
+	} {
+		if got, err := NormalizeEmail(in); err != nil || got != want {
+			t.Errorf("%q: got %q %v, want %q", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "nope", "A <a@example.com>", "<a@example.com>", "a@example.com; rm -rf /", "$(x)@example.com"} {
-		if err := ValidateEmail(bad); err == nil {
+	for _, bad := range []string{
+		"", "nope", "A <a@example.com>", "<a@example.com>", "a@example.com; rm -rf /", "$(x)@example.com",
+		"a*@example.com", "a?@example.com", "a!-1@example.com", "{a,b}@example.com", "~a@example.com",
+		"bob\u202e@example.com", "bob\u200b@example.com", "bob@\u0435xample.com", "a..b@example.com",
+		"a@localhost", "a@-example.com", ".a@example.com",
+	} {
+		if _, err := NormalizeEmail(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}

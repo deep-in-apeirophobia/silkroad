@@ -112,10 +112,11 @@ func run(log *slog.Logger) error {
 		tg := provider.NewTelegram(cfg.telegramToken)
 		providers.Add(tg)
 		if cfg.ownerChat != "" {
-			if err := tg.ValidateAddress(cfg.ownerChat); err != nil {
+			addr, err := tg.NormalizeAddress(cfg.ownerChat)
+			if err != nil {
 				return fmt.Errorf("AP_OWNER_TELEGRAM_CHAT_ID: %w", err)
 			}
-			owner["telegram"] = cfg.ownerChat
+			owner["telegram"] = addr
 		}
 	}
 	if cfg.emailToken != "" {
@@ -130,10 +131,11 @@ func run(log *slog.Logger) error {
 			return fmt.Errorf("AP_EMAIL_PROVIDER %q is not supported (want postmark)", cfg.emailProvider)
 		}
 		if cfg.ownerEmail != "" {
-			if err := provider.ValidateEmail(cfg.ownerEmail); err != nil {
+			addr, err := provider.NormalizeEmail(cfg.ownerEmail)
+			if err != nil {
 				return fmt.Errorf("AP_OWNER_EMAIL: %w", err)
 			}
-			owner["email"] = cfg.ownerEmail
+			owner["email"] = addr
 		}
 	}
 	defaultChannel := cfg.defaultChannel

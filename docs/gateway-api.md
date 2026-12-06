@@ -34,9 +34,10 @@ command, rate-limited to once per identity and command per hour.
 is `ap grant add <identity> --channel <channel> --to <to>`, for example
 `ap grant add sa:agents:builder --channel email --to email:bob@example.com`.
 
-Other codes: `invalid_request` and `channel_unavailable` (`400`), `forbidden`
-(`403`), `not_found` (`404`), `conflict` and `idempotency_conflict` (`409`),
-`delivery_failed` (`502`), `unavailable` (`503`), `internal` (`500`).
+Other codes: `invalid_request` and `channel_unavailable` (`400`),
+`unauthorized` (`401`), `forbidden` (`403`), `not_found` (`404`), `conflict`
+and `idempotency_conflict` (`409`), `delivery_failed` (`422`), `unavailable`
+(`503`), `internal` (`500`). `5xx` responses are worth retrying; `4xx` are not.
 
 ## POST /v1/messages
 
@@ -56,17 +57,22 @@ Send a message.
 - `channel`: `telegram` | `email`. Omitted means the owner's default channel.
 - `to`: `owner` (default) or a recipient the identity has a grant for
   (`telegram:<chat_id>`, `email:<address>`). Without a grant: `403
-  grant_required`.
+  grant_required`. Email addresses are plain ASCII and compared
+  case-insensitively.
+- Limits: `body` up to 32 KiB, `subject` up to 256 bytes on one line,
+  `thread_url` an `http(s)` URL up to 2048 bytes. Telegram shortens text over
+  its 4096-character limit but always keeps the `thread_url`.
 - Anyone may message the owner, on any configured channel. `admin` identities
   may message anyone without a grant.
 - Response `202`: `{"id": "msg_...", "status": "sent" | "queued"}`. `queued`
   means the first attempt hit a temporary error; the gateway retries in the
   background (track it with GET). If the provider rejects the message
-  outright, the response is `502 delivery_failed` and the message is stored
-  as `failed`.
+  outright, the response is `422 delivery_failed` and the message is stored
+  as `failed`; do not retry it. Delivery is at-least-once.
 - A repeated `idempotency_key` from the same identity returns the original
   response. The same key with a different request is `409
-  idempotency_conflict`. Refused requests (`4xx`) are not remembered.
+  idempotency_conflict`. Requests refused before a message is created
+  (`400`, `403`) are not remembered.
 
 ## GET /v1/messages/{id}
 
@@ -82,6 +88,8 @@ Callers see only their own messages; admin sees all.
 - `POST /v1/identities` `{"name", "kind"}` returns `201` `{"name", "kind",
   "created_at", "api_key"}`; the key is shown once.
 - `DELETE /v1/identities/{name}` revokes (and drops its grants): `204`.
+  `sa:` identities can't be revoked here (`400`): delete the ServiceAccount, or
+  remove its grants with `DELETE /v1/grants`.
 - `GET /v1/identities` returns `{"identities": [{"name", "kind",
   "created_at"}]}`.
 - `POST /v1/grants` `{"identity", "channel", "to"}` returns `201` with the

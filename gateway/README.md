@@ -81,12 +81,19 @@ default channel with no owner address.
 - Messages to the owner are sent at once. A temporary provider error leaves
   the message `queued`, and a background sender retries it with backoff
   (30 s doubling to 30 min, 6 attempts in total). A permanent error, such as
-  an unknown chat or a blocked bot, marks it `failed` and returns `502`.
-- Messages to the owner are labelled with the sending identity. The
-  `thread_url` is appended as `Thread: <url>`.
+  an unknown chat or a blocked bot, marks it `failed` and returns `422`,
+  so clients don't retry it. Delivery is at-least-once: a crash between the
+  provider accepting a message and the gateway recording it means a resend.
+- On shutdown the sender finishes the send in progress and stops; anything
+  it had claimed but not sent is retried after its 2-minute lease.
+- Messages to the owner are labelled with the sending identity. Providers
+  append the `thread_url` as `Thread: <url>`.
 - Telegram text is sent without `parse_mode`. Markdown shows as written,
   which avoids Telegram rejecting messages it cannot parse. Text longer than
-  Telegram's 4096-character limit is truncated.
+  Telegram's 4096-character limit is truncated, keeping the thread link.
+- Email addresses must be plain ASCII and are stored lowercased. They appear
+  in `owner_command`, which the owner pastes into a shell, so anything a
+  shell could expand is rejected.
 - A `grant_required` refusal queues a notice to the owner containing the
   `owner_command`, at most once per identity and command per hour.
 

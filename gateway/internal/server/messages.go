@@ -141,7 +141,9 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	var code int
 	var body []byte
 	if status == store.StatusFailed {
-		code = http.StatusBadGateway
+		// 422, not 5xx: the provider refused this message for good, so the
+		// caller must not retry it (the CLI treats 5xx as retryable).
+		code = http.StatusUnprocessableEntity
 		body = errorBody("delivery_failed", fmt.Sprintf("%s (message %s)", errMsg, m.ID), "")
 	} else {
 		code = http.StatusAccepted
@@ -236,7 +238,8 @@ func (s *Server) resolveTarget(channel, to string) (target, *httpErr) {
 	if !ok {
 		return bad("channel_unavailable", fmt.Sprintf("channel %q is not configured on the gateway", channel))
 	}
-	if err := p.ValidateAddress(addr); err != nil {
+	addr, err := p.NormalizeAddress(addr)
+	if err != nil {
 		return bad("invalid_request", err.Error())
 	}
 	return target{
@@ -264,43 +267,42 @@ func (s *Server) checkPermission(ctx context.Context, id auth.Identity, t target
 	}
 	s.mGrantRequired.Inc()
 	cmd := grantCommand(id.Name, t.channel, t.recipient)
-	s.notifyOwner(ctx, id.Name, cmd,
+	notified := s.notifyOwner(ctx, id.Name, cmd,
 		fmt.Sprintf("Grant requested by %s", id.Name),
 		fmt.Sprintf("%s tried to send a %s message to %s and was refused: it may message only you.\n\nTo allow it, run:\n\n%s",
 			id.Name, t.channel, t.recipient, cmd))
+	msg := fmt.Sprintf("%s may not message %s on %s. Ask the owner to run the owner_command; ", id.Name, t.recipient, t.channel)
+	if notified {
+		msg += "the owner has been notified."
+	} else {
+		msg += "the gateway could not notify the owner, so pass the command on yourself."
+	}
 	return &httpErr{
-		status: http.StatusForbidden,
-		code:   "grant_required",
-		msg: fmt.Sprintf("%s may not message %s on %s. Ask the owner to run the owner_command; the owner has been notified.",
-			id.Name, t.recipient, t.channel),
+		status:       http.StatusForbidden,
+		code:         "grant_required",
+		msg:          msg,
 		ownerCommand: cmd,
 	}
 }
 
 // grantCommand is the exact `ap` command that grants access. Every part is
-// validated (identity names, channel names, addresses), so it is safe to
-// paste into a shell.
+// restricted to plain ASCII without shell metacharacters (identity names,
+// DNS-1123 ServiceAccount names, channel names, NormalizeAddress), so it is
+// safe to paste into a shell. Keep it that way when adding a provider.
 func grantCommand(identity, channel, recipient string) string {
 	return fmt.Sprintf("ap grant add %s --channel %s --to %s", identity, channel, recipient)
 }
 
 // notifyOwner queues a message to the owner about a permission wall, at
-// most once per identity and command per hour.
-func (s *Server) notifyOwner(ctx context.Context, identity, command, subject, body string) {
+// most once per identity and command per hour. It reports whether the owner
+// has been told: now, or by an earlier notice inside the window.
+func (s *Server) notifyOwner(ctx context.Context, identity, command, subject, body string) bool {
 	t, e := s.resolveTarget("", "owner")
 	if e != nil {
 		s.log.Warn("cannot notify owner", "reason", e.msg)
-		return
+		return false
 	}
 	now := s.now()
-	ok, err := s.st.TryOwnerNotice(ctx, identity, command, now, ownerNoticeWindow)
-	if err != nil {
-		s.log.Error("owner notice rate limit", "err", err)
-		return
-	}
-	if !ok {
-		return
-	}
 	m := store.Message{
 		ID:            newMessageID(),
 		Identity:      GatewayIdentity,
@@ -313,12 +315,16 @@ func (s *Server) notifyOwner(ctx context.Context, identity, command, subject, bo
 		Status:        store.StatusQueued,
 		NextAttemptAt: now,
 	}
-	if err := s.st.InsertMessage(ctx, m, now); err != nil {
+	queued, err := s.st.QueueOwnerNotice(ctx, identity, command, m, now, ownerNoticeWindow)
+	if err != nil {
 		s.log.Error("queue owner notice", "err", err)
-		return
+		return false
 	}
-	s.mOwnerNotices.Inc()
-	s.Wake()
+	if queued {
+		s.mOwnerNotices.Inc()
+		s.Wake()
+	}
+	return true
 }
 
 func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
@@ -382,7 +388,7 @@ func backoff(attempts int) time.Duration {
 }
 
 // render builds what the provider delivers. Messages to the owner name the
-// sending identity; the T3 deep link goes at the end of the body.
+// sending identity; each provider places the T3 deep link itself.
 func render(m store.Message) provider.Message {
 	subject, body := m.Subject, m.Body
 	if m.ToOwner {
@@ -392,10 +398,7 @@ func render(m store.Message) provider.Message {
 			subject = "[" + m.Identity + "] " + subject
 		}
 	}
-	if m.ThreadURL != "" {
-		body += "\n\nThread: " + m.ThreadURL
-	}
-	return provider.Message{To: m.Address, Subject: subject, Body: body}
+	return provider.Message{To: m.Address, Subject: subject, Body: body, Link: m.ThreadURL}
 }
 
 // attempt makes one delivery attempt and records the outcome. It returns
@@ -455,7 +458,7 @@ func (s *Server) Wake() {
 // attempted.
 func (s *Server) ProcessDue(ctx context.Context) int {
 	n := 0
-	for {
+	for ctx.Err() == nil {
 		now := s.now()
 		batch, err := s.st.ClaimDue(ctx, now, now.Add(sendLease), 20)
 		if err != nil {
@@ -466,12 +469,21 @@ func (s *Server) ProcessDue(ctx context.Context) int {
 			return n
 		}
 		for _, m := range batch {
-			sendCtx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
+			if ctx.Err() != nil {
+				// Shutting down. Claimed but unsent messages are retried
+				// when their lease runs out.
+				return n
+			}
+			// A send in progress finishes even during shutdown: aborting it
+			// would record a failure for a message the provider may have
+			// accepted, and it would be sent twice.
+			sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.SendTimeout)
 			s.attempt(sendCtx, m)
 			cancel()
 			n++
 		}
 	}
+	return n
 }
 
 // RunSender retries queued messages until ctx is done.

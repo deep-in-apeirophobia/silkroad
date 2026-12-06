@@ -192,10 +192,8 @@ func (s *Store) ListIdentities(ctx context.Context) ([]Identity, error) {
 	return out, rows.Err()
 }
 
-// DeleteIdentity removes an API-key identity and its grants. It also removes
-// grants for names with no identity row (ServiceAccount identities), so
-// revoking "sa:ns:name" drops its grants. Returns ErrNotFound if nothing was
-// removed.
+// DeleteIdentity removes an API-key identity and its grants. Returns
+// ErrNotFound if there is no such identity.
 func (s *Store) DeleteIdentity(ctx context.Context, name string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -206,14 +204,11 @@ func (s *Store) DeleteIdentity(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	r2, err := tx.ExecContext(ctx, `DELETE FROM grants WHERE identity = ?`, name)
-	if err != nil {
-		return err
-	}
-	n1, _ := r1.RowsAffected()
-	n2, _ := r2.RowsAffected()
-	if n1 == 0 && n2 == 0 {
+	if n, _ := r1.RowsAffected(); n == 0 {
 		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM grants WHERE identity = ?`, name); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -415,11 +410,16 @@ func (s *Store) CountQueued(ctx context.Context) (int, error) {
 
 // ---- owner notices ----
 
-// TryOwnerNotice reports whether the owner should be notified about command
-// for identity now, given at most one notice per window. If so it records
-// the notice atomically.
-func (s *Store) TryOwnerNotice(ctx context.Context, identity, command string, now time.Time, window time.Duration) (bool, error) {
-	r, err := s.db.ExecContext(ctx,
+// QueueOwnerNotice queues m, a notice to the owner about command for
+// identity, unless one was queued within window. The rate-limit record and
+// the message commit together. It reports whether m was queued.
+func (s *Store) QueueOwnerNotice(ctx context.Context, identity, command string, m Message, now time.Time, window time.Duration) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	r, err := tx.ExecContext(ctx,
 		`INSERT INTO owner_notices (identity, command, sent_at) VALUES (?, ?, ?)
 		 ON CONFLICT (identity, command) DO UPDATE SET sent_at = excluded.sent_at
 		 WHERE owner_notices.sent_at <= ?`,
@@ -427,6 +427,16 @@ func (s *Store) TryOwnerNotice(ctx context.Context, identity, command string, no
 	if err != nil {
 		return false, err
 	}
-	n, err := r.RowsAffected()
-	return n == 1, err
+	if n, _ := r.RowsAffected(); n != 1 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO messages (id, identity, channel, recipient, address, to_owner, subject, body,
+			thread_url, status, next_attempt_at, request_hash, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+		m.ID, m.Identity, m.Channel, m.Recipient, m.Address, m.ToOwner, m.Subject, m.Body,
+		m.ThreadURL, m.Status, ms(m.NextAttemptAt), ms(now), ms(now)); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }

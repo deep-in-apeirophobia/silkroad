@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/mail"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -31,19 +31,22 @@ func NewPostmark(token, from string) *Postmark {
 
 func (p *Postmark) Channel() string { return "email" }
 
-// ValidateAddress accepts a bare address such as a@b.example (no display
-// name, no angle brackets).
-func (p *Postmark) ValidateAddress(addr string) error {
-	return ValidateEmail(addr)
+func (p *Postmark) NormalizeAddress(addr string) (string, error) {
+	return NormalizeEmail(addr)
 }
 
-func ValidateEmail(addr string) error {
-	a, err := mail.ParseAddress(addr)
-	if err != nil || a.Name != "" || a.Address != addr || !strings.Contains(addr, "@") ||
-		strings.ContainsAny(addr, " \t\r\n\"'`$;&|<>()\\") {
-		return fmt.Errorf("invalid email address %q: want a bare address like name@example.com", addr)
+// Plain ASCII addresses only. The address is shown to the owner and pasted
+// into a shell inside owner_command, so this rules out glob and history
+// characters, quotes, and look-alike or invisible Unicode.
+var emailAddr = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$`)
+
+// NormalizeEmail accepts a bare address such as name@example.com and
+// returns it lowercased, so comparisons and grants ignore case.
+func NormalizeEmail(addr string) (string, error) {
+	if len(addr) > 254 || !emailAddr.MatchString(addr) || strings.Contains(addr, "..") {
+		return "", fmt.Errorf("invalid email address %q: want a plain ASCII address like name@example.com", addr)
 	}
-	return nil
+	return strings.ToLower(addr), nil
 }
 
 type postmarkRequest struct {
@@ -65,8 +68,12 @@ func (p *Postmark) Send(ctx context.Context, m Message) (string, error) {
 	if stream == "" {
 		stream = "outbound"
 	}
+	body := m.Body
+	if m.Link != "" {
+		body += "\n\nThread: " + m.Link
+	}
 	payload, _ := json.Marshal(postmarkRequest{
-		From: p.From, To: m.To, Subject: m.Subject, TextBody: m.Body, MessageStream: stream,
+		From: p.From, To: m.To, Subject: m.Subject, TextBody: body, MessageStream: stream,
 	})
 	base := p.BaseURL
 	if base == "" {
@@ -86,9 +93,15 @@ func (p *Postmark) Send(ctx context.Context, m Message) (string, error) {
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var pr postmarkResponse
-	_ = json.Unmarshal(data, &pr)
-	if resp.StatusCode == http.StatusOK && pr.ErrorCode == 0 {
-		return pr.MessageID, nil
+	decodeErr := json.Unmarshal(data, &pr)
+	if resp.StatusCode == http.StatusOK {
+		if decodeErr == nil && pr.ErrorCode == 0 && pr.MessageID != "" {
+			return pr.MessageID, nil
+		}
+		if decodeErr != nil || pr.MessageID == "" {
+			// No acknowledgement we can read: retry rather than call it sent.
+			return "", Transientf("postmark: HTTP 200 without a message id: %s", truncate(string(data), 200))
+		}
 	}
 	desc := pr.Message
 	if desc == "" {

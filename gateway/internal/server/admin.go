@@ -89,6 +89,12 @@ func (s *Server) handleListIdentities(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteIdentity(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if strings.HasPrefix(name, "sa:") {
+		writeError(w, http.StatusBadRequest, "invalid_request",
+			"ServiceAccount identities are authenticated by Kubernetes and cannot be revoked here; "+
+				"delete the ServiceAccount, or remove its grants with DELETE /v1/grants", "")
+		return
+	}
 	if name == auth.BootstrapAdminName {
 		writeError(w, http.StatusBadRequest, "invalid_request",
 			"the bootstrap admin is configured by AP_ADMIN_KEY_HASH; change that to revoke it", "")
@@ -138,7 +144,8 @@ func (s *Server) parseGrant(w http.ResponseWriter, r *http.Request) (store.Grant
 	if !ok {
 		return fail(http.StatusBadRequest, "channel_unavailable", fmt.Sprintf("channel %q is not configured on the gateway", channel))
 	}
-	if err := p.ValidateAddress(addr); err != nil {
+	addr, err := p.NormalizeAddress(addr)
+	if err != nil {
 		return fail(http.StatusBadRequest, "invalid_request", err.Error())
 	}
 	return store.Grant{Identity: req.Identity, Channel: channel, Recipient: channel + ":" + addr}, true

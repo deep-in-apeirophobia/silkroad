@@ -18,17 +18,21 @@ type Message struct {
 	// Subject is optional; providers without subjects may fold it into the
 	// text or ignore it.
 	Subject string
-	// Body is the full text to deliver, including any deep link.
+	// Body is the text to deliver.
 	Body string
+	// Link is an optional deep link (the T3 thread). Providers must deliver
+	// it even when they shorten Body.
+	Link string
 }
 
 // Provider sends messages on one channel.
 type Provider interface {
 	// Channel is the name callers use, e.g. "telegram".
 	Channel() string
-	// ValidateAddress checks a provider-native address before anything is
-	// stored or sent.
-	ValidateAddress(addr string) error
+	// NormalizeAddress checks a provider-native address and returns its
+	// canonical form, which is what grants store and compare. Addresses end
+	// up in owner_command, so accepted characters must be shell-safe.
+	NormalizeAddress(addr string) (string, error)
 	// Send delivers m and returns the provider's message id, if any. Errors
 	// should be *Error so the caller knows whether to retry.
 	Send(ctx context.Context, m Message) (string, error)

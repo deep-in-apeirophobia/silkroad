@@ -27,18 +27,22 @@ type fakeProvider struct {
 	mu      sync.Mutex
 	sent    []provider.Message
 	fail    []error // returned in order, then success
+	onSend  func(ctx context.Context)
 }
 
 func (f *fakeProvider) Channel() string { return f.channel }
 
-func (f *fakeProvider) ValidateAddress(addr string) error {
+func (f *fakeProvider) NormalizeAddress(addr string) (string, error) {
 	if f.channel == "email" {
-		return provider.ValidateEmail(addr)
+		return provider.NormalizeEmail(addr)
 	}
-	return provider.NewTelegram("x").ValidateAddress(addr)
+	return provider.NewTelegram("x").NormalizeAddress(addr)
 }
 
 func (f *fakeProvider) Send(ctx context.Context, m provider.Message) (string, error) {
+	if f.onSend != nil {
+		f.onSend(ctx)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.fail) > 0 {
@@ -311,7 +315,7 @@ func TestOwnerAlwaysAllowed(t *testing.T) {
 	if len(got) != 2 || got[0].To != ownerChat {
 		t.Fatalf("telegram sends %+v", got)
 	}
-	if got[0].Subject != "Message from builder" || got[0].Body != "deploy finished\n\nThread: https://t3.example/thread/42" {
+	if got[0].Subject != "Message from builder" || got[0].Body != "deploy finished" || got[0].Link != "https://t3.example/thread/42" {
 		t.Errorf("rendered %+v", got[0])
 	}
 	if got[1].Subject != "Message from sa:agents:cluster-main" {
@@ -538,7 +542,7 @@ func TestIdempotency(t *testing.T) {
 	e.tg.fail = []error{provider.Permanentf("telegram: HTTP 400: chat not found")}
 	f1 := e.do("POST", "/v1/messages", key, send("x", "idempotency_key", "k3"))
 	f2 := e.do("POST", "/v1/messages", key, send("x", "idempotency_key", "k3"))
-	if f1.code != 502 || f1.raw != f2.raw {
+	if f1.code != 422 || f1.raw != f2.raw {
 		t.Fatalf("failed replay: %d %s / %s", f1.code, f1.raw, f2.raw)
 	}
 }
@@ -594,10 +598,10 @@ func TestMessageStatusAndRetry(t *testing.T) {
 		t.Errorf("missing: %d", r.code)
 	}
 
-	// Permanent failure: 502 now, failed in GET.
+	// Permanent failure: 422 now (not retryable), failed in GET.
 	e.tg.fail = []error{provider.Permanentf("telegram: HTTP 403: bot was blocked by the user")}
 	r = e.do("POST", "/v1/messages", key, send("doomed"))
-	if r.code != 502 || r.str("error", "code") != "delivery_failed" {
+	if r.code != 422 || r.str("error", "code") != "delivery_failed" {
 		t.Fatalf("permanent: %d %s", r.code, r.raw)
 	}
 	var failedID string
@@ -719,5 +723,147 @@ func TestHealthAndMetrics(t *testing.T) {
 	}
 	if r := e.do("GET", "/v1/nope", key, nil); r.code != 404 || r.str("error", "code") != "not_found" {
 		t.Errorf("unknown path %d %s", r.code, r.raw)
+	}
+}
+
+// ---- council round 1 fixes ----
+
+func TestServiceAccountRevokeIsRefused(t *testing.T) {
+	e := newEnv(t)
+	e.reviewer.tokens["sa-token"] = auth.ServiceAccount{Namespace: "agents", Name: "cluster-main"}
+	e.do("POST", "/v1/grants", e.adminKey, map[string]string{"identity": "sa:agents:cluster-main", "to": "telegram:777"})
+	r := e.do("DELETE", "/v1/identities/sa:agents:cluster-main", e.adminKey, nil)
+	if r.code != 400 || !strings.Contains(r.str("error", "message"), "DELETE /v1/grants") {
+		t.Fatalf("sa revoke: %d %s", r.code, r.raw)
+	}
+	// Nothing changed: the grant still works.
+	if r := e.do("POST", "/v1/messages", "sa-token", send("hi", "to", "telegram:777")); r.code != 202 {
+		t.Fatalf("grant lost: %d %s", r.code, r.raw)
+	}
+}
+
+func TestEmailAddressesIgnoreCase(t *testing.T) {
+	e := newEnv(t)
+	key := e.identity("builder", "agent")
+	// The owner's address in any case is still the owner.
+	if r := e.do("POST", "/v1/messages", key, send("hi", "to", "email:Owner@Example.com")); r.code != 202 {
+		t.Fatalf("owner, other case: %d %s", r.code, r.raw)
+	}
+	// Grants are stored lowercased and match any case.
+	r := e.do("POST", "/v1/grants", e.adminKey, map[string]string{"identity": "builder", "to": "email:Bob@Example.com"})
+	if r.code != 201 || r.str("to") != "email:bob@example.com" {
+		t.Fatalf("grant: %d %s", r.code, r.raw)
+	}
+	if r := e.do("POST", "/v1/messages", key, send("hi", "to", "email:BOB@example.com")); r.code != 202 {
+		t.Fatalf("granted, other case: %d %s", r.code, r.raw)
+	}
+	if m := e.mail.messages(); m[len(m)-1].To != "bob@example.com" {
+		t.Errorf("sent to %q", m[len(m)-1].To)
+	}
+	// owner_command carries the normalised address.
+	r = e.do("POST", "/v1/messages", key, send("hi", "to", "email:Carol@Example.com"))
+	if r.str("error", "owner_command") != "ap grant add builder --channel email --to email:carol@example.com" {
+		t.Errorf("owner_command %s", r.raw)
+	}
+}
+
+func TestGrantRequiredSaysWhetherOwnerWasNotified(t *testing.T) {
+	e := newEnv(t)
+	key := e.identity("builder", "agent")
+	r := e.do("POST", "/v1/messages", key, send("hi", "to", "telegram:555"))
+	if !strings.Contains(r.str("error", "message"), "the owner has been notified") {
+		t.Errorf("notified: %s", r.raw)
+	}
+	// Rate limited: the earlier notice still counts as notified.
+	r = e.do("POST", "/v1/messages", key, send("hi", "to", "telegram:555"))
+	if !strings.Contains(r.str("error", "message"), "the owner has been notified") {
+		t.Errorf("rate limited: %s", r.raw)
+	}
+	// No owner channel: say so instead of claiming a notice.
+	e.srv.cfg.DefaultChannel = ""
+	r = e.do("POST", "/v1/messages", key, send("hi", "to", "telegram:556"))
+	if r.code != 403 || !strings.Contains(r.str("error", "message"), "could not notify the owner") {
+		t.Errorf("not notified: %d %s", r.code, r.raw)
+	}
+	if notices, _ := e.st.CountQueued(context.Background()); notices != 1 {
+		t.Errorf("queued notices %d, want 1", notices)
+	}
+}
+
+func TestConcurrentSameIdempotencyKey(t *testing.T) {
+	e := newEnv(t)
+	key := e.identity("builder", "agent")
+	const n = 12
+	ids := make([]string, n)
+	codes := make([]int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			r := e.do("POST", "/v1/messages", key, send("once", "idempotency_key", "race"))
+			ids[i], codes[i] = r.str("id"), r.code
+		}(i)
+	}
+	wg.Wait()
+	for i := range ids {
+		if codes[i] != 202 || ids[i] != ids[0] || ids[0] == "" {
+			t.Fatalf("request %d: code %d id %q (first id %q)", i, codes[i], ids[i], ids[0])
+		}
+	}
+	if got := len(e.tg.messages()); got != 1 {
+		t.Fatalf("sent %d times", got)
+	}
+}
+
+func TestLeaseExpiryRecoversCrashedSend(t *testing.T) {
+	e := newEnv(t)
+	// A message whose request crashed mid-send: queued, leased into the future.
+	m := store.Message{
+		ID: "msg_crashed", Identity: "builder", Channel: "telegram", Recipient: "owner",
+		Address: ownerChat, ToOwner: true, Body: "lost?", Status: store.StatusQueued,
+		NextAttemptAt: e.clock.Add(sendLease),
+	}
+	if err := e.st.InsertMessage(context.Background(), m, e.clock); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.srv.ProcessDue(context.Background()); n != 0 {
+		t.Fatalf("sent while leased: %d", n)
+	}
+	e.clock = e.clock.Add(sendLease + time.Second)
+	if n := e.srv.ProcessDue(context.Background()); n != 1 {
+		t.Fatalf("not recovered: %d", n)
+	}
+	got, _ := e.st.GetMessage(context.Background(), "msg_crashed")
+	if got.Status != store.StatusSent {
+		t.Fatalf("status %q", got.Status)
+	}
+}
+
+func TestShutdownDoesNotAbortInFlightSend(t *testing.T) {
+	e := newEnv(t)
+	key := e.identity("builder", "agent")
+	e.tg.fail = []error{provider.Transientf("telegram: HTTP 502")}
+	r := e.do("POST", "/v1/messages", key, send("retry me"))
+	e.clock = e.clock.Add(time.Minute)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var sendCtxErr error
+	e.tg.onSend = func(sendCtx context.Context) {
+		cancel() // SIGTERM arrives while the provider call is in flight
+		sendCtxErr = sendCtx.Err()
+	}
+	e.srv.ProcessDue(ctx)
+	if sendCtxErr != nil {
+		t.Fatalf("send context cancelled by shutdown: %v", sendCtxErr)
+	}
+	if g := e.do("GET", "/v1/messages/"+r.str("id"), key, nil); g.str("status") != "sent" {
+		t.Fatalf("status after shutdown: %s", g.raw)
+	}
+	// Once shut down, nothing new is claimed.
+	e.tg.onSend = nil
+	e.do("POST", "/v1/messages", key, send("x", "to", "telegram:9"))
+	if n := e.srv.ProcessDue(ctx); n != 0 {
+		t.Fatalf("processed %d after shutdown", n)
 	}
 }
