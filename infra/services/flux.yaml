@@ -21,7 +21,8 @@ spec:
   interval: 10m
 ---
 # The services repository. Only services/*.yaml enters the artifact: a
-# kustomization.yaml, or anything else the repository holds, is never built.
+# kustomization.yaml (excluded by name below, so the repository cannot pull in
+# remote bases), or anything else the repository holds, is never built.
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
@@ -44,6 +45,7 @@ spec:
     !/services/
     /services/**
     !/services/*.yaml
+    /services/kustomization.yaml
 ---
 # Applies services/*.yaml as services-reconciler (rbac.yaml): HelmRelease
 # objects in services and nothing else. No SOPS decryption, no

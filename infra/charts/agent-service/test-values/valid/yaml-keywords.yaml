@@ -1,0 +1,9 @@
+# Names and keys that YAML 1.1 reads as booleans or null when unquoted.
+name: "on"
+image: ghcr.io/owner/repo-thing:v1
+port: 8080
+env:
+  "TRUE": x
+  "N": "y"
+  "NULL": "null"
+secrets: ["NO", "Y"]

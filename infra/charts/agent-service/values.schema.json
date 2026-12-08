@@ -9,7 +9,7 @@
       "description": "Service name. Also the HelmRelease, ServiceAccount, Deployment and Service name and the tailnet path prefix. Must end with a letter or digit (a Kubernetes Service name).",
       "type": "string",
       "pattern": "^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$",
-      "not": {"enum": ["healthz", "metrics", "postgres"]}
+      "not": {"enum": ["healthz", "metrics", "postgres", "kustomization"]}
     },
     "image": {
       "description": "Image reference. The gateway enforces AP_IMAGE_ALLOW; the admission policy repeats that check. This pattern only refuses what is not an image reference.",

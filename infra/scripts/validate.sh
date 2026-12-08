@@ -433,7 +433,7 @@ s4_check "Flux applies the services repository confined (Kustomization services)
     end' "$S"
 s4_check "only services/*.yaml of the services repository is ever built" '
   [.[] | select(.kind == "GitRepository" and .metadata.name == "services") | .spec.ignore | split("\n") | map(select(. != ""))]
-  | if . != [["/*", "!/services/", "/services/**", "!/services/*.yaml"]] then "ignore \(.)" else empty end' "$S"
+  | if . != [["/*", "!/services/", "/services/**", "!/services/*.yaml", "/services/kustomization.yaml"]] then "ignore \(.)" else empty end' "$S"
 s4_check "the chart comes from this repository (HelmChart agent-service), the Receiver pokes only the services source" '
   ([.[] | select(.kind == "HelmChart" and .metadata.name == "agent-service" and .metadata.namespace == "flux-system")
     | select(.spec.chart == "./infra/charts/agent-service" and .spec.sourceRef == {"kind": "GitRepository", "name": "flux-system"})]

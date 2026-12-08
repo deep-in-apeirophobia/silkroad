@@ -12,7 +12,7 @@ skipped (the admission policy forbids disableSchemaValidation).
 {{- if not (regexMatch "^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$" $n) -}}
 {{- fail (printf "name %q does not match ^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$" $n) -}}
 {{- end -}}
-{{- if has $n (list "healthz" "metrics" "postgres") -}}{{- fail (printf "name %q is reserved" $n) -}}{{- end -}}
+{{- if has $n (list "healthz" "metrics" "postgres" "kustomization") -}}{{- fail (printf "name %q is reserved" $n) -}}{{- end -}}
 {{- if ne .Release.Name $n -}}
 {{- fail (printf "release name %q must equal values.name %q" .Release.Name $n) -}}
 {{- end -}}
@@ -40,8 +40,8 @@ skipped (the admission policy forbids disableSchemaValidation).
 {{- end -}}
 
 {{- define "svc.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "svc.name" . }}
-app.kubernetes.io/instance: {{ include "svc.name" . }}
+app.kubernetes.io/name: {{ include "svc.name" . | quote }}
+app.kubernetes.io/instance: {{ include "svc.name" . | quote }}
 {{- end -}}
 
 {{- define "svc.labels" -}}
@@ -49,7 +49,7 @@ app.kubernetes.io/instance: {{ include "svc.name" . }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: agent-services
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
-agent-platform/service: {{ include "svc.name" . }}
+agent-platform/service: {{ include "svc.name" . | quote }}
 {{- end -}}
 
 {{/* Keys of Secret svc-<name> that the pod reads, in a stable order. */}}

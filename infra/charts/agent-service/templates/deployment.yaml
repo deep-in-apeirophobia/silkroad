@@ -23,7 +23,7 @@ with new reconcile.fluxcd.io/requestedAt and forceAt annotations
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ $name }}
+  name: {{ $name | quote }}
   labels:
     {{- include "svc.labels" . | nindent 4 }}
 spec:
@@ -60,7 +60,7 @@ spec:
       annotations:
         agent-platform/secrets-checksum: {{ $secretData | toJson | sha256sum | quote }}
     spec:
-      serviceAccountName: {{ $name }}
+      serviceAccountName: {{ $name | quote }}
       # No Kubernetes API token: only the gateway token below.
       automountServiceAccountToken: false
       # No *_SERVICE_HOST variables describing the other services.
@@ -92,16 +92,16 @@ spec:
             {{- if not (regexMatch "^[A-Z][A-Z0-9_]*$" $k) }}{{ fail (printf "env key %q does not match ^[A-Z][A-Z0-9_]*$" $k) }}{{ end }}
             {{- /* A secret of the same name wins; a variable is listed once. */}}
             {{- if not (has $k $secretKeys) }}
-            - name: {{ $k }}
+            - name: {{ $k | quote }}
               value: {{ index $.Values.env $k | toString | toJson }}
             {{- end }}
             {{- end }}
             {{- range $k := $secretKeys }}
-            - name: {{ $k }}
+            - name: {{ $k | quote }}
               valueFrom:
                 secretKeyRef:
                   name: {{ $secretName }}
-                  key: {{ $k }}
+                  key: {{ $k | quote }}
             {{- end }}
           {{- if $healthPath }}
           readinessProbe:
