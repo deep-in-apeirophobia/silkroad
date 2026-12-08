@@ -17,7 +17,9 @@ metadata:
 spec:
   # One writer for /data: never two pods. With one replica the RollingUpdate
   # strategy deletes the old pod before starting the new one.
-  replicas: 1
+  # `replicas` is left out on purpose: the default is 1, and Flux must not own
+  # the field, or a reconcile during the weekly recycle (which scales to 0)
+  # would restart the pod before its volume is deleted.
   serviceName: t3
   revisionHistoryLimit: 3
   updateStrategy:
