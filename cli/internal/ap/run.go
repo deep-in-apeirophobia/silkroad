@@ -35,14 +35,16 @@ Agent commands:
   ap message status <id>           show a sent message's delivery status
 
   ap publish <dir|file> [flags]    publish a static site to the tailnet; prints its URL
-      --name NAME                  page name (default: from the dir or file name)
+      --name NAME                  page name; pass one (defaults to the dir or file
+                                   name, but generic ones like dist are refused)
       --ttl-days N                 expire after N days, 1-30 (default 30)
   ap page list                     list your pages
   ap page show <name>              show one page
   ap page rm <name>                delete a page
 
   ap artifact put <file|-> [<key>] store a file (stdin with -; key defaults to the file name)
-  ap artifact get <key> [-o FILE]  fetch a file (default ./<base name>; -o - for stdout)
+  ap artifact get <key> [-o PATH]  fetch a file (default ./<base name>; -o DIR writes
+                                   into DIR; -o - for stdout)
   ap artifact ls [<prefix>]        list your artifacts
   ap artifact rm <key>             delete an artifact
 
@@ -72,6 +74,16 @@ type usageError struct{ msg string }
 func (e *usageError) Error() string { return e.msg }
 
 func usagef(format string, a ...any) error { return &usageError{fmt.Sprintf(format, a...)} }
+
+// localError is a failure on this machine (reading the files to publish,
+// writing a download) after the command line was accepted. Retrying the same
+// command will not help until something local changes.
+type localError struct{ err error }
+
+func (e *localError) Error() string { return e.err.Error() }
+func (e *localError) Unwrap() error { return e.err }
+
+func localf(format string, a ...any) error { return &localError{fmt.Errorf(format, a...)} }
 
 // errHelp signals that help was printed and the command should exit 0.
 var errHelp = errors.New("help requested")
@@ -164,6 +176,7 @@ func (c *cmd) report(err error) int {
 		apiErr *APIError
 		uErr   *usageError
 		cErr   *configError
+		lErr   *localError
 		out    = struct {
 			Error struct {
 				Code          string `json:"code"`
@@ -199,6 +212,8 @@ func (c *cmd) report(err error) int {
 		e.Code, e.Message, out.ExitCode = "usage", uErr.msg, ExitUsage
 	case errors.As(err, &cErr):
 		e.Code, e.Message, out.ExitCode = "no_credentials", cErr.msg, ExitAuth
+	case errors.As(err, &lErr):
+		e.Code, e.Message, out.ExitCode = "local_error", err.Error(), ExitError
 	default:
 		e.Code, e.Message, out.ExitCode, e.Retryable = "error", err.Error(), ExitError, true
 	}

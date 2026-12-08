@@ -133,4 +133,6 @@ relative asset paths. The skill has to say this.
 - `ap artifact put <file> [<key>]`, `ap artifact get <key> [-o <file>]`,
   `ap artifact ls [<prefix>]`, `ap artifact rm <key>`. `put` and `get` accept
   `-` for stdin and stdout. Without `-o`, `get` writes `./<last key segment>`
-  and refuses to overwrite an existing file.
+  and refuses to overwrite an existing file; `-o <dir>` writes into `<dir>`.
+  The CLI refuses generic default page names (`dist`, `build`, `report`, ...)
+  and asks for `--name`.

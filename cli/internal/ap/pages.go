@@ -56,6 +56,10 @@ func (c *cmd) publish(args []string) error {
 		if err := checkPageName(*name); err != nil {
 			return usagef("the default page name %q (from %s) is not usable; pass --name", *name, root)
 		}
+		if genericPage[*name] {
+			return usagef("the default page name %q (from %s) is too generic: page names are shared by all agents, "+
+				"so it may belong to someone else or replace another page of yours. Pass --name, e.g. --name <project>-%s", *name, root, *name)
+		}
 	} else if err := checkPageName(*name); err != nil {
 		return err
 	}
@@ -80,6 +84,10 @@ func (c *cmd) publish(args []string) error {
 	resp, err := cl.Stream(http.MethodPut, path, pr, -1, "application/gzip")
 	pr.CloseWithError(io.ErrClosedPipe) // unblock the writer if the request ended early
 	if terr := <-tarErr; terr != nil && !errors.Is(terr, io.ErrClosedPipe) {
+		var lErr *localError
+		if errors.As(terr, &lErr) {
+			return localf("building the archive: %w", lErr.err)
+		}
 		return fmt.Errorf("building the archive: %w", terr)
 	}
 	if err != nil {

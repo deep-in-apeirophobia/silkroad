@@ -3,6 +3,7 @@ package ap
 import (
 	"archive/tar"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -49,6 +50,11 @@ func collectSite(root string) (*site, error) {
 	}
 	s := &site{}
 	if st.Mode().IsRegular() {
+		fh, err := os.Open(root)
+		if err != nil {
+			return nil, usagef("cannot publish %s: %v", root, err)
+		}
+		fh.Close()
 		name := filepath.Base(root)
 		if htmlExt[strings.ToLower(filepath.Ext(name))] {
 			name = "index.html"
@@ -67,7 +73,8 @@ func collectSite(root string) (*site, error) {
 	var bad []string
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			// An unreadable directory (or one that vanished mid-walk).
+			return usagef("cannot publish %s: %v", root, err)
 		}
 		if p == root {
 			return nil
@@ -93,8 +100,15 @@ func collectSite(root string) (*site, error) {
 		}
 		info, err := d.Info()
 		if err != nil {
-			return err
+			return usagef("cannot publish %s: %v", root, err)
 		}
+		// Open each file now so an unreadable one fails before the upload.
+		fh, err := os.Open(p)
+		if err != nil {
+			bad = append(bad, name+" (cannot read: "+errReason(err)+")")
+			return nil
+		}
+		fh.Close()
 		s.files = append(s.files, siteFile{src: p, name: name, size: info.Size(), mode: info.Mode()})
 		s.bytes += info.Size()
 		// Stop early on a huge tree; the exact totals do not matter past the limit.
@@ -104,10 +118,7 @@ func collectSite(root string) (*site, error) {
 		return nil
 	})
 	if err != nil {
-		if _, ok := err.(*usageError); ok {
-			return nil, err
-		}
-		return nil, fmt.Errorf("reading %s: %w", root, err)
+		return nil, err
 	}
 	if len(bad) > 0 {
 		more := ""
@@ -115,8 +126,8 @@ func collectSite(root string) (*site, error) {
 			more = fmt.Sprintf("\n  ... and %d more", len(bad)-10)
 			bad = bad[:10]
 		}
-		return nil, usagef("cannot publish %s: pages may contain only regular files and directories, found:\n  %s%s\n"+
-			"Copy the site with links resolved (cp -rL %s <new dir>) or remove these, then publish again.",
+		return nil, usagef("cannot publish %s: pages may contain only readable regular files and directories, found:\n  %s%s\n"+
+			"Copy the site with links resolved (cp -rL %s <new dir>), or fix or remove these, then publish again.",
 			root, strings.Join(bad, "\n  "), more, root)
 	}
 	if len(s.files) == 0 {
@@ -166,10 +177,12 @@ func (s *site) writeTarGz(w io.Writer) error {
 	return gz.Close()
 }
 
+// addFile returns a *localError for problems with the file on disk. Errors
+// writing to tw come from the upload and are returned as they are.
 func addFile(tw *tar.Writer, f siteFile) error {
 	fh, err := os.Open(f.src)
 	if err != nil {
-		return err
+		return localf("%v; fix it and publish again", err)
 	}
 	defer fh.Close()
 	mode := int64(0o644)
@@ -187,12 +200,16 @@ func addFile(tw *tar.Writer, f siteFile) error {
 	if err := tw.WriteHeader(hdr); err != nil {
 		return err
 	}
-	n, err := io.Copy(tw, io.LimitReader(fh, f.size))
+	n, err := io.Copy(tw, &fileReader{r: io.LimitReader(fh, f.size)})
+	var rerr *readError
+	if errors.As(err, &rerr) {
+		return localf("reading %s: %v; fix it and publish again", f.src, rerr.err)
+	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", f.src, err)
+		return err
 	}
 	if n != f.size {
-		return fmt.Errorf("%s changed size while publishing; try again", f.src)
+		return localf("%s shrank while publishing; publish again once the files stop changing", f.src)
 	}
 	return nil
 }
@@ -200,7 +217,19 @@ func addFile(tw *tar.Writer, f siteFile) error {
 var (
 	pageNameRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	reservedPage = map[string]bool{"healthz": true, "metrics": true}
+	// genericPage lists default names too common to take implicitly: page
+	// names are global and first come, first served, so publishing ./dist
+	// as "dist" would collide with other agents or replace your own page
+	// from another project.
+	genericPage = map[string]bool{}
 )
+
+func init() {
+	for _, n := range strings.Fields(`dist build out output public site www html static
+		docs doc index page pages web app tmp temp report reports test result results`) {
+		genericPage[n] = true
+	}
+}
 
 func checkPageName(name string) error {
 	if !pageNameRE.MatchString(name) {
@@ -252,4 +281,29 @@ func humanBytes(n int64) string {
 		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
 	}
 	return fmt.Sprintf("%d B", n)
+}
+
+// fileReader tags read errors so they can be told apart from write errors
+// in an io.Copy.
+type fileReader struct{ r io.Reader }
+
+type readError struct{ err error }
+
+func (e *readError) Error() string { return e.err.Error() }
+
+func (f *fileReader) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err != nil && err != io.EOF {
+		err = &readError{err}
+	}
+	return n, err
+}
+
+// errReason is err's message without the path prefix *PathError adds.
+func errReason(err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return err.Error()
 }

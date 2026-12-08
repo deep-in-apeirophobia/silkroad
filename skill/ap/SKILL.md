@@ -46,8 +46,8 @@ Success prints `{"id": "msg_...", "status": "sent" | "queued"}`. To check later:
 ### Pages
 
 ```sh
-ap publish ./dist --name perf-report     # prints https://pages.<tailnet>/perf-report/
-ap publish report.html                   # a lone HTML file is served as index.html
+ap publish ./dist --name acme-perf-report   # prints https://pages.<tailnet>/acme-perf-report/
+ap publish summary.html --name acme-weekly  # a lone HTML file is served as index.html
 ```
 
 - Pages are private to the owner's tailnet. Do not send the URL to anyone else.
@@ -60,8 +60,10 @@ ap publish report.html                   # a lone HTML file is served as index.h
 - Limits, checked before upload: 5000 files, 100 MiB. Regular files only:
   symlinks are refused. Publish a build output directory, not a repo (dotfiles
   are published too).
-- The name defaults to the directory or file name. Names are `a-z0-9-`; a name
-  another identity already uses gives exit 4 `forbidden`: pick another.
+- Always pass `--name <project>-<what>` (`a-z0-9-`). Names are shared by all
+  agents: one another identity owns gives exit 4 `forbidden` (pick another), and
+  reusing one of your own replaces that page. Generic defaults such as `dist` or
+  `report` are refused.
 - `ap page list`, `ap page show <name>`, `ap page rm <name>`.
 
 ### Artifacts
@@ -75,7 +77,8 @@ ap artifact ls runs/ ; ap artifact rm runs/42/out.tgz
 
 Keys are `/`-separated segments of `A-Za-z0-9._-`. Artifacts are private to
 your identity, overwrite on `put`, and do not expire. `get` without `-o` writes
-`./<last key segment>` and will not overwrite an existing file.
+`./<last key segment>` and will not overwrite an existing file; `-o <dir>`
+writes into that directory.
 
 ## Permissions: default deny
 
@@ -89,8 +92,8 @@ running them with your credentials fails with exit 4.
 | Exit | Meaning | What to do |
 |------|---------|------------|
 | 0 | ok | continue |
-| 1 | network or gateway error | retry later (same `--idempotency-key`) only if `"retryable": true` in `--json` output; `too_large` is not |
-| 2 | bad command line, or a page over the limits | fix the arguments or the content |
+| 1 | network, gateway or local file error | retry later (same `--idempotency-key`) only if `"retryable": true` in `--json` output; `too_large` and `local_error` are not |
+| 2 | bad command line, or files that cannot be published or written | fix the arguments or the files |
 | 3 | no credentials, or credentials rejected | stop and report it; retrying will fail the same way |
 | 4 | permission denied | stop; see below |
 

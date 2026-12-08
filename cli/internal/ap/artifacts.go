@@ -1,6 +1,7 @@
 package ap
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -126,16 +127,36 @@ func (c *cmd) artifactGet(args []string) error {
 	if err := checkArtifactKey(key); err != nil {
 		return err
 	}
+	// Settle where the bytes go before asking for them, so a bad destination
+	// fails at once instead of after a long download.
 	dest := *out
-	if dest == "" {
+	switch {
+	case dest == "-":
+		// stdout carries the data, so --json errors go to stderr.
+		c.stdoutIsData = true
+	case dest == "":
 		dest = path.Base(key)
 		if _, err := os.Lstat(dest); err == nil {
 			return usagef("%s already exists; pass -o %s to overwrite it, or -o - for stdout", dest, dest)
 		}
+	default:
+		if st, err := os.Stat(dest); err == nil && st.IsDir() {
+			dest = filepath.Join(dest, path.Base(key)) // like cp
+		}
 	}
-	if dest == "-" {
-		// stdout carries the data, so --json errors go to stderr.
-		c.stdoutIsData = true
+	var tmp *os.File
+	if dest != "-" {
+		if st, err := os.Stat(dest); err == nil && st.IsDir() {
+			return usagef("cannot write %s: it is a directory; pass -o with a file name", dest)
+		}
+		// Download next to the destination and rename, so a failed download
+		// never leaves a truncated file behind.
+		tmp, err = os.CreateTemp(filepath.Dir(dest), "."+filepath.Base(dest)+".ap-*")
+		if err != nil {
+			return usagef("cannot write %s: %s", dest, errReason(err))
+		}
+		defer os.Remove(tmp.Name())
+		defer tmp.Close()
 	}
 
 	cl, err := c.client()
@@ -148,36 +169,33 @@ func (c *cmd) artifactGet(args []string) error {
 	}
 	defer resp.Body.Close()
 
-	if dest == "-" {
-		n, err := io.Copy(c.stdout, resp.Body)
-		if err != nil {
-			return fmt.Errorf("downloading %s: %w", key, err)
-		}
-		return checkLength(key, n, resp.ContentLength)
+	var w io.Writer = c.stdout
+	if tmp != nil {
+		w = tmp
 	}
-
-	// Download next to the destination and rename, so a failed download never
-	// leaves a truncated file behind.
-	tmp, err := os.CreateTemp(filepath.Dir(dest), "."+filepath.Base(dest)+".ap-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	n, err := io.Copy(tmp, resp.Body)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
+	n, err := io.Copy(&tagWriter{w: w}, resp.Body)
+	var werr *writeError
+	switch {
+	case errors.As(err, &werr):
+		// Disk full, closed pipe and so on: local, not worth retrying as is.
+		return localf("writing %s: %v", destName(dest), werr.err)
+	case err != nil:
 		return fmt.Errorf("downloading %s: %w", key, err)
 	}
 	if err := checkLength(key, n, resp.ContentLength); err != nil {
 		return err
 	}
+	if tmp == nil {
+		return nil
+	}
+	if err := tmp.Close(); err != nil {
+		return localf("writing %s: %v", dest, err)
+	}
 	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
-		return err
+		return localf("writing %s: %v", dest, err)
 	}
 	if err := os.Rename(tmp.Name(), dest); err != nil {
-		return err
+		return localf("writing %s: %v", dest, err)
 	}
 	if c.json {
 		c.writeJSON(map[string]any{"key": key, "bytes": n, "path": dest})
@@ -185,6 +203,29 @@ func (c *cmd) artifactGet(args []string) error {
 	}
 	fmt.Fprintf(c.stdout, "%s\n", dest)
 	return nil
+}
+
+func destName(dest string) string {
+	if dest == "-" {
+		return "stdout"
+	}
+	return dest
+}
+
+// tagWriter tags write errors so they can be told apart from errors reading
+// the response in an io.Copy.
+type tagWriter struct{ w io.Writer }
+
+type writeError struct{ err error }
+
+func (e *writeError) Error() string { return e.err.Error() }
+
+func (t *tagWriter) Write(p []byte) (int, error) {
+	n, err := t.w.Write(p)
+	if err != nil {
+		err = &writeError{err}
+	}
+	return n, err
 }
 
 func checkLength(key string, got, want int64) error {

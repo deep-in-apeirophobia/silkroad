@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -606,7 +607,104 @@ func TestPublishFileVanishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Remove(filepath.Join(dir, "gone.css"))
-	if err := s.writeTarGz(io.Discard); err == nil || !strings.Contains(err.Error(), "gone.css") {
-		t.Errorf("err = %v", err)
+	err = s.writeTarGz(io.Discard)
+	var lErr *localError
+	if !errors.As(err, &lErr) || !strings.Contains(err.Error(), "gone.css") {
+		t.Errorf("err = %v (%T), want a *localError naming gone.css", err, err)
+	}
+}
+
+func TestPublishUnreadableFileRefusedBeforeUpload(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read files with mode 0")
+	}
+	g := newPagesGateway(t)
+	site := filepath.Join(t.TempDir(), "notes")
+	mkfiles(t, site, map[string]string{"index.html": "x", "private/key.pem": "k"})
+	if err := os.Chmod(filepath.Join(site, "private/key.pem"), 0); err != nil {
+		t.Fatal(err)
+	}
+	r := g.run(t, nil, "publish", site, "--json")
+	e := decodeJSON(t, r.stdout)["error"].(map[string]any)
+	if r.code != ExitUsage || e["retryable"] != false || !strings.Contains(e["message"].(string), "private/key.pem (cannot read: permission denied)") {
+		t.Errorf("exit %d, json %v", r.code, e)
+	}
+	if g.calls != 0 {
+		t.Errorf("reached the gateway %d times", g.calls)
+	}
+}
+
+func TestPublishGenericDefaultName(t *testing.T) {
+	g := newPagesGateway(t)
+	tmp := t.TempDir()
+	mkfiles(t, filepath.Join(tmp, "dist"), map[string]string{"index.html": "x"})
+	mkfiles(t, tmp, map[string]string{"report.html": "x"})
+	for _, arg := range []string{filepath.Join(tmp, "dist"), filepath.Join(tmp, "report.html")} {
+		r := g.run(t, nil, "publish", arg)
+		if r.code != ExitUsage || !strings.Contains(r.stderr, "too generic") || !strings.Contains(r.stderr, "--name") {
+			t.Errorf("%s: %+v", arg, r)
+		}
+	}
+	if g.calls != 0 {
+		t.Errorf("reached the gateway %d times", g.calls)
+	}
+	// An explicit --name may be anything valid, generic or not.
+	if r := g.run(t, nil, "publish", filepath.Join(tmp, "dist"), "--name", "dist"); r.code != ExitOK {
+		t.Errorf("--name dist: %+v", r)
+	}
+	if r := g.run(t, nil, "publish", filepath.Join(tmp, "dist"), "--name", "perf-dist"); r.code != ExitOK {
+		t.Errorf("--name perf-dist: %+v", r)
+	}
+}
+
+func TestArtifactGetDestination(t *testing.T) {
+	g := newPagesGateway(t)
+	g.artifacts["runs/1/out.bin"] = []byte(strings.Repeat("z", 3<<20))
+	dir := t.TempDir()
+
+	// -o <dir> writes into it, like cp.
+	r := g.run(t, nil, "artifact", "get", "runs/1/out.bin", "-o", dir)
+	if want := filepath.Join(dir, "out.bin") + "\n"; r.code != ExitOK || r.stdout != want {
+		t.Fatalf("-o dir: %+v", r)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "out.bin")); len(b) != 3<<20 {
+		t.Errorf("wrote %d bytes", len(b))
+	}
+
+	// A destination that cannot be written fails before the request.
+	calls := g.calls
+	if err := os.Mkdir(filepath.Join(dir, "out2.bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "out2.bin", "out.bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dest := range []string{filepath.Join(dir, "missing", "x.bin"), filepath.Join(dir, "out2.bin")} {
+		r := g.run(t, nil, "artifact", "get", "runs/1/out.bin", "-o", dest, "--json")
+		e := decodeJSON(t, r.stdout)["error"].(map[string]any)
+		if r.code != ExitUsage || e["retryable"] != false {
+			t.Errorf("-o %s: exit %d, json %v", dest, r.code, e)
+		}
+	}
+	if g.calls != calls {
+		t.Errorf("bad destinations reached the gateway %d times", g.calls-calls)
+	}
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, syscall.EPIPE }
+
+func TestArtifactGetStdoutClosedIsNotRetryable(t *testing.T) {
+	g := newPagesGateway(t)
+	g.artifacts["k"] = []byte("data")
+	withDefaultTokenFile(t, filepath.Join(t.TempDir(), "absent"))
+	var errb bytes.Buffer
+	code := Run([]string{"artifact", "get", "k", "-o", "-", "--json"}, nil, failWriter{}, &errb,
+		envFunc(map[string]string{"AP_GATEWAY_URL": g.srv.URL, "AP_API_KEY": "ap_test"}))
+	e := decodeJSON(t, errb.String())["error"].(map[string]any)
+	if code != ExitError || e["code"] != "local_error" || e["retryable"] != false ||
+		!strings.Contains(e["message"].(string), "writing stdout") {
+		t.Errorf("exit %d, json %v", code, e)
 	}
 }
