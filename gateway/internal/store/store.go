@@ -1,6 +1,6 @@
 // Package store keeps the gateway's state in SQLite: identities, grants,
-// messages (with idempotency keys), the owner-notice rate limit and page
-// metadata.
+// messages (with idempotency keys), the owner-notice rate limit, page
+// metadata and service ownership.
 package store
 
 import (
@@ -114,6 +114,19 @@ var migrations = []string{
 	);
 	CREATE INDEX pages_owner ON pages (owner);
 	CREATE INDEX pages_expiry ON pages (expires_at) WHERE expires_at IS NOT NULL;`,
+	// Step 4: services. Git holds which services exist and their spec; this
+	// holds only what Git cannot: the owner, protection and its repository.
+	// Step 5 panel: recent messages, newest first.
+	`CREATE TABLE services (
+		name       TEXT PRIMARY KEY,
+		owner      TEXT NOT NULL,
+		protected  INTEGER NOT NULL DEFAULT 0,
+		repo       TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL
+	);
+	CREATE INDEX services_owner ON services (owner);
+	CREATE INDEX messages_created ON messages (created_at);`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -414,6 +427,33 @@ func (s *Store) RecordAttempt(ctx context.Context, id, status, errMsg, providerI
 			next_attempt_at = ?, updated_at = ? WHERE id = ?`,
 		status, errMsg, providerID, ms(nextAttempt), ms(now), id)
 	return err
+}
+
+// ListMessages returns the most recent messages, newest first: all of
+// them when identity is empty, else that identity's.
+func (s *Store) ListMessages(ctx context.Context, identity string, limit int) ([]Message, error) {
+	q := `SELECT ` + messageCols + ` FROM messages`
+	var args []any
+	if identity != "" {
+		q += ` WHERE identity = ?`
+		args = append(args, identity)
+	}
+	q += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) CountQueued(ctx context.Context) (int, error) {

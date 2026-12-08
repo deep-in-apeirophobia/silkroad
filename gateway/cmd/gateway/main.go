@@ -20,8 +20,13 @@ import (
 	"time"
 
 	"agent-platform/gateway/internal/auth"
+	"agent-platform/gateway/internal/github"
+	"agent-platform/gateway/internal/kube"
+	"agent-platform/gateway/internal/pgdb"
 	"agent-platform/gateway/internal/provider"
 	"agent-platform/gateway/internal/server"
+	"agent-platform/gateway/internal/service"
+	"agent-platform/gateway/internal/servicerepo"
 	"agent-platform/gateway/internal/storage"
 	"agent-platform/gateway/internal/store"
 )
@@ -86,6 +91,16 @@ type config struct {
 	artifactsBucket string
 	pagesBaseURL    string
 	artifactMax     string
+
+	servicesRepo     string
+	servicesBranch   string
+	servicesToken    string
+	fluxReceiverURL  string
+	imageAllow       string
+	servicesBaseURL  string
+	postgresAdminURL string
+	githubToken      string
+	viewerIdentities string
 }
 
 func loadConfig() config {
@@ -116,6 +131,16 @@ func loadConfig() config {
 		artifactsBucket: get("AP_S3_ARTIFACTS_BUCKET", "artifacts"),
 		pagesBaseURL:    get("AP_PAGES_BASE_URL", ""),
 		artifactMax:     get("AP_ARTIFACT_MAX_BYTES", ""),
+
+		servicesRepo:     get("AP_SERVICES_REPO", ""),
+		servicesBranch:   get("AP_SERVICES_REPO_BRANCH", "main"),
+		servicesToken:    get("AP_SERVICES_REPO_TOKEN", ""),
+		fluxReceiverURL:  get("AP_FLUX_RECEIVER_URL", ""),
+		imageAllow:       get("AP_IMAGE_ALLOW", ""),
+		servicesBaseURL:  get("AP_SERVICES_BASE_URL", ""),
+		postgresAdminURL: get("AP_POSTGRES_ADMIN_URL", ""),
+		githubToken:      get("AP_GITHUB_TOKEN", ""),
+		viewerIdentities: get("AP_VIEWER_IDENTITIES", ""),
 	}
 }
 
@@ -210,15 +235,34 @@ func run(log *slog.Logger) error {
 		log.Warn("AP_S3_ENDPOINT is not set: pages and artifacts are unavailable")
 	}
 
+	var cluster kube.Cluster
+	if auth.InClusterAvailable() {
+		c, err := kube.InCluster()
+		if err != nil {
+			return fmt.Errorf("kubernetes API: %w", err)
+		}
+		cluster = c
+	}
+	services, err := servicesConfig(cfg, cluster, log)
+	if err != nil {
+		return err
+	}
+	viewers, err := parseViewers(cfg.viewerIdentities)
+	if err != nil {
+		return err
+	}
+
 	st, err := store.Open(cfg.dbPath)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", cfg.dbPath, err)
 	}
 	defer st.Close()
 
+	authn := auth.NewAuthenticator(st, cfg.adminHash, reviewer)
+	authn.SetViewers(viewers)
 	srv := server.New(server.Config{
 		Store:          st,
-		Auth:           auth.NewAuthenticator(st, cfg.adminHash, reviewer),
+		Auth:           authn,
 		Providers:      providers,
 		Owner:          owner,
 		DefaultChannel: defaultChannel,
@@ -228,6 +272,8 @@ func run(log *slog.Logger) error {
 		Artifacts:        objects.artifacts,
 		PagesBaseURL:     cfg.pagesBaseURL,
 		ArtifactMaxBytes: objects.artifactMax,
+
+		Services: services,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -263,7 +309,9 @@ func run(log *slog.Logger) error {
 		channels = append(channels, ch)
 	}
 	log.Info("gateway listening", "addr", ln.Addr().String(), "db", cfg.dbPath, "channels", channels,
-		"default_channel", defaultChannel, "sa_auth", reviewer != nil, "storage", objects.pages != nil)
+		"default_channel", defaultChannel, "sa_auth", reviewer != nil, "storage", objects.pages != nil,
+		"services", services.Repo != nil, "cluster", cluster != nil, "postgres", services.Databases != nil,
+		"viewers", len(viewers))
 
 	select {
 	case err := <-errc:
@@ -274,6 +322,7 @@ func run(log *slog.Logger) error {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	err = httpSrv.Shutdown(shutCtx)
+	srv.WaitBackground()
 	<-senderDone
 	<-sweeperDone
 	return err
@@ -323,5 +372,102 @@ func storageConfig(cfg config) (objectStorage, error) {
 	}
 	out.pages = c.Bucket(cfg.pagesBucket)
 	out.artifacts = c.Bucket(cfg.artifactsBucket)
+	return out, nil
+}
+
+var (
+	ghRepo   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
+	gitRef   = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,200}$`)
+	viewerRE = regexp.MustCompile(`^(sa:[a-z0-9][a-z0-9.-]*:[a-z0-9][a-z0-9.-]*|[a-z0-9][a-z0-9._-]{0,62})$`)
+)
+
+func httpURL(v string) bool {
+	u, err := url.Parse(v)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// servicesConfig builds the service API from AP_SERVICES_* and friends.
+// Without AP_SERVICES_REPO there is no service API (storage_unavailable);
+// the other settings each switch off one part, as docs/deploy-api.md says.
+func servicesConfig(cfg config, cluster kube.Cluster, log *slog.Logger) (server.ServicesConfig, error) {
+	var out server.ServicesConfig
+	if cfg.servicesRepo == "" {
+		log.Warn("AP_SERVICES_REPO is not set: services are unavailable")
+		return out, nil
+	}
+	if !ghRepo.MatchString(cfg.servicesRepo) {
+		return out, fmt.Errorf("AP_SERVICES_REPO %q must be owner/name", cfg.servicesRepo)
+	}
+	if !gitRef.MatchString(cfg.servicesBranch) || strings.Contains(cfg.servicesBranch, "..") {
+		return out, fmt.Errorf("AP_SERVICES_REPO_BRANCH %q is not a valid branch name", cfg.servicesBranch)
+	}
+	if cfg.servicesToken == "" {
+		return out, errors.New("AP_SERVICES_REPO is set, so AP_SERVICES_REPO_TOKEN is required")
+	}
+	out.Repo = servicerepo.NewGitHub(github.New("", cfg.servicesToken), cfg.servicesRepo, cfg.servicesBranch)
+
+	if cfg.fluxReceiverURL != "" {
+		if !httpURL(cfg.fluxReceiverURL) {
+			return out, errors.New("AP_FLUX_RECEIVER_URL must be an http(s) URL")
+		}
+		out.Receiver = servicerepo.NewReceiver(cfg.fluxReceiverURL)
+	} else {
+		log.Info("AP_FLUX_RECEIVER_URL is not set: Flux picks up service changes on its interval")
+	}
+
+	allow, err := service.ParseImageAllow(cfg.imageAllow)
+	if err != nil {
+		return out, err
+	}
+	if len(allow) == 0 {
+		log.Warn("AP_IMAGE_ALLOW is not set: every image is refused")
+	}
+	out.ImageAllow = allow
+
+	if cfg.servicesBaseURL != "" {
+		if u, err := url.Parse(cfg.servicesBaseURL); err != nil || !httpURL(cfg.servicesBaseURL) || u.RawQuery != "" || u.Fragment != "" {
+			return out, fmt.Errorf("AP_SERVICES_BASE_URL %q must be an http(s) URL without query or fragment", cfg.servicesBaseURL)
+		}
+		out.BaseURL = cfg.servicesBaseURL
+	} else {
+		log.Warn("AP_SERVICES_BASE_URL is not set: service objects carry no url")
+	}
+
+	if cfg.postgresAdminURL != "" {
+		pg, err := pgdb.Open(cfg.postgresAdminURL)
+		if err != nil {
+			return out, err
+		}
+		out.Databases = pg
+	} else {
+		log.Warn("AP_POSTGRES_ADMIN_URL is not set: database: true is refused")
+	}
+
+	if cfg.githubToken == "" {
+		log.Warn("AP_GITHUB_TOKEN is not set: protected deploys are checked without a token, so only public repositories work")
+	}
+	out.Commits = github.New("", cfg.githubToken)
+
+	if cluster == nil {
+		log.Warn("not in a cluster: service status is always pending; secrets, logs and databases are unavailable")
+	} else {
+		out.Cluster = cluster
+	}
+	return out, nil
+}
+
+// parseViewers parses AP_VIEWER_IDENTITIES.
+func parseViewers(v string) ([]string, error) {
+	var out []string
+	for _, n := range strings.Split(v, ",") {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			continue
+		}
+		if !viewerRE.MatchString(n) || n == auth.BootstrapAdminName {
+			return nil, fmt.Errorf("AP_VIEWER_IDENTITIES: %q is not an identity name (sa:<namespace>:<serviceaccount> or an API-key identity, not admin)", n)
+		}
+		out = append(out, n)
+	}
 	return out, nil
 }
