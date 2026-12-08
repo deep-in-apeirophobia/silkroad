@@ -122,6 +122,9 @@ Unknown fields are `400 invalid_request`.
 - `status` is derived live from the HelmRelease and the Deployment.
   `failed` covers a failed release, an image that cannot be pulled, and a
   crash loop; `message` says which and carries the last relevant event.
+- After a `PUT`, `status` describes the spec just sent: it is `pending`
+  until the cluster runs that spec, never the previous spec's `ready` or
+  `failed`. Clients poll `GET` and rely on this.
 - `public` is always `false` in this step. Public exposure is step 5.
 - A gateway that cannot read the cluster reports `pending` with a `message`
   saying so; a transient read error is also `pending`, never `failed`.
@@ -284,7 +287,9 @@ clear `message`.
   [--env K=V ...] [--secret KEY ...] [--volume <size>] [--database]
   [--sleep] [--metrics] [--health-path <path>] [--timeout 3m] [--no-wait]`.
   Waits for `ready` or `failed`. On failure it prints `message` and the log
-  tail, and exits non-zero.
+  tail, and exits non-zero. Before sending, it fetches the current spec and
+  refuses a redeploy that would drop the volume, the database or a secret
+  reference unless `--drop volume|database|secret:<KEY>` names it.
 - `ap status [<name>]`, `ap logs <name> [--tail n] [--since 10m]
   [--previous]`, `ap service rm <name>`.
 - `ap db create <name>`: sets `database: true` on an existing service and

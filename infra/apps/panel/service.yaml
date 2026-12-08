@@ -1,0 +1,18 @@
+# In-cluster address: http://panel.agent-platform.svc.cluster.local:8080
+# Only the tailnet port. The public listener (8081) gets its Service port
+# with the public exposure step.
+apiVersion: v1
+kind: Service
+metadata:
+  name: panel
+  labels:
+    app.kubernetes.io/name: panel
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: panel
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

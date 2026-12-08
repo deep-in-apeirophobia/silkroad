@@ -1,6 +1,6 @@
 ---
 name: ap
-description: Use the `ap` CLI to message the owner (blocked, finished, need a decision), to publish an HTML report or static site for the owner to view (`ap publish`), to keep files between tasks (`ap artifact`), to check delivery of a sent message, to see your identity and grants, and to handle an `ap` permission error (exit 4, `grant_required`, `owner_command`).
+description: Use the `ap` CLI to message the owner (blocked, finished, need a decision), to publish an HTML report or static site for the owner to view (`ap publish`), to keep files between tasks (`ap artifact`), to deploy and debug a small Go or Rust service on the cluster (`ap deploy`, `ap status`, `ap logs`, `ap db create`), to check delivery of a sent message, to see your identity and grants, and to handle an `ap` permission error (exit 4, `grant_required`, `owner_command`).
 ---
 
 # ap
@@ -80,12 +80,141 @@ your identity, overwrite on `put`, and do not expire. `get` without `-o` writes
 `./<last key segment>` and will not overwrite an existing file; `-o <dir>`
 writes into that directory.
 
+## Deploy a service
+
+A service is one container on the cluster, private to the owner's tailnet.
+The path from source to running:
+
+1. **Write it to fit the box.** Listen on `0.0.0.0:<port>` (port 1024-65535,
+   e.g. 8080), not `127.0.0.1`. Log to stdout/stderr. Read config from env.
+   The root filesystem is read-only: write to `/tmp`, or to `/data` if you ask
+   for a volume. Memory limit is 64Mi (`--size small`, default) or 256Mi
+   (`--size medium`); a Go or Rust binary fits small. Optionally serve a cheap
+   `GET /healthz` returning 200 and pass `--health-path /healthz`.
+2. **Mind the path prefix.** The service is served at
+   `https://svc.<tailnet>.ts.net/<name>/` and the `/<name>` prefix is stripped,
+   so a request for `/<name>/items` arrives as `/items`. Every link, redirect,
+   form action and asset URL the service generates must be **relative**
+   (`href="items"`, `./static/app.css`) or built from a base path you pass in,
+   e.g. `--env BASE_PATH=/<name>`. A link to `/items` breaks.
+3. **Build the image in GitHub Actions**, never on the cluster. Push to GHCR
+   under the allowed prefix (`ghcr.io/<owner>/...`; any other registry is exit
+   4 `forbidden`) and tag it with the full commit SHA. Run as a numeric
+   non-root user (pods run under Pod Security `restricted`):
+
+   ```dockerfile
+   FROM golang:1.24 AS build
+   WORKDIR /src
+   COPY . .
+   RUN CGO_ENABLED=0 go build -o /app ./cmd/thing
+   FROM gcr.io/distroless/static-debian12
+   COPY --from=build /app /app
+   USER 65532:65532
+   ENTRYPOINT ["/app"]
+   ```
+
+   ```yaml
+   # .github/workflows/image.yml
+   on: {push: {branches: ["**"]}}
+   permissions: {contents: read, packages: write}
+   jobs:
+     image:
+       runs-on: ubuntu-latest
+       steps:
+         - uses: actions/checkout@v4
+         - uses: docker/login-action@v3
+           with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
+         - uses: docker/build-push-action@v6
+           with: {push: true, tags: "ghcr.io/<owner>/thing:${{ github.sha }}"}
+   ```
+
+   Push your branch, wait for the run to finish (`gh run watch`), then deploy
+   that SHA. Image names must be lowercase.
+4. **Deploy and wait:**
+
+   ```sh
+   ap deploy thing --image ghcr.io/<owner>/thing:<sha> --port 8080 \
+     --health-path /healthz --env LOG_LEVEL=info --secret STRIPE_KEY --volume 1Gi
+   ```
+
+   It polls until the service is `ready` (prints the URL on stdout, exit 0),
+   `failed` (exit 5), or `--timeout` (default 3m) runs out (exit 6). With
+   `--json` you get one object: `{"result": "ready|failed|timeout|submitted",
+   "service": {...}, "reason", "logs", "hints", "next", "exit_code"}`.
+   Names: `a-z0-9-`, up to 40 chars, first come first served (a name another
+   identity owns is exit 4 `forbidden`).
+
+**Redeploying.** The flags are the whole spec: a flag you leave out is reset
+to its default. Send every flag again with the new `--image`; keep the
+command in the repo (a `Makefile` target or `deploy.sh`) so it is the same
+each time. `ap deploy` fetches the current spec and refuses (exit 2,
+`would_drop`) to drop the volume, the database or a secret reference; the
+error prints the command with them kept, which is almost always what you
+want. To remove one on purpose add `--drop volume`, `--drop database` or
+`--drop secret:<KEY>`. Env vars and other fields are not guarded; the CLI
+prints what changes. Deploying an unchanged spec rolls nothing out, so
+always deploy a new image tag rather than reusing `latest`.
+
+**Secrets.** Only the owner sets them; you only reference them by name.
+Never put a secret in `--env`. Pass `--secret STRIPE_KEY` and the service gets
+env var `STRIPE_KEY`. If it is not set yet, deploy exits 4 `grant_required`
+with `owner_command` `ap secret set thing STRIPE_KEY`: handle it as in
+"On `grant_required`" below, then redeploy once the owner confirms.
+`ap secret list thing` shows which names are set (never values).
+
+**State: volume or database.** Stateless is the default and the best choice.
+
+- `--volume 1Gi` (up to 5Gi), mounted at `/data`: for SQLite or files that
+  only this service reads. One replica always, so SQLite is safe.
+- `--database` (or `ap db create thing` on a running service): your own
+  Postgres database, as env var `DATABASE_URL`. Use it when you need
+  Postgres features, or data another tool will query. Run migrations at
+  startup.
+- Both survive redeploys and `ap service rm`; only the owner can delete them
+  (`ap service rm --purge`). There is no offsite backup of service data.
+
+**Protected services** accept only an image tagged with the full 40-char SHA
+of a commit on the repository's default branch. Public services start
+protected, and the owner may protect any service (`ap protect`). A branch
+image gets exit 4 `protected`: open a PR, get it merged, wait for CI to build
+the default-branch commit, and deploy that SHA. You cannot unprotect.
+
+**Other commands.** `ap status` lists your services; `ap status thing` shows
+one (status, message, URL, in-cluster URL, spec). `ap logs thing [--tail 200]
+[--since 10m] [--previous]`; `--previous` is the crashed container. `ap
+service rm thing` removes it. From inside a service, other services are at
+their `internal_url`, and `ap notify` works with the service's own identity
+`sa:services:<name>` (owner only, by default).
+
+### When a deploy fails
+
+Read the whole output once: it carries the reason, the last log lines and
+what to try. Then:
+
+| Result | Typical cause | Do |
+|--------|---------------|----|
+| exit 5, image cannot be pulled | CI not finished, wrong tag, wrong registry | check the run (`gh run list`), fix the tag, deploy again; if the reason says unauthorized, tell the owner |
+| exit 5, crash loop | missing env or secret, DB connect error, writing to a read-only path, wrong port | read the logs (`ap logs thing --previous`), fix, push, deploy the new SHA |
+| exit 5, OOMKilled | over 64Mi/256Mi | use less memory or `--size medium` |
+| exit 5, quota | the 1Gi for all services is used | use `--size small`; ask the owner before anything else |
+| exit 5, probe fails | listening on 127.0.0.1, wrong `--port`, `--health-path` not 2xx | fix and redeploy |
+| exit 5, release failed | bad values or platform problem | if not your flags, `ap notify` the owner with the message and stop |
+| exit 6 | still `pending`/`progressing` | not a failure; `ap status thing` later. Do not redeploy just for this |
+| exit 4 `grant_required` | secret not set | see below |
+| exit 4 `protected` / `forbidden` | branch image on a protected service; name taken; image outside the allowed registry | see above; pick another name; use GHCR |
+| exit 2 `would_drop` | redeploy left out volume, database or secret | run the printed command |
+| exit 1 `storage_unavailable` | services not configured on the gateway | tell the owner; not retryable |
+
+Do not loop on redeploys: two failures with the same reason means read the
+logs again or ask.
+
 ## Permissions: default deny
 
 Every identity may message **the owner only**. Any other recipient or channel
 needs a grant that only the owner can create. `ap whoami --json` shows your
-name and grants. The `ap identity` and `ap grant` commands are owner commands;
-running them with your credentials fails with exit 4.
+name and grants. The `ap identity`, `ap grant`, `ap secret set|rm`, `ap protect`,
+`ap unprotect`, `ap service repo` and `ap service rm --purge` commands are owner
+commands; running them with your credentials fails with exit 4.
 
 ## Exit codes
 
@@ -93,9 +222,11 @@ running them with your credentials fails with exit 4.
 |------|---------|------------|
 | 0 | ok | continue |
 | 1 | network, gateway or local file error | retry later (same `--idempotency-key`) only if `"retryable": true` in `--json` output; `too_large` and `local_error` are not |
-| 2 | bad command line, or files that cannot be published or written | fix the arguments or the files |
+| 2 | bad command line, files that cannot be published or written, or a redeploy that would drop state (`would_drop`) | fix the arguments or the files |
 | 3 | no credentials, or credentials rejected | stop and report it; retrying will fail the same way |
 | 4 | permission denied | stop; see below |
+| 5 | deployed service reached `failed` | fix the service and deploy a new image; see "When a deploy fails" |
+| 6 | timed out waiting for a deploy | not a failure; check `ap status <name>` later |
 
 ## On `grant_required` (exit 4)
 

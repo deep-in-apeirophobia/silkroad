@@ -1,0 +1,22 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>{{.Title}} · panel</title>
+<link rel="stylesheet" href="/static/panel.css?v={{.CSSVersion}}">
+</head>
+<body>
+<header>
+<a class="home" href="/">panel</a>
+<span class="muted">read-only{{if .Generated}} · {{.Generated}}{{end}}</span>
+{{if .Public}}<form class="logout" method="post" action="/logout"><input type="hidden" name="csrf" value="{{.LogoutToken}}"><button type="submit">Sign out</button></form>{{end}}
+</header>
+<main>
+{{template "content" .Page}}
+</main>
+</body>
+</html>
+{{end}}
