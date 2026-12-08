@@ -2,15 +2,23 @@
 # the same way as the gateway (apps/gateway/tailnet-ingress.yaml): the
 # Tailscale operator runs a proxy pod; nothing is published on the node's
 # public IP and Traefik is not involved. The overlays set <host> to t3-main or
-# t3-untrusted. Being on the tailnet is the authentication (DESIGN.md).
+# t3-untrusted. This https:// address, without a port, is the Address the
+# owner enters when pairing a device (infra/README.md, step 13).
+#
+# Two layers of access control: the tailnet decides who can connect at all,
+# and T3 itself requires a paired session for everything except its metadata
+# endpoint and the web app's static files (docs/agent-env.md, "Linking").
+#
+# T3 clients use HTTP and WebSocket on the same origin. The proxy terminates
+# TLS and forwards to the Service as HTTP; Tailscale's HTTP proxy passes
+# WebSocket upgrades. Not tested on the cluster: step 13 has the check. If
+# WebSockets ever fail through it, the fallback is to drop this Ingress and
+# expose the Service as raw TCP (annotations tailscale.com/expose: "true" and
+# tailscale.com/hostname, label tailscale.com/proxy-class: agent-env), with
+# the Address http://<host>:80.
 #
 # ProxyClass "agent-env" (infrastructure/configs) labels the proxy pod, so the
 # NetworkPolicy t3-ingress can admit that proxy and nothing else.
-#
-# Assumes the T3 client speaks HTTPS/WebSocket to port 443 (t3-runtime.yaml).
-# If it needs a raw TCP port instead, replace this Ingress with the Service
-# annotations tailscale.com/expose: "true" and tailscale.com/hostname, and the
-# label tailscale.com/proxy-class: agent-env on the Service.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

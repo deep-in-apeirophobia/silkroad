@@ -6,8 +6,8 @@
 # Delete, which is how its weekly recreation wipes /data with nothing more
 # than a scale to 0 and back (untrusted-recycle/).
 #
-# Port, probes and the server's start-up are in t3-runtime.yaml (assumed
-# values); the overlays add memory, T3_ENV_LABEL and the Secrets.
+# Port and probes are in t3-runtime.yaml (how the image runs T3); the
+# overlays add memory, T3_ENV_LABEL and the Secrets.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -44,6 +44,17 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
+        # fsGroup does NOT make /data writable: local-path volumes are host
+        # directories, and the kubelet does not change their ownership. /data
+        # is writable by uid 1000 because k3s's local-path provisioner creates
+        # each volume directory with mode 0777 (setup script in ConfigMap
+        # kube-system/local-path-config: `mkdir -m 0777 -p "${VOL_DIR}"`, its
+        # parent 0700). No init container is needed, and none could fix it
+        # under Pod Security "restricted": a chown needs uid 0 or CAP_CHOWN,
+        # both forbidden there. If the provisioner's setup script is changed,
+        # the entrypoint exits with "/data is not writable by uid 1000";
+        # infra/README.md, step 13, says what to do. fsGroup still applies to
+        # /tmp and to the projected gateway token.
         fsGroup: 1000
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
@@ -54,15 +65,11 @@ spec:
         - name: t3
           image: agent-env
           imagePullPolicy: IfNotPresent
-          env:
-            # docs/agent-env.md: agent home on the persistent volume. The image
-            # creates it if missing.
-            - name: HOME
-              value: /data/home
-            - name: TMPDIR
-              value: /tmp
-            # AP_GATEWAY_URL is deliberately unset: `ap` defaults to
-            # http://gateway.agent-platform.svc.cluster.local:8080.
+          # HOME=/data/home, T3CODE_HOME=/data/t3 and TMPDIR=/tmp are fixed by
+          # the image (docs/agent-env.md) and deliberately not set here.
+          # AP_GATEWAY_URL is deliberately unset too: `ap` defaults to
+          # http://gateway.agent-platform.svc.cluster.local:8080.
+          # T3_PORT is in t3-runtime.yaml, T3_ENV_LABEL in the overlays.
           envFrom:
             # The model credential: ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN
             # (see the overlay's agent-model.example.yaml). envFrom so that
@@ -76,7 +83,9 @@ spec:
             capabilities:
               drop: ["ALL"]
           volumeMounts:
-            # T3 state, repositories, worktrees, agent home.
+            # T3 state (/data/t3: database with threads and device pairings,
+            # signing keys, worktrees), agent home (/data/home), repositories
+            # (/data/repos).
             - name: data
               mountPath: /data
             - name: tmp

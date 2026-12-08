@@ -38,8 +38,9 @@ For `infra/` to reconcile against:
    therefore standalone rather than a call to `build-image.yml`.
 7. **Volume ownership**: `/data` must be writable by uid 1000. The entrypoint
    exits with a clear message if it is not. `fsGroup: 1000` does not apply to
-   k3s `local-path` volumes, which are host directories; see
-   [Container contract](#container-contract).
+   k3s `local-path` volumes, which are host directories, but k3s's
+   provisioner creates them with mode `0777`, so no init container is needed;
+   see [Container contract](#container-contract).
 8. New optional variable `T3_HOST` (default `0.0.0.0`). `T3_ENV_LABEL` and
    `T3_PORT` work as planned.
 9. Image size: about 1.13 GB on disk, about 490 MB compressed. Idle memory:
@@ -88,14 +89,21 @@ Both run the same image. Differences are configuration only.
   except caches under `HOME`).
 - `/data` must be writable by uid 1000. A Docker named volume inherits the
   image's ownership. A k3s `local-path` volume is a host directory and
-  ignores `fsGroup`; if it is not writable by uid 1000, add an init container
-  that runs `chown 1000:1000 /data` as root. Not tested on k3s.
+  ignores `fsGroup`, but k3s's provisioner creates each volume directory with
+  mode `0777` (setup script in ConfigMap `kube-system/local-path-config`), so
+  uid 1000 can write it. The manifests therefore have no init container; a
+  root `chown` init container would also be rejected by the namespaces' Pod
+  Security `restricted` level. If the directory is ever not writable, fix it
+  on the node (infra/README.md, step 13). Not tested on k3s.
 - T3 server listens on `0.0.0.0:3773`. 3773 is T3's default port
   (`apps/server/src/config.ts`, `DEFAULT_PORT`); the image passes it
   explicitly because T3 picks another port when the default is taken
   (`apps/server/src/cli/config.ts`). Configurable with `T3_PORT`. Only the
   tailnet proxy may reach it. The proxy must pass WebSockets: clients use
-  HTTP and WebSocket on the same origin (`docs/internals/05_remote.md`).
+  HTTP and WebSocket on the same origin (`docs/internals/05_remote.md`). In
+  the cluster the proxy is a Tailscale Ingress that terminates HTTPS on 443
+  and forwards to port 3773, so clients use
+  `https://t3-main.<tailnet>.ts.net` (no port).
 - Health: `GET /.well-known/t3/environment` returns `200` with the
   environment descriptor as JSON, with no authentication
   (`packages/contracts/src/environmentHttp.ts`, `EnvironmentMetadataHttpApi`).
@@ -151,17 +159,21 @@ network"), checked by experiment.
 1. In the pod, mint a one-time pairing code:
 
    ```sh
-   kubectl -n agents-main exec deploy/<t3 deployment> -- t3 pair --label laptop
+   kubectl -n agents-main exec t3-0 -- t3 pair --label laptop
    ```
+
+   (`t3-0` is the one pod of StatefulSet `t3`; use `-n agents-untrusted` for
+   `cluster-untrusted`.)
 
    It prints `Token: <code>` (and a pairing URL and QR code). The code is
    valid for 5 minutes (`--ttl` to change) and works once: a second use is
    refused (experiment). `t3 pair` finds the running server through
    `T3CODE_HOME`, which the image sets.
 2. On the laptop, in T3: **Settings → Environments → Add environment**, enter
-   **Address** = the tailnet address of the service (for example
-   `http://t3-main:3773`, or `https://t3-main.<tailnet>.ts.net` behind a
-   Tailscale HTTPS proxy) and **Pairing code** = the code. The client accepts
+   **Address** = the tailnet address of the environment,
+   `https://t3-main.<tailnet>.ts.net` or `https://t3-untrusted.<tailnet>.ts.net`
+   (the Tailscale Ingress, HTTPS on 443, no port), and **Pairing code** = the
+   code. The client accepts
    either an address with a code or a full pairing URL
    (`resolveRemotePairingTarget` in `packages/shared/src/remote.ts`). The
    field names are from the v0.1.15 web client; the owner's 0.1.10 desktop
@@ -175,7 +187,7 @@ Rewrite the host, or use address and code as above.
 
 Plain HTTP over the tailnet is accepted by the desktop and mobile apps; the
 hosted web app at `app.t3.codes` needs HTTPS (`docs/user/remote-access.md`).
-If browser access matters, expose the service through a Tailscale HTTPS proxy.
+The cluster's Tailscale Ingress serves HTTPS, so all three work.
 
 What persists, and where:
 
@@ -218,8 +230,10 @@ Not used, and why:
 
 ## Network
 
-- Each environment is exposed on the tailnet only, hostnames `t3-main` and
-  `t3-untrusted`. Port 3773, HTTP and WebSocket.
+- Each environment is exposed on the tailnet only, as
+  `https://t3-main.<tailnet>.ts.net` and `https://t3-untrusted.<tailnet>.ts.net`
+  (Tailscale Ingress, HTTPS on 443, HTTP and WebSocket), forwarding to port
+  3773 in the pod.
 - `agents-main` egress: internet, cluster DNS, the gateway. Nothing else in
   the cluster.
 - `agents-untrusted` egress: the same, and no ServiceAccount permissions

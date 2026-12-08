@@ -117,25 +117,26 @@ On every start:
 ## Link an environment to your laptop and phone
 
 T3 calls this pairing. Each device pairs separately with a one-time code made
-inside the pod. Replace the namespace and deployment with the real names.
+inside the pod. In the cluster the pod is `t3-0` (StatefulSet `t3`) in
+namespace `agents-main` or `agents-untrusted`.
 
 1. Make a code (valid 5 minutes, works once):
 
    ```sh
-   kubectl -n agents-main exec deploy/<deployment> -- t3 pair --label laptop
+   kubectl -n agents-main exec t3-0 -- t3 pair --label laptop
    ```
 
    Copy the value on the `Token:` line. Ignore the printed URL and QR code:
    they use the pod's internal address.
 2. On the laptop, open T3 → **Settings → Environments → Add environment**.
-   Enter **Address** `http://t3-main:3773` (the tailnet name and port of the
-   service; use `https://…` if it is behind a Tailscale HTTPS proxy) and
-   **Pairing code** = the token. The environment appears as `cluster-main`.
+   Enter **Address** `https://t3-main.<tailnet>.ts.net` (the environment's
+   Tailscale Ingress: HTTPS on 443, no port) and **Pairing code** = the token.
+   The environment appears as `cluster-main`.
 3. For the phone, repeat step 1 with `--label phone`, then add the
    environment in the mobile app with the same address and the new code. The
    phone must be on the tailnet.
 4. For `cluster-untrusted`, do the same with `-n agents-untrusted` and
-   address `http://t3-untrusted:3773`.
+   address `https://t3-untrusted.<tailnet>.ts.net`.
 
 A paired device stays signed in while it is used at least once every 30 days.
 Pairing survives pod restarts. It does not survive losing `/data`, so after
@@ -145,8 +146,8 @@ device and pair again from step 1.
 To see or revoke devices:
 
 ```sh
-kubectl -n agents-main exec deploy/<deployment> -- t3 auth session list
-kubectl -n agents-main exec deploy/<deployment> -- t3 auth session revoke <id>
+kubectl -n agents-main exec t3-0 -- t3 auth session list
+kubectl -n agents-main exec t3-0 -- t3 auth session revoke <id>
 ```
 
 ## Using it
