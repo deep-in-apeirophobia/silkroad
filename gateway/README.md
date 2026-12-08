@@ -2,10 +2,13 @@
 
 The agent-platform comms gateway: authenticates agents, enforces
 default-deny messaging grants, sends outbound messages via Telegram and
-email (Postmark), and takes page publishes and artifact uploads, which it
-stores in S3 (Garage). Metadata lives in one SQLite file. The HTTP API is
-specified in [`../docs/gateway-api.md`](../docs/gateway-api.md) and
-[`../docs/pages-api.md`](../docs/pages-api.md).
+email (Postmark), takes page publishes and artifact uploads, which it
+stores in S3 (Garage), and deploys agent services by committing Flux
+HelmReleases to the services repository. Metadata lives in one SQLite
+file. The HTTP API is specified in
+[`../docs/gateway-api.md`](../docs/gateway-api.md),
+[`../docs/pages-api.md`](../docs/pages-api.md) and
+[`../docs/deploy-api.md`](../docs/deploy-api.md).
 
 ## Run locally
 
@@ -40,9 +43,12 @@ curl -H "Authorization: Bearer $AP_API_KEY" -H 'Content-Type: application/gzip' 
 curl -H "Authorization: Bearer $AP_API_KEY" -T notes.txt localhost:8080/v1/artifacts/notes.txt
 ```
 
-Tests: `go test ./...`. They use fake providers, fake HTTP servers and an
+Tests: `go test ./...`. They use fake providers, fake HTTP servers, an
 in-process fake S3 (`internal/storage/s3test`, which checks SigV4
-signatures), and never call Telegram, Postmark or a real S3.
+signatures), a fake GitHub (`internal/github/githubtest`), a fake
+Kubernetes API and an in-memory cluster (`kube.Fake`), and a fake
+Postgres connection, and never call Telegram, Postmark, GitHub, a real S3,
+Kubernetes or Postgres.
 `TestLiveS3` in `internal/storage` runs the S3 client against a real
 server when `AP_TEST_S3_ENDPOINT`, `AP_TEST_S3_ACCESS_KEY`,
 `AP_TEST_S3_SECRET_KEY` and `AP_TEST_S3_BUCKET` are set; it is skipped
@@ -86,10 +92,21 @@ rotate it, change the env var and restart. Keys created through
 | `AP_S3_ARTIFACTS_BUCKET` | `artifacts` | bucket for artifacts; must differ from the pages bucket |
 | `AP_PAGES_BASE_URL` | none | page URLs are `<this>/<name>/`; required with an endpoint |
 | `AP_ARTIFACT_MAX_BYTES` | `1073741824` (1 GiB) | largest artifact, in bytes |
+| `AP_SERVICES_REPO` | none | `owner/name` of the services repository; enables services |
+| `AP_SERVICES_REPO_BRANCH` | `main` | branch the release files are committed to |
+| `AP_SERVICES_REPO_TOKEN` | none | GitHub token with contents read/write on that repository only (required with the repo) |
+| `AP_FLUX_RECEIVER_URL` | none | Flux `Receiver` webhook URL, poked after each change; without it Flux syncs on its interval |
+| `AP_IMAGE_ALLOW` | none | comma-separated image prefixes, e.g. `ghcr.io/<owner>/`; none means every image is refused |
+| `AP_SERVICES_BASE_URL` | none | service URLs are `<this>/<name>/`, e.g. `https://svc.<tailnet>.ts.net` |
+| `AP_POSTGRES_ADMIN_URL` | none | `postgres://` admin URL of the shared Postgres; enables `database: true` |
+| `AP_GITHUB_TOKEN` | none | read-only token for the protected-service commit check (public repos work without) |
+| `AP_VIEWER_IDENTITIES` | none | comma-separated identity names that are `viewer`s, e.g. `sa:agent-platform:panel` |
 
 Startup fails on invalid values: a malformed hash, an unknown provider, a
 default channel with no owner address, an S3 endpoint without keys or
-`AP_PAGES_BASE_URL`, or a non-numeric artifact limit.
+`AP_PAGES_BASE_URL`, a non-numeric artifact limit, a services repository
+without its token, an image prefix without a path (`ghcr.io` alone would
+also match `ghcr.io.evil.example`), or a malformed URL or viewer name.
 
 ## In the cluster
 
@@ -138,7 +155,8 @@ default channel with no owner address, an S3 endpoint without keys or
   `sites/<name>/current.json`, which is the switch the pages server reads,
   then deletes the other generations. Nothing touches the local disk.
 - The archive is untrusted. Only regular files and directories are
-  accepted; links, devices, absolute paths, `..`, backslashes and control
+  accepted; links, devices, absolute paths, `..` segments (a name such as
+  `app..min.js` is fine), backslashes and control
   characters are refused. Limits: 100 MiB unpacked and 5000 files (from
   the tar headers, checked before the data is read), 128 MiB compressed,
   and 128 MiB decompressed tar stream, which stops gzip bombs. A failed
@@ -164,6 +182,68 @@ default channel with no owner address, an S3 endpoint without keys or
   `ap_gateway_artifact_bytes_total{direction}` and
   `ap_gateway_storage_errors_total{op}`.
 
+## Services
+
+- `PUT /v1/services/{name}` validates the spec field by field (strict JSON,
+  image allow-list, port, size, env and secret names, volume, health
+  path), checks ownership, protection, that every named secret is set,
+  and creates the database if asked, then commits `services/<name>.yaml`
+  and pokes Flux. The answer is `202` with `status: pending`.
+- The release file is rendered from typed Go structs with a YAML encoder
+  (`internal/service/release.go`). Namespace, chart, chart source and the
+  installing ServiceAccount are constants; request data only reaches
+  `spec.values`, and the tests feed it YAML document markers, anchors,
+  tags, Helm template syntax and indentation tricks.
+- Git holds which services exist and their spec; SQLite holds only the
+  owner, the protected flag and the repository. Ownership survives a
+  delete without `purge` so another identity cannot inherit the volume,
+  database and secrets.
+- Status is read live: the HelmRelease (and whether it already carries
+  the values last committed; if not, `pending`), the Deployment, its pods
+  and the namespace's events. Image pull errors, crash loops (with the
+  last exit and event), container config errors and quota refusals are
+  `failed` with that reason in `message`.
+- Secrets live only in Secret `svc-<name>` in namespace `services`. The
+  gateway logs key names, never values, and scrubs a value from an error
+  before logging it. A change restarts the Deployment.
+- `database: true` creates role and database `svc_<name>` with a random
+  password (`internal/pgdb`, pure-Go `lib/pq`), revokes `CONNECT` from
+  `PUBLIC` on it and on `postgres` and `template1`, and stores
+  `DATABASE_URL` in the Secret. Later deploys keep the password; if the
+  URL is gone from the Secret a new password is set. The password is sent
+  inside `CREATE ROLE`/`ALTER ROLE`, so keep Postgres `log_statement`
+  below `ddl`.
+- Protected services: the image tag must be a full commit SHA, and
+  GitHub's compare API must report it `behind` or `identical` to the
+  repository's default branch.
+- The services repository sits behind `servicerepo.Repo`; the GitHub
+  Contents API implementation serialises its writes and caches file
+  contents by blob SHA, so listing costs one call plus one per changed
+  file.
+- In the cluster the gateway needs, in namespace `services`: `get`/`list`
+  on helmreleases, deployments, pods, pods/log and events; `get`,
+  `create`, `patch` and `delete` on secrets (it only ever names
+  `svc-<service>`); `patch` on deployments; `delete` on
+  persistentvolumeclaims.
+- Metrics: `ap_gateway_service_deploys_total{result}`,
+  `ap_gateway_service_deletes_total{purge}`,
+  `ap_gateway_services_repo_errors_total{op}`,
+  `ap_gateway_service_secret_changes_total{op}`,
+  `ap_gateway_service_database_ops_total{op,result}`,
+  `ap_gateway_flux_receiver_pokes_total{result}`,
+  `ap_gateway_kube_errors_total{op}`,
+  `ap_gateway_commit_checks_total{result}` and `ap_gateway_services`.
+
+## Viewers
+
+A `viewer` (an API key created with `kind: viewer`, or a name in
+`AP_VIEWER_IDENTITIES`) may call every `GET` and `HEAD` endpoint and sees
+what admin sees, including other identities' artifacts and service logs,
+and secret names but never values. Every other method is refused in the
+authentication middleware before any handler runs. Routes declare their
+access level in `server.routes()`; `viewer_test.go` fails when a route is
+added without a viewer test sample.
+
 ## Layout
 
 ```
@@ -172,7 +252,14 @@ internal/auth       API keys, TokenReview client, Authenticator
 internal/provider   Provider interface, Telegram, Postmark
 internal/server     HTTP handlers, grant rule, idempotency, retry sender,
                     page publish (tarball.go is the archive reader), sweep,
-                    artifacts
+                    artifacts, services and secrets
+internal/service    service spec, validation, HelmRelease rendering, status
+internal/servicerepo  services repository: interface, GitHub, in-memory,
+                    Flux receiver
+internal/kube       minimal Kubernetes client for namespace services, fake
+internal/pgdb       per-service Postgres databases
+internal/github     GitHub REST: Contents API, commit reachability
+internal/github/githubtest  in-memory fake GitHub for tests
 internal/store      SQLite schema and queries
 internal/storage    Bucket interface, minimal S3 client (SigV4, multipart)
 internal/storage/s3test  in-memory fake S3 for tests

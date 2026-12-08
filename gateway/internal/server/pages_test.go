@@ -678,6 +678,9 @@ func TestCleanSitePath(t *testing.T) {
 	good := map[string]string{
 		"index.html": "index.html", "./index.html": "index.html", "a//b/./c.js": "a/b/c.js",
 		"./": "", ".": "", "dir/": "dir", "ünïcode.html": "ünïcode.html", "a b.html": "a b.html",
+		// ".." inside a name is not a ".." segment (docs/pages-api.md).
+		"app..min.js": "app..min.js", "a..b": "a..b", "js/app..min.js": "js/app..min.js", "...": "...",
+		"..a/b..": "..a/b..",
 	}
 	for in, want := range good {
 		got, err := cleanSitePath(in)
@@ -685,10 +688,32 @@ func TestCleanSitePath(t *testing.T) {
 			t.Errorf("cleanSitePath(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"..", "../a", "a/..", "a/../b", "a..b", "/a", "//a", `a\b`, "a\x00b", "a\x7fb", "\xff",
+	for _, in := range []string{"..", "../a", "a/..", "a/../b", "./..", "a//../b", "/a", "//a", `a\b`, "a\x00b", "a\x7fb", "\xff",
 		strings.Repeat("a", maxSitePathBytes+1)} {
 		if _, err := cleanSitePath(in); err == nil {
 			t.Errorf("cleanSitePath(%q) accepted", in)
 		}
+	}
+}
+
+// A file name containing ".." is not a ".." segment and publishes fine;
+// only a whole ".." segment is refused (docs/pages-api.md).
+func TestPublishAllowsDotDotInsideNames(t *testing.T) {
+	e := newStorageEnv(t)
+	agent := e.identity("builder", "agent")
+	r := e.publish(agent, "dots", makeTarGz(t, file("index.html", "x"), file("js/app..min.js", "y"), file("..hidden..", "z")), "")
+	if r.code != 200 {
+		t.Fatalf("publish: %d %s", r.code, r.raw)
+	}
+	gen := r.str("generation")
+	keys := strings.Join(e.fake.Keys("pages", ""), ",")
+	for _, k := range []string{"sites/dots/" + gen + "/js/app..min.js", "sites/dots/" + gen + "/..hidden.."} {
+		if !strings.Contains(keys, k) {
+			t.Fatalf("missing %s in %s", k, keys)
+		}
+	}
+	r = e.publish(agent, "dots", makeTarGz(t, file("index.html", "x"), file("js/../../up.js", "y")), "")
+	if r.code != 400 || errCode(r) != "invalid_request" {
+		t.Fatalf("'..' segment: %d %s", r.code, r.raw)
 	}
 }

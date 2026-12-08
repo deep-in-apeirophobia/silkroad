@@ -107,8 +107,6 @@ func cleanSitePath(name string) (string, error) {
 		return "", badArchive("entry name is not valid UTF-8")
 	case strings.HasPrefix(name, "/"):
 		return "", badArchive("entry %q: absolute paths are not allowed", name)
-	case strings.Contains(name, ".."):
-		return "", badArchive("entry %q: paths containing '..' are not allowed", name)
 	case strings.Contains(name, `\`):
 		return "", badArchive("entry %q: backslashes are not allowed", name)
 	}
@@ -119,6 +117,10 @@ func cleanSitePath(name string) (string, error) {
 	}
 	var segs []string
 	for _, seg := range strings.Split(name, "/") {
+		if seg == ".." {
+			// Only a whole ".." segment escapes; "app..min.js" is a fine name.
+			return "", badArchive("entry %q: paths with a '..' segment are not allowed", name)
+		}
 		if seg != "" && seg != "." {
 			segs = append(segs, seg)
 		}

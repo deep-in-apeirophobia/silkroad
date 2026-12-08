@@ -49,7 +49,7 @@ func (s *Server) handleCreateIdentity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "conflict", fmt.Sprintf("name %q is reserved", req.Name), "")
 		return
 	case !auth.ValidKind(req.Kind):
-		writeError(w, http.StatusBadRequest, "invalid_request", "kind must be agent, admin or ci", "")
+		writeError(w, http.StatusBadRequest, "invalid_request", "kind must be agent, admin, ci or viewer", "")
 		return
 	}
 	key, err := auth.NewKey()
@@ -81,8 +81,23 @@ func (s *Server) handleListIdentities(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Auth.BootstrapEnabled() {
 		views = append(views, identityView{Name: auth.BootstrapAdminName, Kind: auth.KindAdmin})
 	}
+	viewers := map[string]bool{}
+	for _, n := range s.cfg.Auth.Viewers() {
+		viewers[n] = true
+	}
 	for _, id := range ids {
-		views = append(views, identityView{Name: id.Name, Kind: id.Kind, CreatedAt: rfc3339(id.CreatedAt)})
+		kind := id.Kind
+		if viewers[id.Name] {
+			kind = auth.KindViewer
+			delete(viewers, id.Name)
+		}
+		views = append(views, identityView{Name: id.Name, Kind: kind, CreatedAt: rfc3339(id.CreatedAt)})
+	}
+	// AP_VIEWER_IDENTITIES names that were never created (typically sa:).
+	for _, n := range s.cfg.Auth.Viewers() {
+		if viewers[n] {
+			views = append(views, identityView{Name: n, Kind: auth.KindViewer})
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"identities": views})
 }
