@@ -1,0 +1,30 @@
+# Postgres admits the gateway (same namespace; it runs `ap db create` with the
+# admin URL) and pods in services that the agent-service chart labels
+# agent-platform/database=true (spec `database: true`). Nothing else: not the
+# other platform pods, not the agent environments (whose egress also refuses
+# the pod network). Namespace agent-platform's default-deny-ingress covers
+# the rest.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: services
+          podSelector:
+            matchLabels:
+              agent-platform/database: "true"
+      ports:
+        - port: 5432
+          protocol: TCP

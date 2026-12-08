@@ -69,6 +69,21 @@ spec:
                 secretKeyRef:
                   name: garage-credentials
                   key: gateway-secret-key
+            # Step 4: services (docs/deploy-api.md). The rest of the step 4
+            # settings come from Secret gateway-services below.
+            - name: AP_SERVICES_REPO_BRANCH
+              value: main
+            # The panel's ServiceAccount (docs/panel-observability.md).
+            - name: AP_VIEWER_IDENTITIES
+              value: sa:agent-platform:panel
+            # Admin URL of the shared Postgres (infra/services/postgres).
+            # Optional: without it `database: true` is 400 storage_unavailable.
+            - name: AP_POSTGRES_ADMIN_URL
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-admin
+                  key: AP_POSTGRES_ADMIN_URL
+                  optional: true
           envFrom:
             # AP_ADMIN_KEY_HASH, AP_OWNER_TELEGRAM_CHAT_ID, AP_TELEGRAM_BOT_TOKEN,
             # AP_OWNER_EMAIL, AP_EMAIL_FROM, AP_EMAIL_TOKEN,
@@ -76,6 +91,14 @@ spec:
             # gateway-env.example.yaml.
             - secretRef:
                 name: gateway-env
+            # Step 4: AP_SERVICES_REPO, AP_SERVICES_REPO_TOKEN,
+            # AP_FLUX_RECEIVER_URL, AP_IMAGE_ALLOW, AP_SERVICES_BASE_URL,
+            # AP_GITHUB_TOKEN. See gateway-services.example.yaml. Optional:
+            # until it exists every service call is 400 storage_unavailable
+            # and the rest of the gateway works.
+            - secretRef:
+                name: gateway-services
+                optional: true
           readinessProbe:
             httpGet:
               path: /healthz

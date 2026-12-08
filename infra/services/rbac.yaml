@@ -1,0 +1,155 @@
+# Who may do what in namespace services (docs/deploy-api.md, "Two
+# repositories" and "What the gateway may do in the cluster"). Nothing here is
+# cluster-wide. Admission policies (admission-policies.yaml) narrow what RBAC
+# cannot express: which HelmRelease fields, which Secret names and types.
+#
+# 1. services-reconciler (flux-system): Flux applies the services repository
+#    as this account. It may manage HelmRelease objects in services and
+#    nothing else, so any other kind in that repository, any other namespace,
+#    and anything cluster-scoped is refused by the API server.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: services-reconciler
+  namespace: flux-system
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: platform.services-reconciler
+  namespace: services
+rules:
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: platform.services-reconciler
+  namespace: services
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: platform.services-reconciler
+subjects:
+  - kind: ServiceAccount
+    name: services-reconciler
+    namespace: flux-system
+---
+# 2. platform.agent-service-installer (services): helm-controller installs and
+#    upgrades every release as this account (spec.serviceAccountName, required
+#    by the admission policy). It may manage exactly the kinds the chart
+#    renders, in services only, plus Helm's release records (Secrets of type
+#    helm.sh/release.v1; the admission policy refuses any other Secret
+#    write). No RBAC objects, no pods/exec, no token requests, nothing
+#    cluster-scoped: a chart object of any other kind or namespace fails.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: platform.agent-service-installer
+  namespace: services
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: platform.agent-service-installer
+  namespace: services
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts", "services", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Helm's release records, and `lookup` of svc-<name> for the restart
+  # checksum (read only, by the admission policy).
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["traefik.io"]
+    resources: ["ingressroutes", "middlewares"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Waiting for readiness.
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: platform.agent-service-installer
+  namespace: services
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: platform.agent-service-installer
+subjects:
+  - kind: ServiceAccount
+    name: platform.agent-service-installer
+    namespace: services
+---
+# 3. The gateway (agent-platform/gateway), in services only. Reads status and
+#    logs; writes the per-service Secrets.
+#
+#    Secrets named svc-*: RBAC matches names exactly (resourceNames), never by
+#    prefix, and cannot restrict `create` by name at all. So the Role grants
+#    Secret verbs on the namespace and the admission policy
+#    agent-platform-gateway-secrets refuses any create, update or delete by
+#    the gateway of a Secret not named svc-<service name>, or of any type but
+#    Opaque (a service-account-token Secret would mint a token). Reads cannot
+#    be narrowed by admission: the gateway can `get` every Secret in services
+#    by name (the svc-* ones it writes anyway, Helm's release records, and
+#    platform.ghcr-pull). It has no list or watch on Secrets.
+#
+#    PersistentVolumeClaims get/delete: `DELETE /v1/services/{name}?purge=true`
+#    removes the kept volume <name>-data.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: platform.gateway
+  namespace: services
+rules:
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: platform.gateway
+  namespace: services
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: platform.gateway
+subjects:
+  - kind: ServiceAccount
+    name: gateway
+    namespace: agent-platform

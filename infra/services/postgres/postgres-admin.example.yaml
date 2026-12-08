@@ -1,0 +1,26 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# Postgres superuser password, and the gateway's admin URL built from it (one
+# Secret so the two cannot drift). Postgres reads POSTGRES_PASSWORD only when
+# it initialises an empty volume: changing it later needs ALTER ROLE as well
+# (infra/README.md, Day-2). Generate and encrypt without writing plaintext:
+#
+#   cd infra/services/postgres
+#   pw="$(openssl rand -hex 24)"
+#   printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: postgres-admin\n  namespace: agent-platform\ntype: Opaque\nstringData:\n  POSTGRES_PASSWORD: "%s"\n  AP_POSTGRES_ADMIN_URL: "postgres://postgres:%s@postgres.agent-platform.svc.cluster.local:5432/postgres?sslmode=disable"\n' "$pw" "$pw" \
+#     | sops encrypt --filename-override postgres-admin.enc.yaml \
+#         --input-type yaml --output-type yaml /dev/stdin > postgres-admin.enc.yaml
+#   unset pw
+#
+# then uncomment "- postgres-admin.enc.yaml" in kustomization.yaml.
+# sslmode=disable: traffic stays on the node's pod network, fenced by
+# NetworkPolicy postgres-ingress.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-admin
+  namespace: agent-platform
+type: Opaque
+stringData:
+  POSTGRES_PASSWORD: "REPLACE_ME"
+  AP_POSTGRES_ADMIN_URL: "postgres://postgres:REPLACE_ME@postgres.agent-platform.svc.cluster.local:5432/postgres?sslmode=disable"

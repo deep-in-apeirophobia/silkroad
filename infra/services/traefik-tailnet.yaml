@@ -1,0 +1,79 @@
+# The single tailnet hostname "svc" for every agent service
+# (docs/deploy-api.md, "Private access"):
+#
+#   tailnet -> tailnet proxy "svc" (Tailscale Ingress below)
+#           -> Service kube-system/traefik-tailnet
+#           -> Traefik entry point "tailnet" (:8100 in the Traefik pod)
+#           -> IngressRoute <name> in services (Path /<name>, prefix stripped)
+#
+# Traefik's "web" and "websecure" entry points stay as k3s ships them
+# (published by ServiceLB on the node's ports 80/443, closed by the provider
+# firewall). No agent-service route is bound to them: the chart binds only to
+# "tailnet", which is not exposed on the LoadBalancer Service, has no
+# hostPort, and so is reachable only inside the cluster network. Agent
+# services stay unreachable from the public interface even after 80/443 are
+# opened for Cloudflare in step 5. validate.sh renders the pinned Traefik
+# chart with these values and checks that.
+#
+# k3s merges this into its own HelmChart kube-system/traefik (k3s v1.36.7+k3s1
+# ships Traefik chart 40.1.0, Traefik v3.7). Applying it makes k3s re-run the
+# Traefik install (a short restart).
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    ports:
+      tailnet:
+        port: 8100
+        expose:
+          default: false
+        exposedPort: 8100
+        protocol: TCP
+---
+# Cluster-internal Service for the "tailnet" entry point only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: traefik-tailnet
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: agent-platform
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: traefik
+    app.kubernetes.io/instance: traefik-kube-system
+  ports:
+    - name: http
+      port: 80
+      targetPort: tailnet
+      protocol: TCP
+---
+# https://svc.<tailnet>.ts.net (AP_SERVICES_BASE_URL). One tailnet proxy for
+# all services. Every path goes to Traefik, which answers 404 for paths that
+# are not /<service>/.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: svc-tailnet
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: agent-platform
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - svc
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: traefik-tailnet
+                port:
+                  name: http

@@ -1,0 +1,19 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# Flux's read credential for the services repository: a fine-grained GitHub
+# token limited to that one repository with "Contents: read-only" (infra/README.md,
+# step 14). Not the gateway's write token. Create the real one with
+#
+#   cd infra/services && sops edit services-repo-auth.enc.yaml
+#
+# and uncomment "- services-repo-auth.enc.yaml" in kustomization.yaml. If the
+# repository is public, skip this and remove secretRef from flux.yaml.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: services-repo-auth
+  namespace: flux-system
+type: Opaque
+stringData:
+  username: "git"
+  password: "REPLACE_ME"

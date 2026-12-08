@@ -1,0 +1,88 @@
+# Flux for the services repository (docs/deploy-api.md, "Two repositories").
+# All in flux-system; applied by the platform Kustomization services-platform
+# (clusters/main/services.yaml) with Flux's own rights.
+#
+# The chart comes from THIS repository, never from the services repository:
+# HelmChart agent-service builds infra/charts/agent-service, and the
+# admission policy accepts no other chart in a HelmRelease in services.
+# reconcileStrategy ChartVersion: bump the chart's version to roll a change
+# out to every service.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmChart
+metadata:
+  name: agent-service
+  namespace: flux-system
+spec:
+  chart: ./infra/charts/agent-service
+  reconcileStrategy: ChartVersion
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 10m
+---
+# The services repository. Only services/*.yaml enters the artifact: a
+# kustomization.yaml, or anything else the repository holds, is never built.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: services
+  namespace: flux-system
+spec:
+  # OWNER: https://github.com/<owner>/<services repository>, the repository
+  # the gateway writes (AP_SERVICES_REPO).
+  url: https://github.com/REPLACE_ME_GITHUB_OWNER/REPLACE_ME_SERVICES_REPO
+  ref:
+    branch: main
+  interval: 10m
+  timeout: 60s
+  # Read-only token (services-repo-auth.example.yaml). Remove secretRef if
+  # the repository is public.
+  secretRef:
+    name: services-repo-auth
+  ignore: |
+    /*
+    !/services/
+    /services/**
+    !/services/*.yaml
+---
+# Applies services/*.yaml as services-reconciler (rbac.yaml): HelmRelease
+# objects in services and nothing else. No SOPS decryption, no
+# substitution, no remote kubeconfig.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: services
+  namespace: flux-system
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 2m
+  sourceRef:
+    kind: GitRepository
+    name: services
+  path: ./services
+  serviceAccountName: services-reconciler
+  targetNamespace: services
+  # Deleting services/<name>.yaml removes the release (the volume is kept).
+  prune: true
+  # The gateway reports each release's status; one failing service must not
+  # hold the others back.
+  wait: false
+---
+# The webhook the gateway pokes after each commit (AP_FLUX_RECEIVER_URL), so
+# Flux fetches at once instead of on its 10m interval. Generic receiver: the
+# token-derived URL path is the only credential. In-cluster only: nothing
+# exposes the webhook-receiver Service outside the cluster.
+apiVersion: notification.toolkit.fluxcd.io/v1
+kind: Receiver
+metadata:
+  name: services
+  namespace: flux-system
+spec:
+  type: generic
+  secretRef:
+    name: services-receiver-token
+  resources:
+    - apiVersion: source.toolkit.fluxcd.io/v1
+      kind: GitRepository
+      name: services
