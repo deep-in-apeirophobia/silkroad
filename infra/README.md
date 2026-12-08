@@ -4,9 +4,12 @@ Cluster configuration for the agent platform. Step 1: one k3s node, Flux,
 the Tailscale operator, and the comms gateway reachable on the tailnet only.
 Step 2: Garage (S3) for pages and artifacts, the read-only pages server on the
 tailnet, NetworkPolicies for namespace `agent-platform`, and image builds on
-GitHub Actions (`../.github/workflows`). Decisions come from
-[../DESIGN.md](../DESIGN.md), [../docs/gateway-api.md](../docs/gateway-api.md)
-and [../docs/pages-api.md](../docs/pages-api.md).
+GitHub Actions (`../.github/workflows`). Step 3: the two T3 Code environments
+`cluster-main` and `cluster-untrusted` on the tailnet, fenced by
+NetworkPolicies, with `cluster-untrusted` recreated weekly. Decisions come from
+[../DESIGN.md](../DESIGN.md), [../docs/gateway-api.md](../docs/gateway-api.md),
+[../docs/pages-api.md](../docs/pages-api.md) and
+[../docs/agent-env.md](../docs/agent-env.md).
 
 ## Layout
 
@@ -22,16 +25,23 @@ infra/
   clusters/main/                     Flux path for this cluster
     infrastructure.yaml              Kustomizations infra-controllers, infra-configs
     apps.yaml                        Kustomization apps (depends on infra-configs)
+    agents.yaml                      Kustomization agents (depends on apps)
     flux-system/                     created by `flux bootstrap`, not hand-written
   infrastructure/
     controllers/tailscale-operator/  namespace, HelmRepository, HelmRelease, secret template
-    configs/                         ProxyClass "default" (limits for tailnet proxies)
+    configs/                         ProxyClasses "default" and "agent-env" (tailnet proxies)
   apps/namespace/                    namespace agent-platform, NetworkPolicies
   apps/gateway/                      SA, RBAC, PVC, Deployment, Service,
                                      tailnet Ingress, secret template
   apps/garage/                       garage.toml, PVCs, Deployment, Service,
                                      garage-init Job + script, secret template
   apps/pages/                        Deployment, Service, tailnet Ingress
+  agents/base/                       step 3, shared: namespace, SA "agent", StatefulSet t3,
+                                     Service, tailnet Ingress, NetworkPolicies,
+                                     t3-runtime.yaml (every ASSUMED value about T3 Code)
+  agents/cluster-main/               namespace agents-main, environment.yaml, secret templates
+  agents/cluster-untrusted/          namespace agents-untrusted, environment.yaml, secret template
+  agents/untrusted-recycle/          weekly recreation: CronJob, minimal Role, recycle.sh
   examples/gateway-client-pod.yaml   projected-token pod spec for gateway callers
   scripts/validate.sh                offline render + schema checks
   scripts/garage-credentials.sh      prints fresh Garage credentials for sops
@@ -43,7 +53,9 @@ infra/
 ```
 
 Flux applies in this order: `infra-controllers` (operator and its CRDs), then
-`infra-configs` (objects of those CRDs), then `apps`.
+`infra-configs` (objects of those CRDs), then `apps`, then `agents`. `agents`
+is its own Kustomization so that a problem there never holds back the
+platform.
 
 ## What runs where
 
@@ -61,6 +73,11 @@ Flux applies in this order: `infra-controllers` (operator and its CRDs), then
 | `pages` Service, ClusterIP :8080 | `agent-platform` | `http://pages.agent-platform.svc.cluster.local:8080` |
 | Ingress `pages-tailnet` (class `tailscale`) | `agent-platform` | `https://pages.<tailnet>.ts.net`, every path (page names are the first segment) |
 | Tailnet proxy for the pages server | `tailscale` | created by the operator for Ingress `pages-tailnet` |
+| `t3` StatefulSet, 1 replica | `agents-main` | T3 Code server `cluster-main`; `/data` on PVC `data-t3-0` (local-path, kept) |
+| `t3` StatefulSet, 1 replica | `agents-untrusted` | T3 Code server `cluster-untrusted`; `/data` on PVC `data-t3-0` (local-path, deleted on scale-down) |
+| Ingress `t3-tailnet` (class `tailscale`) in each | `agents-*` | `https://t3-main.<tailnet>.ts.net`, `https://t3-untrusted.<tailnet>.ts.net` |
+| Tailnet proxies for the two T3 servers | `tailscale` | ProxyClass `agent-env`, which labels them `agent-platform/tailnet-proxy=agent-env` |
+| `untrusted-recycle` CronJob | `agent-platform` | Mondays 04:00 UTC: scale `agents-untrusted/t3` to 0 and back, which wipes `/data` |
 
 Nothing is published on the node's public IP. Traefik is installed (bundled
 with k3s) but has no routes yet.
@@ -101,10 +118,13 @@ kube-router controller:
 | `default-deny-ingress` | every pod in `agent-platform` | nothing |
 | `gateway-ingress` | gateway | TCP 8080 from anywhere (agents in any namespace, tailnet proxy) |
 | `pages-ingress` | pages | TCP 8080 from anywhere (tailnet proxy, in-cluster readers) |
-| `garage-ingress` | garage | TCP 3900 (S3) from gateway and pages pods; TCP 3903 (admin) from the `garage-init` Job only |
+| `garage-ingress` | garage | TCP 3900 (S3) from gateway and pages pods; TCP 3903 (admin) from the `garage-init` Job only. Same-namespace selectors: nothing in `agents-*` matches |
 
-Egress is not restricted. Any new workload in this namespace needs its own
-allow policy. kube-router accepts traffic from the pod's own node, so kubelet
+Egress is not restricted in `agent-platform`. Any new workload in this
+namespace needs its own allow policy. `gateway-ingress` already admits the
+agent namespaces (callers authenticate per request); step 3 changed only its
+comments and `garage-ingress`'s. The agent namespaces' own policies are in
+"Step 3: agent environments" below. kube-router accepts traffic from the pod's own node, so kubelet
 probes still work; the metrics scraper in step 5 will need a rule.
 
 ### Gateway identity and RBAC
@@ -136,6 +156,130 @@ with `pages/` as context, listens on `:8080` (`PAGES_LISTEN_ADDR`), serves
 `GET /healthz`, runs as uid/gid 65532 with a read-only root filesystem (a
 16Mi `/tmp` is mounted), and fits in 64Mi by streaming files from Garage.
 
+### Step 3: agent environments
+
+`agents/` implements [../docs/agent-env.md](../docs/agent-env.md). One base,
+two overlays; the overlays differ only in namespace, `T3_ENV_LABEL`, memory,
+`/tmp` size, Secrets and tailnet hostname, plus three untrusted-only lines
+(volume retention `Delete`, `hostUsers: false`, smaller volume).
+
+**Pod.** StatefulSet `t3`, one replica, pod `t3-0`, PVC `data-t3-0`
+(local-path) at `/data`, `HOME=/data/home`, disk-backed `/tmp`. uid/gid 1000,
+non-root, read-only root filesystem, all capabilities dropped, no privilege
+escalation, seccomp and AppArmor `RuntimeDefault`, namespace enforcing Pod
+Security `restricted`. No CPU limit, as for the platform pods.
+
+**Identity.** ServiceAccount `agent` with `automountServiceAccountToken: false`
+and no RBAC binding (validate.sh fails if any binding in the repo names an
+`agents-*` ServiceAccount). The only token in the pod is the projected one for
+audience `agent-platform-gateway` at `/var/run/secrets/agent-platform/token`,
+which the Kubernetes API rejects. The gateway sees `sa:agents-main:agent` and
+`sa:agents-untrusted:agent`, created on first use and allowed to message only
+the owner. No gateway-side setup is needed.
+
+**Assumed values.** Everything docs/agent-env.md marks **assumed** is in
+`agents/base/t3-runtime.yaml` and nowhere else: port 3773 (as `containerPort`
+and `T3_PORT`), `GET /healthz` for the three probes, the image's entrypoint
+starting the server, nothing configured for linking. The Service, Ingress and
+NetworkPolicy refer to the port by name (`http`). One assumption is outside
+that file: the T3 client reaches the server over HTTPS/WebSocket through the
+Tailscale Ingress (`agents/base/tailnet-ingress.yaml`, which says what to do
+if it needs raw TCP).
+
+**Network** (`agents/base/network-policies.yaml`, the same for both):
+
+| Policy | Allows |
+|---|---|
+| `default-deny` | nothing, ingress and egress, every pod in the namespace |
+| `t3-ingress` | TCP `http` from pods labelled `agent-platform/tailnet-proxy=agent-env` in namespace `tailscale` (the two T3 tailnet proxies, via ProxyClass `agent-env`) |
+| `egress-dns` | UDP/TCP 53 to CoreDNS (`kube-system`, `k8s-app=kube-dns`) |
+| `egress-gateway` | TCP 8080 to the gateway pod in `agent-platform` |
+| `egress-internet` | `0.0.0.0/0` except the ranges below; no IPv6 |
+
+Excluded from the internet rule (assumed CIDRs; change them in that one file):
+`10.0.0.0/8` (k3s pod `10.42.0.0/16` and service `10.43.0.0/16` defaults,
+cni0/flannel, provider private networks), `172.16.0.0/12`, `192.168.0.0/16`,
+`100.64.0.0/10` (tailnet, Alibaba metadata), `169.254.0.0/16` (cloud metadata
+`169.254.169.254`), `192.0.0.0/24` (OCI metadata), `127.0.0.0/8`,
+`0.0.0.0/8`, `224.0.0.0/4`, `240.0.0.0/4`, and **the node's public IP**
+(placeholder `REPLACE_ME_NODE_PUBLIC_IP/32`; the Kubernetes API, kubelet, sshd
+and Traefik listen there). The placeholder is not a valid CIDR, so the API
+server rejects the policy and Flux applies nothing in `agents` until it is
+set: the environments cannot start without the fence.
+
+**Weekly recreation of cluster-untrusted.** `agents/untrusted-recycle/`.
+The untrusted StatefulSet has `persistentVolumeClaimRetentionPolicy.whenScaled:
+Delete`: scaling it to 0 makes the StatefulSet controller delete `data-t3-0`
+once `t3-0` is gone, and scaling to 1 starts a new pod on a new, empty volume.
+So recreation is two scale calls. A CronJob in `agent-platform` (Mondays 04:00
+UTC) runs `recycle.sh` with ServiceAccount `untrusted-recycler`, whose only
+permissions are a Role in `agents-untrusted`: `get`/`patch` on
+`statefulsets/scale` for `t3`, and `get` on pod `t3-0` and PVC `data-t3-0`, all
+by name. Why this mechanism:
+
+- the scale subresource changes only the replica count, so the recycler
+  cannot change the image, command, volumes or security context, and cannot
+  delete anything itself; deleting pods and PVCs, or patching the StatefulSet,
+  would be broader, and a node-side timer would hold cluster-admin;
+- the account lives outside the hostile namespace, so no pod there can run
+  with its token, and `agents-untrusted` needs no egress to the API;
+- it reuses the pinned curl image and the ConfigMap-script pattern of
+  `garage-init`.
+
+If the volume does not go away within 10 minutes, the script scales back to 1
+anyway (the old volume stays) and the Job fails. It does not retry. Flux may
+set replicas back to 1 if it reconciles in the seconds between the two calls;
+the script tolerates that, but see "Recover" in step 13.
+
+**Disable it** by setting `suspend: true` in
+`agents/untrusted-recycle/cronjob.yaml` (or removing `- untrusted-recycle` from
+`agents/kustomization.yaml`). Whether the T3 link survives a recreation is
+not known yet (docs/agent-env.md); until the image work says so, expect to
+re-link `cluster-untrusted` after each run, and suspend the schedule if that
+is a nuisance.
+
+**What NetworkPolicy and this pod spec do not close** (review against the
+threat of hostile content in `cluster-untrusted`):
+
+- *Shared kernel.* A kernel exploit from the container reaches the node and
+  everything on it. Mitigations: seccomp/AppArmor defaults, no capabilities,
+  and `hostUsers: false` for the untrusted pod (a user namespace; if the pod
+  cannot start with it, removing it is the fallback). There is no gVisor or
+  Kata runtime; that would be the next step.
+- *kube-router accepts all traffic from the node to local pods* (it is how
+  probes pass the default deny). Any process on the node, and any
+  `hostNetwork` pod (Traefik's svclb, for example), can reach the T3 ports.
+  Policies cannot restrict it.
+- *Node IP coverage depends on the owner's value.* If the node gets another
+  public IPv4 address and it is not added, the API (6443), kubelet (10250) and
+  sshd are reachable from the agent pods at that address (all still need
+  credentials). kube-router hooks traffic from pods to the node's own
+  addresses in its INPUT chain; this was not tested on a live cluster: run
+  the checks in step 13.
+- *DNS.* The pods use cluster DNS, so they can resolve Service names in other
+  namespaces (names and ClusterIPs leak, connections do not), and DNS is a
+  channel to the internet (moot, since the internet is open).
+- *The gateway's port 8080 serves `/metrics`* to any in-cluster caller,
+  including the agent pods.
+- *Internet on every port.* The contract says "internet", so SMTP, SSH and
+  everything else are open. Restricting `cluster-untrusted` to TCP 80/443 and
+  UDP 443 would reduce abuse (spam, scanning) if the provider complains.
+- *The model credential is readable by the agent* (it is an env var). A prompt
+  injection can leak it. Use a separate, spend-limited key for
+  `cluster-untrusted`.
+- *Disk.* local-path does not enforce the 10Gi request; a runaway agent can
+  fill the node's disk until the next weekly wipe. `/tmp` is capped by the
+  kubelet. Processes are capped at 4096 per pod (`podPidsLimit` in
+  `bootstrap/kubelet-config.yaml`).
+- *The tailnet.* Anyone on the tailnet can drive `t3-untrusted` (being on the
+  tailnet is the authentication). The proxy pods are tagged `tag:k8s`; give
+  that tag no outbound grants in the tailnet policy, so the proxies cannot be
+  used to reach your devices.
+- *NetworkPolicy enforcement is only as good as kube-router.* If k3s is ever
+  started with `--disable-network-policy` or a CNI that ignores policies,
+  `cluster-untrusted` silently reaches the whole cluster. Step 13's checks are
+  the only proof; re-run them after k3s upgrades.
+
 ## Memory budget
 
 DESIGN.md allows about 2 GB for the platform. Kubelet settings (from
@@ -161,7 +305,28 @@ Platform pods (limits set here; the rest are upstream defaults):
 | Flux (source, kustomize, helm, notification) | 4 × 64Mi | 4 × 1Gi (upstream default) |
 | Traefik, CoreDNS, metrics-server, local-path | k3s defaults | CoreDNS 170Mi, others unset |
 
+| ProxyClass `agent-env` proxies, t3-main and t3-untrusted (step 3) | 2 × 32Mi | 2 × 128Mi |
+| untrusted-recycle Job (weekly, a minute) | 16Mi | 32Mi |
+
 Expected use at rest is around 1.4–1.8 GiB including the k3s server itself.
+
+The whole node, with step 3 (DESIGN.md budget in the last column):
+
+| Share | Request | Limit | DESIGN.md |
+|---|---|---|---|
+| k3s server, system, eviction threshold (reserved, not pods) | 1152Mi | — | ~2 GB platform, together with the row below |
+| platform pods (table above, incl. 4 tailnet proxies) | ~0.8 GiB | ~1.3 GiB without Flux's 4 × 1Gi | |
+| deployed services (step 4) | — | 1 GiB | 1 GB |
+| `cluster-main` (`agents-main/t3`) | 2Gi | 3584Mi (3.5 GiB) | 3.5 GB |
+| `cluster-untrusted` (`agents-untrusted/t3`) | 768Mi | 1536Mi (1.5 GiB) | 1.5 GB |
+
+Limits add up to more than the 6.8 GiB allocatable once Flux's upstream 1Gi
+limits are counted; limits are ceilings, not reservations, and requests (about
+3.6 GiB) fit. Under memory pressure the kubelet evicts the pod furthest above
+its request first, which is `cluster-untrusted` by design (lowest request
+relative to its limit). With `LimitedSwap` each agent pod may swap in
+proportion to its request. Agent memory limits are set in
+`agents/cluster-*/environment.yaml`.
 Lowering Flux's 1Gi limits is optional: after bootstrap, add a patch to
 `clusters/main/flux-system/kustomization.yaml`.
 
@@ -192,16 +357,20 @@ How it works here:
 - `scripts/validate.sh` fails if a `*.enc.yaml` file is not encrypted, or if a
   `kind: Secret` manifest appears in any other file except a template.
 
-There are three Secrets:
+There are three platform Secrets, and three for step 3:
 
 | File (owner creates) | Secret | Used by |
 |---|---|---|
 | `infrastructure/controllers/tailscale-operator/operator-oauth.enc.yaml` | `tailscale/operator-oauth` (`client_id`, `client_secret`) | Tailscale operator |
 | `apps/gateway/gateway-env.enc.yaml` | `agent-platform/gateway-env` (gateway env vars) | gateway (`envFrom`) |
 | `apps/garage/garage-credentials.enc.yaml` | `agent-platform/garage-credentials` (RPC secret, admin token, two S3 key pairs) | Garage, `garage-init`, gateway and pages (each reads only its keys) |
+| `agents/cluster-main/agent-model.enc.yaml` | `agents-main/agent-model` (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) | `cluster-main` (`envFrom`) |
+| `agents/cluster-main/agent-github.enc.yaml` | `agents-main/agent-github` (`GH_TOKEN`) | `cluster-main` only |
+| `agents/cluster-untrusted/agent-model.enc.yaml` | `agents-untrusted/agent-model` (one of the same two keys) | `cluster-untrusted` (`envFrom`) |
 
 `scripts/validate.sh` also checks that every `secretKeyRef` and `secretRef`
-in `apps/` names a Secret and key that exist in a template.
+in `apps/` and `agents/` names a Secret and key that exist in a template for
+the same namespace.
 
 Until each file exists and its line in the matching `kustomization.yaml` is
 uncommented, that kustomization does not include it. The operator and the
@@ -220,9 +389,10 @@ gateway won't start without them.
 | curl image (garage-init) | `docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e…` | latest tag on Docker Hub on 2026-12-08; uid 100 / gid 101 checked in the image |
 | gateway image | `ghcr.io/deep-in-apeirophobia/silkroad-gateway:REPLACE_ME_COMMIT_SHA` | name final; tag **placeholder** until CI has pushed from `main` (`apps/gateway/kustomization.yaml`) |
 | pages image | `ghcr.io/deep-in-apeirophobia/silkroad-pages:REPLACE_ME_COMMIT_SHA` | same (`apps/pages/kustomization.yaml`) |
+| agent-env image | `ghcr.io/deep-in-apeirophobia/silkroad-agent-env:REPLACE_ME_COMMIT_SHA` | name **assumed** to follow the same pattern; tag placeholder (`agents/base/kustomization.yaml`) |
 | GitHub Actions | `actions/checkout` v7.0.1, `actions/setup-go` v7.1.0, `docker/setup-buildx-action` v4.4.1, `docker/login-action` v4.8.0, `docker/metadata-action` v6.2.0, `docker/build-push-action` v7.4.0 | latest releases on 2026-12-08, pinned by commit SHA (resolved with the GitHub API) |
 
-## Runbook: empty VPS to gateway and pages on the tailnet
+## Runbook: empty VPS to gateway, pages and agent environments on the tailnet
 
 Lines marked **OWNER** are manual steps that only the owner can do: accounts,
 credentials, or decisions. All other commands can be copied as written.
@@ -235,7 +405,7 @@ openssl, kubeconform, helm, shellcheck, actionlint. With Nix:
 ```sh
 nix shell nixpkgs#kubectl nixpkgs#fluxcd nixpkgs#sops nixpkgs#age \
   nixpkgs#kubeconform nixpkgs#kubernetes-helm nixpkgs#shellcheck nixpkgs#yq-go \
-  nixpkgs#actionlint
+  nixpkgs#jq nixpkgs#actionlint
 flux version --client   # confirm the version you intend to pin
 ```
 
@@ -470,6 +640,114 @@ ap page rm hello && ap artifact rm smoke/test.txt
   # times out; from the gateway or pages pod the same URL answers (403 without a signature)
   ```
 
+### 13. Step 3: the agent environments
+
+Needs steps 1–12 done (the gateway answers on the tailnet). The `agents`
+Flux Kustomization is already in `clusters/main/`; until the items below are
+in place it stays not Ready, and nothing else is affected.
+
+1. **OWNER** Reconcile with the image work: when `agent-env/` and
+   docs/agent-env.md are final, update `agents/base/t3-runtime.yaml` (port,
+   health check, start command, linking) and, if needed,
+   `agents/base/tailnet-ingress.yaml`. Merge so that CI pushes
+   `ghcr.io/deep-in-apeirophobia/silkroad-agent-env`, make the package public
+   (as in step 2) and set `newTag` in `agents/base/kustomization.yaml` to the
+   full commit SHA.
+2. **OWNER** The node's public IPv4 address: in
+   `agents/base/network-policies.yaml`, replace
+   `REPLACE_ME_NODE_PUBLIC_IP/32` with it, as /32 (`ip -4 addr` on the node;
+   list every public address the node has). If the cluster does not use the
+   k3s default CIDRs (10.42.0.0/16, 10.43.0.0/16), check that the `except`
+   list still covers them.
+3. **OWNER** Tailnet policy: if it is not allow-all, grant your devices
+   `tag:k8s` on `tcp:443` (as for the gateway), and give `tag:k8s` no other
+   access.
+4. **OWNER** Model credentials, one per environment, separate from your
+   laptop login and from each other (a spend-limited API key for
+   `cluster-untrusted`). GitHub: a fine-grained token for `cluster-main` as
+   described in `agents/cluster-main/agent-github.example.yaml`, and
+   protection on each repo's default branch.
+
+   ```sh
+   cd infra/agents/cluster-main
+   sops edit agent-model.enc.yaml      # paste agent-model.example.yaml, keep one key, fill it
+   sops edit agent-github.enc.yaml     # paste agent-github.example.yaml, fill GH_TOKEN
+   cd ../cluster-untrusted
+   sops edit agent-model.enc.yaml
+   cd -
+   ```
+
+   Uncomment the matching lines in `agents/cluster-main/kustomization.yaml`
+   and `agents/cluster-untrusted/kustomization.yaml`.
+5. Gateway-side state: none. The identities `sa:agents-main:agent` and
+   `sa:agents-untrusted:agent` are created on their first call and may message
+   only the owner. Grant `cluster-main` more later with `ap grant` if needed;
+   never grant `cluster-untrusted` anything.
+6. Validate, commit, push:
+
+   ```sh
+   infra/scripts/validate.sh
+   git add infra && git commit -m "infra: agent environments, owner values" && git push
+   ```
+
+7. Watch it reconcile:
+
+   ```sh
+   flux get kustomizations agents --watch
+   kubectl -n agents-main get pods,pvc,svc,ingress,networkpolicies
+   kubectl -n agents-untrusted get pods,pvc,svc,ingress,networkpolicies
+   kubectl -n agent-platform get cronjob untrusted-recycle
+   ```
+
+   If `agents-untrusted/t3-0` fails to start with an idmap or mount error,
+   remove `hostUsers: false` from `agents/cluster-untrusted/environment.yaml`
+   and note it under "What NetworkPolicy and this pod spec do not close".
+8. **OWNER** Link both environments from the laptop's T3:
+   `https://t3-main.<tailnet>.ts.net` and `https://t3-untrusted.<tailnet>.ts.net`,
+   following the linking steps in docs/agent-env.md.
+9. Check the fence from inside `cluster-untrusted` (and the same for
+   `agents-main`). The image has curl and git; adjust if not:
+
+   ```sh
+   x() { kubectl -n agents-untrusted exec t3-0 -- sh -c "$1"; }
+   x 'ap notify "hello from cluster-untrusted"'                        # arrives
+   x 'curl -fsS -m 5 https://example.com >/dev/null && echo internet ok'
+   x 'curl -m 5 http://garage.agent-platform.svc.cluster.local:3900/'   # times out
+   x 'curl -m 5 http://pages.agent-platform.svc.cluster.local:8080/healthz'  # times out
+   x 'curl -m 5 -k https://kubernetes.default.svc/version'              # times out
+   x 'curl -m 5 -k https://<node public IP>:6443/version'               # times out
+   x 'curl -m 5 -k https://<node public IP>:10250/healthz'              # times out
+   x 'curl -m 5 http://169.254.169.254/'                                # times out
+   x 'ls /var/run/secrets/kubernetes.io 2>&1'                           # no such file
+   ```
+
+   A pod elsewhere cannot reach T3 (only the tailnet proxy can):
+
+   ```sh
+   kubectl run nettest --rm -it --restart=Never --image=curlimages/curl -- \
+     curl -m 5 http://t3.agents-untrusted.svc.cluster.local/   # times out
+   ```
+
+10. Check the recreation once, by hand, while you can re-link:
+
+    ```sh
+    kubectl -n agents-untrusted get pvc data-t3-0 -o jsonpath='{.metadata.uid}{"\n"}'
+    kubectl -n agent-platform create job --from=cronjob/untrusted-recycle untrusted-recycle-manual
+    kubectl -n agent-platform logs -f job/untrusted-recycle-manual   # ends "done: agents-untrusted recreated"
+    kubectl -n agents-untrusted get pvc data-t3-0 -o jsonpath='{.metadata.uid}{"\n"}'   # a new uid
+    kubectl -n agent-platform delete job untrusted-recycle-manual
+    ```
+
+    Then see whether the T3 link survived. If not, either re-link after each
+    Monday run, or set `suspend: true` in
+    `agents/untrusted-recycle/cronjob.yaml` until the image work documents how
+    to keep the link.
+
+**Recover** a recreation that left `t3-0` Pending on a terminating volume
+(Flux scaled up in the middle of a run):
+`kubectl -n agents-untrusted delete pod t3-0`; the StatefulSet recreates it
+on a new volume.
+
 ## Day-2 notes
 
 - **Change a secret:** `cd` into its directory, `sops edit <file>.enc.yaml`,
@@ -494,8 +772,13 @@ ap page rm hello && ap artifact rm smoke/test.txt
   Re-check with the `configz` command the bootstrap script prints.
 - **Network policy:** k3s's embedded NetworkPolicy controller is left on
   (nothing in `k3s-config.yaml` disables it). Namespace `agent-platform`
-  denies ingress by default (see NetworkPolicies above); the untrusted
-  environment in step 3 depends on this controller too.
+  denies ingress by default (see NetworkPolicies above); the agent
+  namespaces deny ingress and egress by default and depend on this
+  controller. Re-run the checks in step 13 after every k3s upgrade.
+- **Kubelet PID limit (step 3):** `podPidsLimit: 4096` in
+  `bootstrap/kubelet-config.yaml`. On a node bootstrapped before step 3, copy
+  the file to `/etc/rancher/k3s/kubelet-config.yaml` and
+  `sudo systemctl restart k3s`.
 
 ## Offline validation
 
@@ -504,10 +787,16 @@ infra/scripts/validate.sh
 ```
 
 It runs ShellCheck on every `*.sh` (including `garage-init.sh`) and builds
-every kustomization. It checks the output, the Flux entry points, the
-templates and the example with kubeconform (strict, Kubernetes 1.36 schemas,
-Flux and Tailscale CRD schemas from datreeio/CRDs-catalog). It checks that
-every Secret key the apps reference exists in a template, renders the pinned
+every kustomization (including `agents/` and its base). It checks the output,
+the Flux entry points, the templates and the example with kubeconform (strict,
+Kubernetes 1.36 schemas, Flux and Tailscale CRD schemas from
+datreeio/CRDs-catalog). It checks that every Secret key the apps and agents
+reference exists in a template for the same namespace, checks the step 3
+isolation invariants with jq (no RBAC for `agents-*` ServiceAccounts, no API
+token or host access in the agent pods, memory limits as in the contract,
+`GH_TOKEN` in `agents-main` only, default deny and the exact ingress/egress
+rules in both agent namespaces, Garage closed to other namespaces, the
+recycler's Role limited to scaling `t3`), renders the pinned
 tailscale-operator chart with the HelmRelease values, checks that every
 `*.enc.yaml` is encrypted, and runs actionlint on `.github/workflows` when
 actionlint is installed. The first run downloads schemas and the chart, so it
@@ -517,3 +806,6 @@ needs network access.
 nix shell nixpkgs#kubeconform nixpkgs#shellcheck nixpkgs#kustomize nixpkgs#actionlint \
   --command bash infra/scripts/validate.sh
 ```
+
+It also needs helm, yq and jq on the PATH (add `nixpkgs#kubernetes-helm
+nixpkgs#yq-go nixpkgs#jq` if they are not installed).
