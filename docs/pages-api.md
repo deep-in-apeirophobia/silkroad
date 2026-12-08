@@ -42,7 +42,8 @@ Publish or replace a page. Body is a gzipped tar of the site root,
 
 - Limits: 100 MiB unpacked, 5000 files. Over either: `413 too_large`.
 - Regular files and directories only. Reject symlinks, hard links, devices,
-  absolute paths and any path containing `..` with `400 invalid_request`.
+  absolute paths and any path with a `..` segment with `400 invalid_request`
+  (a file name such as `app..min.js` is allowed).
 - A single file is published by sending a tar with that one file; the CLI
   names it `index.html` when it is HTML.
 - Response `200`: `{"name", "url", "generation", "files", "bytes",
@@ -131,4 +132,5 @@ relative asset paths. The skill has to say this.
 - Owner only: `ap page pin <name>`, `ap page unpin <name>`.
 - `ap artifact put <file> [<key>]`, `ap artifact get <key> [-o <file>]`,
   `ap artifact ls [<prefix>]`, `ap artifact rm <key>`. `put` and `get` accept
-  `-` for stdin and stdout.
+  `-` for stdin and stdout. Without `-o`, `get` writes `./<last key segment>`
+  and refuses to overwrite an existing file.
