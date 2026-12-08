@@ -38,7 +38,7 @@ infra/
   apps/pages/                        Deployment, Service, tailnet Ingress
   agents/base/                       step 3, shared: namespace, SA "agent", StatefulSet t3,
                                      Service, tailnet Ingress, NetworkPolicies,
-                                     t3-runtime.yaml (every ASSUMED value about T3 Code)
+                                     t3-runtime.yaml (port and probes: how the image runs T3)
   agents/cluster-main/               namespace agents-main, environment.yaml, secret templates
   agents/cluster-untrusted/          namespace agents-untrusted, environment.yaml, secret template
   agents/untrusted-recycle/          weekly recreation: CronJob, minimal Role, recycle.sh
@@ -164,10 +164,25 @@ two overlays; the overlays differ only in namespace, `T3_ENV_LABEL`, memory,
 (volume retention `Delete`, `hostUsers: false`, smaller volume).
 
 **Pod.** StatefulSet `t3`, one replica, pod `t3-0`, PVC `data-t3-0`
-(local-path) at `/data`, `HOME=/data/home`, disk-backed `/tmp`. uid/gid 1000,
-non-root, read-only root filesystem, all capabilities dropped, no privilege
-escalation, seccomp and AppArmor `RuntimeDefault`, namespace enforcing Pod
-Security `restricted`. No CPU limit, as for the platform pods.
+(local-path) at `/data`, disk-backed `/tmp`. The image fixes `HOME=/data/home`
+and `T3CODE_HOME=/data/t3`; the manifests do not set them (validate.sh checks).
+uid/gid 1000, non-root, read-only root filesystem, all capabilities dropped,
+no privilege escalation, seccomp and AppArmor `RuntimeDefault`, namespace
+enforcing Pod Security `restricted`. No CPU limit, as for the platform pods.
+
+**`/data` ownership.** The image needs `/data` writable by uid 1000, and
+`fsGroup` does not help: local-path volumes are host directories whose
+ownership the kubelet does not change. They are writable anyway, because
+k3s's local-path provisioner creates each volume directory with mode `0777`
+(its setup script in ConfigMap `kube-system/local-path-config`:
+`mkdir -m 0777 -p "${VOL_DIR}"`, with the parent at `0700` so other node users
+cannot reach it). So there is no init container. A `chown` init container
+could not run here anyway: it needs uid 0 or `CAP_CHOWN`, and Pod Security
+`restricted` forbids both, so it would mean lowering the namespace to
+`baseline` for a root container in the very namespace that holds hostile
+content. If the provisioner's script is ever changed and `/data` is not
+writable, the pod exits with `agent-env: /data is not writable by uid 1000`;
+fix it on the node (step 13, item 7), not with a privileged pod.
 
 **Identity.** ServiceAccount `agent` with `automountServiceAccountToken: false`
 and no RBAC binding (validate.sh fails if any binding in the repo names an
@@ -177,14 +192,21 @@ which the Kubernetes API rejects. The gateway sees `sa:agents-main:agent` and
 `sa:agents-untrusted:agent`, created on first use and allowed to message only
 the owner. No gateway-side setup is needed.
 
-**Assumed values.** Everything docs/agent-env.md marks **assumed** is in
-`agents/base/t3-runtime.yaml` and nowhere else: port 3773 (as `containerPort`
-and `T3_PORT`), `GET /healthz` for the three probes, the image's entrypoint
-starting the server, nothing configured for linking. The Service, Ingress and
-NetworkPolicy refer to the port by name (`http`). One assumption is outside
-that file: the T3 client reaches the server over HTTPS/WebSocket through the
-Tailscale Ingress (`agents/base/tailnet-ingress.yaml`, which says what to do
-if it needs raw TCP).
+**T3 runtime values** (verified by the image work for T3 Code 0.1.15,
+docs/agent-env.md) are in `agents/base/t3-runtime.yaml` and nowhere else: port
+3773 (as `containerPort` and `T3_PORT`) and the three probes on
+`GET /.well-known/t3/environment`, which answers JSON without login. There is
+no `/healthz`: T3 answers every unknown path with `200` and the web app's
+HTML, so only that path proves the server is up (validate.sh checks). The
+image's entrypoint starts `t3 serve`; no command or args are set. Pairing
+needs no configuration. The Service, Ingress and NetworkPolicy refer to the
+port by name (`http`). Clients use HTTP and WebSocket on one origin, through
+the Tailscale Ingress at `https://t3-main.<tailnet>.ts.net` and
+`https://t3-untrusted.<tailnet>.ts.net` (`agents/base/tailnet-ingress.yaml`,
+which also has the raw-TCP fallback if WebSockets fail through it). Startup
+probe: 2 minutes (the server is up in about 5 s on a new volume); image pull
+time is not counted. Worktree cleanup is a T3 setting the image seeds, so
+there is no cleanup job.
 
 **Network** (`agents/base/network-policies.yaml`, the same for both):
 
@@ -231,12 +253,21 @@ anyway (the old volume stays) and the Job fails. It does not retry. Flux may
 set replicas back to 1 if it reconciles in the seconds between the two calls;
 the script tolerates that, but see "Recover" in step 13.
 
+**Every recreation unpairs every device from `cluster-untrusted`.** T3 keeps
+device sessions in its SQLite database under `/data/t3`, signed with keys in
+the same directory, so a new volume means a new server with a new
+environment ID that knows no device. There is no way to keep the pairing
+without keeping the database, and the database holds the threads and state
+the recreation exists to delete. So this is the intended trade: **after each
+Monday run, the owner re-pairs the laptop and the phone** (step 13, item 8,
+with `-n agents-untrusted`), and removes the old `cluster-untrusted` entry on
+each device. `cluster-main` is never recreated and stays paired while each
+device uses it at least once every 30 days.
+
 **Disable it** by setting `suspend: true` in
 `agents/untrusted-recycle/cronjob.yaml` (or removing `- untrusted-recycle` from
-`agents/kustomization.yaml`). Whether the T3 link survives a recreation is
-not known yet (docs/agent-env.md); until the image work says so, expect to
-re-link `cluster-untrusted` after each run, and suspend the schedule if that
-is a nuisance.
+`agents/kustomization.yaml`). That keeps the pairing, and also keeps
+everything hostile content has left on the volume.
 
 **What NetworkPolicy and this pod spec do not close** (review against the
 threat of hostile content in `cluster-untrusted`):
@@ -271,10 +302,45 @@ threat of hostile content in `cluster-untrusted`):
   fill the node's disk until the next weekly wipe. `/tmp` is capped by the
   kubelet. Processes are capped at 4096 per pod (`podPidsLimit` in
   `bootstrap/kubelet-config.yaml`).
-- *The tailnet.* Anyone on the tailnet can drive `t3-untrusted` (being on the
-  tailnet is the authentication). The proxy pods are tagged `tag:k8s`; give
-  that tag no outbound grants in the tailnet policy, so the proxies cannot be
-  used to reach your devices.
+- *The tailnet.* Anyone on the tailnet can reach both T3 servers, but T3
+  requires a paired session for everything except its metadata endpoint
+  (`/.well-known/t3/environment`, the environment descriptor) and the web
+  app's static files. The proxy pods are tagged `tag:k8s`; give that tag no
+  outbound grants in the tailnet policy, so the proxies cannot be used to
+  reach your devices.
+- *Who can take over an environment.* A paired device controls its
+  environment completely (threads, terminals, settings, every file under
+  `/data`). These can get a session:
+  - anyone who can `kubectl exec` into `t3-0`, by running `t3 pair`. That is
+    the pairing path, so exec is the key to each environment. Only the
+    owner's cluster-admin credential has it; validate.sh fails if any Role or
+    ClusterRole in this repo grants `pods/exec`, `pods/attach` or
+    `pods/portforward`, and the recycler's Role is limited to the scale
+    subresource and two `get`s. Keep the kubeconfig as safe as the
+    environments;
+  - anyone who reads the one-time admin pairing token `t3 serve` prints at
+    every start, within its 5 minutes. The entrypoint strips it from the pod
+    log, so `kubectl logs` and a future log shipper (VictoriaLogs) never see
+    it. The redaction matches T3 0.1.15's output (`Token:`, `Pairing URL:`,
+    `App link:` lines and the QR code); after a T3 upgrade, check the first
+    `kubectl logs` for a token before pairing anything;
+  - anyone with root on the node (the database and signing keys are under
+    `/var/lib/rancher/k3s/storage`);
+  - **any process inside the pod.** Agents run as the same uid as the server,
+    so an agent can read the database and signing keys, run `t3 pair` itself,
+    and use the server on `127.0.0.1:3773` (loopback is not subject to
+    NetworkPolicy). In `cluster-untrusted` a prompt injection therefore owns
+    the T3 server as well as the agent, but only that one: its session cannot
+    reach `cluster-main` (no route: the internet rule excludes the tailnet and
+    pod ranges, and `t3-ingress` admits only the proxy), and a pairing code it
+    leaks is useless without tailnet access. The weekly recreation replaces
+    the signing keys, so anything minted there dies within a week. In
+    `cluster-main`, anything an agent changes in T3 persists.
+- *The owner's devices render a hostile environment's output.* Pairing gives
+  the device access to the server, not the reverse, but the laptop and phone
+  apps display what `cluster-untrusted` sends. A client bug is the path from
+  there to the owner's devices. Never set up T3's server-to-server "Linked
+  environments" (Labs) with `cluster-untrusted`.
 - *NetworkPolicy enforcement is only as good as kube-router.* If k3s is ever
   started with `--disable-network-policy` or a CNI that ignores policies,
   `cluster-untrusted` silently reaches the whole cluster. Step 13's checks are
@@ -319,6 +385,16 @@ The whole node, with step 3 (DESIGN.md budget in the last column):
 | deployed services (step 4) | — | 1 GiB | 1 GB |
 | `cluster-main` (`agents-main/t3`) | 2Gi | 3584Mi (3.5 GiB) | 3.5 GB |
 | `cluster-untrusted` (`agents-untrusted/t3`) | 768Mi | 1536Mi (1.5 GiB) | 1.5 GB |
+
+Measured for the agent-env image (under Docker, docs/agent-env.md): the T3
+server idles at about 210 MiB, so the two environments add about 420 MiB at
+rest and the node sits around 1.9–2.3 GiB. Each running Claude Code session
+adds its own memory on top; the requests (2Gi, 768Mi) are sized for work, not
+for idle, and the untrusted 1.5 GiB limit leaves room for a few concurrent
+sessions, not many. The image is about 1.13 GB on disk (about 490 MB
+compressed); both environments run the same tag, so the node stores it once.
+It counts against the image filesystem eviction threshold
+(`imagefs.available<10%`); keep at most one old tag around when upgrading.
 
 Limits add up to more than the 6.8 GiB allocatable once Flux's upstream 1Gi
 limits are counted; limits are ceilings, not reservations, and requests (about
@@ -389,7 +465,8 @@ gateway won't start without them.
 | curl image (garage-init) | `docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e…` | latest tag on Docker Hub on 2026-12-08; uid 100 / gid 101 checked in the image |
 | gateway image | `ghcr.io/deep-in-apeirophobia/silkroad-gateway:REPLACE_ME_COMMIT_SHA` | name final; tag **placeholder** until CI has pushed from `main` (`apps/gateway/kustomization.yaml`) |
 | pages image | `ghcr.io/deep-in-apeirophobia/silkroad-pages:REPLACE_ME_COMMIT_SHA` | same (`apps/pages/kustomization.yaml`) |
-| agent-env image | `ghcr.io/deep-in-apeirophobia/silkroad-agent-env:REPLACE_ME_COMMIT_SHA` | name **assumed** to follow the same pattern; tag placeholder (`agents/base/kustomization.yaml`) |
+| agent-env image | `ghcr.io/deep-in-apeirophobia/silkroad-agent-env:REPLACE_ME_COMMIT_SHA` | name final: what `.github/workflows/image-agent-env.yml` pushes (`ghcr.io/${GITHUB_REPOSITORY,,}-agent-env`, full-SHA and `latest` tags, on main). Tag **placeholder** until CI has pushed (`agents/base/kustomization.yaml`) |
+| T3 Code, Claude Code, gh (inside agent-env) | `0.1.15`, `2.1.337`, `2.106.0` | pinned with checksums in `agent-env/Dockerfile`. Never move T3 back on an existing volume: its database migrates forward only |
 | GitHub Actions | `actions/checkout` v7.0.1, `actions/setup-go` v7.1.0, `docker/setup-buildx-action` v4.4.1, `docker/login-action` v4.8.0, `docker/metadata-action` v6.2.0, `docker/build-push-action` v7.4.0 | latest releases on 2026-12-08, pinned by commit SHA (resolved with the GitHub API) |
 
 ## Runbook: empty VPS to gateway, pages and agent environments on the tailnet
@@ -646,13 +723,14 @@ Needs steps 1–12 done (the gateway answers on the tailnet). The `agents`
 Flux Kustomization is already in `clusters/main/`; until the items below are
 in place it stays not Ready, and nothing else is affected.
 
-1. **OWNER** Reconcile with the image work: when `agent-env/` and
-   docs/agent-env.md are final, update `agents/base/t3-runtime.yaml` (port,
-   health check, start command, linking) and, if needed,
-   `agents/base/tailnet-ingress.yaml`. Merge so that CI pushes
-   `ghcr.io/deep-in-apeirophobia/silkroad-agent-env`, make the package public
-   (as in step 2) and set `newTag` in `agents/base/kustomization.yaml` to the
-   full commit SHA.
+1. **OWNER** The image: merge to `main` so that
+   `.github/workflows/image-agent-env.yml` pushes
+   `ghcr.io/deep-in-apeirophobia/silkroad-agent-env:<full SHA>`, make the
+   package public (as in step 2), and set `newTag` in
+   `agents/base/kustomization.yaml` to that full commit SHA. The workflow runs
+   only for commits that touch `agent-env/`, `cli/` or `skill/` (or by hand:
+   `gh workflow run image-agent-env.yml`), so use the SHA of a run that
+   succeeded, not simply the latest commit.
 2. **OWNER** The node's public IPv4 address: in
    `agents/base/network-policies.yaml`, replace
    `REPLACE_ME_NODE_PUBLIC_IP/32` with it, as /32 (`ip -4 addr` on the node;
@@ -699,12 +777,59 @@ in place it stays not Ready, and nothing else is affected.
    kubectl -n agent-platform get cronjob untrusted-recycle
    ```
 
-   If `agents-untrusted/t3-0` fails to start with an idmap or mount error,
-   remove `hostUsers: false` from `agents/cluster-untrusted/environment.yaml`
-   and note it under "What NetworkPolicy and this pod spec do not close".
-8. **OWNER** Link both environments from the laptop's T3:
-   `https://t3-main.<tailnet>.ts.net` and `https://t3-untrusted.<tailnet>.ts.net`,
-   following the linking steps in docs/agent-env.md.
+   Both `t3-0` pods should be `Running` and `1/1` Ready. Then check the
+   health endpoint, the pod log, and that no pairing token reached the log:
+
+   ```sh
+   for ns in agents-main agents-untrusted; do
+     kubectl -n $ns exec t3-0 -- curl -fsS http://127.0.0.1:3773/.well-known/t3/environment; echo
+     kubectl -n $ns logs t3-0 | grep -E 'startup pairing details hidden|not writable'
+     kubectl -n $ns logs t3-0 | grep -Ec '^(Token|Pairing URL|App link): '   # must print 0
+   done
+   ```
+
+   - If `agents-untrusted/t3-0` fails to start with an idmap or mount error,
+     remove `hostUsers: false` from `agents/cluster-untrusted/environment.yaml`
+     and note it under "What NetworkPolicy and this pod spec do not close".
+   - If the log says `agent-env: /data is not writable by uid 1000`, the
+     local-path provisioner no longer creates volume directories with mode
+     `0777` (see "`/data` ownership" above). Fix the one directory on the
+     node, as root:
+     `sudo chown 1000:1000 /var/lib/rancher/k3s/storage/<pvc dir>` (find it
+     with `kubectl get pv <volume> -o jsonpath='{.spec.hostPath.path}'`),
+     then `kubectl -n <ns> delete pod t3-0`. For `cluster-untrusted` this
+     would recur after every recreation; restore the provisioner's `0777`
+     setup instead.
+8. **OWNER** Pair the laptop and the phone with each environment. T3 calls
+   this pairing; each device pairs separately with a one-time code made
+   inside the pod. For `cluster-main`:
+
+   ```sh
+   kubectl -n agents-main exec t3-0 -- t3 pair --label laptop
+   ```
+
+   Copy the value on the `Token:` line; it is valid for 5 minutes and works
+   once. Ignore the printed pairing URL and QR code: they carry the pod's
+   internal address, which your devices cannot reach. In T3 on the laptop:
+   **Settings → Environments → Add environment**, **Address**
+   `https://t3-main.<tailnet>.ts.net` (no port), **Pairing code** = the token.
+   It appears as `cluster-main`. Then run the same command with
+   `--label phone` and add the environment in the mobile app with the same
+   address and the new code (the phone must be on the tailnet).
+
+   For `cluster-untrusted`, the same with `-n agents-untrusted` and
+   `https://t3-untrusted.<tailnet>.ts.net`. **Repeat this for
+   `cluster-untrusted` after every weekly recreation (Mondays 04:00 UTC)**:
+   the recreation deletes its database, so every device is unpaired and the
+   environment comes back with a new ID; remove the old entry on each device
+   and pair again. `cluster-main` stays paired while each device uses it at
+   least once every 30 days.
+
+   If the environment connects but threads never update, WebSockets are not
+   getting through the tailnet proxy; see `agents/base/tailnet-ingress.yaml`
+   for the fallback. See or revoke paired devices with
+   `kubectl -n <ns> exec t3-0 -- t3 auth session list` and
+   `... t3 auth session revoke <id>`.
 9. Check the fence from inside `cluster-untrusted` (and the same for
    `agents-main`). The image has curl and git; adjust if not:
 
@@ -728,7 +853,7 @@ in place it stays not Ready, and nothing else is affected.
      curl -m 5 http://t3.agents-untrusted.svc.cluster.local/   # times out
    ```
 
-10. Check the recreation once, by hand, while you can re-link:
+10. Check the recreation once, by hand:
 
     ```sh
     kubectl -n agents-untrusted get pvc data-t3-0 -o jsonpath='{.metadata.uid}{"\n"}'
@@ -738,10 +863,9 @@ in place it stays not Ready, and nothing else is affected.
     kubectl -n agent-platform delete job untrusted-recycle-manual
     ```
 
-    Then see whether the T3 link survived. If not, either re-link after each
-    Monday run, or set `suspend: true` in
-    `agents/untrusted-recycle/cronjob.yaml` until the image work documents how
-    to keep the link.
+    The laptop and phone now show `cluster-untrusted` as unreachable or
+    unauthorized: that is expected. Re-pair as in item 8 and confirm the old
+    threads are gone.
 
 **Recover** a recreation that left `t3-0` Pending on a terminating volume
 (Flux scaled up in the middle of a run):
@@ -779,6 +903,12 @@ on a new volume.
   `bootstrap/kubelet-config.yaml`. On a node bootstrapped before step 3, copy
   the file to `/etc/rancher/k3s/kubelet-config.yaml` and
   `sudo systemctl restart k3s`.
+- **Upgrade T3 Code or Claude Code:** bump the version and checksum in
+  `agent-env/Dockerfile`, merge, and set the new full SHA as `newTag` in
+  `agents/base/kustomization.yaml`. Never set an older T3 than the volume has
+  run: its database migrates forward only. After the pods restart, re-run the
+  checks in step 13, item 7 (health endpoint and no token in the log), since
+  both the probe path and the log redaction depend on T3's behaviour.
 
 ## Offline validation
 
@@ -796,7 +926,11 @@ isolation invariants with jq (no RBAC for `agents-*` ServiceAccounts, no API
 token or host access in the agent pods, memory limits as in the contract,
 `GH_TOKEN` in `agents-main` only, default deny and the exact ingress/egress
 rules in both agent namespaces, Garage closed to other namespaces, the
-recycler's Role limited to scaling `t3`), renders the pinned
+recycler's Role limited to scaling `t3`, no Role or ClusterRole granting
+`pods/exec`, `pods/attach` or `pods/portforward`, no init containers and no
+root container in the agent pods, the T3 probes on
+`/.well-known/t3/environment`, and no override of the variables the image
+fixes), renders the pinned
 tailscale-operator chart with the HelmRelease values, checks that every
 `*.enc.yaml` is encrypted, and runs actionlint on `.github/workflows` when
 actionlint is installed. The first run downloads schemas and the chart, so it
