@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agent-platform
+resources:
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+  - tailnet-ingress.yaml
+  - network-policy.yaml
+  # Panel environment Secret (PANEL_PUBLIC_URL, PANEL_ALLOWED_DID,
+  # PANEL_SESSION_KEY, PANEL_TAILNET_DOMAIN, optionally PANEL_PUBLIC_ADDR),
+  # SOPS-encrypted by the owner like gateway-env. See panel-env.example.yaml.
+  # Uncomment once the file exists; the pod does not start without it.
+  # - panel-env.enc.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: agent-platform
+images:
+  # Built and pushed by .github/workflows/image-panel.yml. Set newTag to the
+  # full commit SHA of a main commit whose image build succeeded, or pin a
+  # digest with `digest:`.
+  - name: panel
+    newName: ghcr.io/deep-in-apeirophobia/silkroad-panel
+    newTag: REPLACE_ME_COMMIT_SHA
