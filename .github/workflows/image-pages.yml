@@ -1,0 +1,43 @@
+# Builds the pages image on pull requests, and builds and pushes it to
+# ghcr.io/<owner>/<repo>-pages on pushes to main. See build-image.yml.
+name: pages image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "pages/**"
+      - .github/workflows/image-pages.yml
+      - .github/workflows/build-image.yml
+  pull_request:
+    paths:
+      - "pages/**"
+      - .github/workflows/image-pages.yml
+      - .github/workflows/build-image.yml
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-image.yml
+    with:
+      component: pages
+      push: false
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build-image.yml
+    with:
+      component: pages
+      push: true

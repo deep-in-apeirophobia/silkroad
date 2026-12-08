@@ -9,7 +9,8 @@
 #
 # then uncomment "- gateway-env.enc.yaml" in kustomization.yaml.
 #
-# AP_DB_PATH and AP_EMAIL_PROVIDER are set in deployment.yaml, not here.
+# AP_DB_PATH, AP_EMAIL_PROVIDER and the AP_S3_* settings are set in
+# deployment.yaml, not here; the S3 keys come from Secret garage-credentials.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -25,3 +26,6 @@ stringData:
   AP_OWNER_EMAIL: "REPLACE_ME"
   AP_EMAIL_FROM: "REPLACE_ME"
   AP_EMAIL_TOKEN: "REPLACE_ME"
+  # Public base of page URLs: https://pages.<tailnet>.ts.net, where <tailnet>
+  # is your tailnet's DNS name (Tailscale admin console, DNS page).
+  AP_PAGES_BASE_URL: "https://pages.REPLACE_ME_TAILNET.ts.net"

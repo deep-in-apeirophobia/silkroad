@@ -1,6 +1,6 @@
 ---
 name: ap
-description: Use the `ap` CLI to message the owner (blocked, finished, need a decision), to check delivery of a sent message, to see your identity and grants, and to handle an `ap` permission error (exit 4, `grant_required`, `owner_command`).
+description: Use the `ap` CLI to message the owner (blocked, finished, need a decision), to publish an HTML report or static site for the owner to view (`ap publish`), to keep files between tasks (`ap artifact`), to check delivery of a sent message, to see your identity and grants, and to handle an `ap` permission error (exit 4, `grant_required`, `owner_command`).
 ---
 
 # ap
@@ -36,6 +36,50 @@ ap notify --json --thread-url "https://<your T3 thread link>" \
 Success prints `{"id": "msg_...", "status": "sent" | "queued"}`. To check later:
 `ap message status msg_... --json` (`queued`, `sent`, or `failed` with `error`).
 
+## Publish a page or store an artifact
+
+- **Page** (`ap publish`): something the owner should *look at* in a browser:
+  a report, a dashboard, a built static site. Put the URL in your `ap notify`.
+- **Artifact** (`ap artifact`): a file *you* (or a later task) need again:
+  build output, a dataset, a log. Not browsable, not shared.
+
+### Pages
+
+```sh
+ap publish ./dist --name acme-perf-report   # prints https://pages.<tailnet>/acme-perf-report/
+ap publish summary.html --name acme-weekly  # a lone HTML file is served as index.html
+```
+
+- Pages are private to the owner's tailnet. Do not send the URL to anyone else.
+- A page expires 30 days after its last publish (`--ttl-days 1-30` for less).
+  Republishing the same `--name` replaces it and resets the clock. Only the
+  owner can keep a page longer (`ap page pin`); if it must outlive 30 days, ask.
+- Pages are served under `/<name>/`, so HTML must use **relative** asset paths:
+  `href="css/site.css"`, not `href="/css/site.css"`. For a built site, set the
+  base path (Vite `base: './'`, etc.).
+- Limits, checked before upload: 5000 files, 100 MiB. Regular files only:
+  symlinks are refused. Publish a build output directory, not a repo (dotfiles
+  are published too).
+- Always pass `--name <project>-<what>` (`a-z0-9-`). Names are shared by all
+  agents: one another identity owns gives exit 4 `forbidden` (pick another), and
+  reusing one of your own replaces that page. Generic defaults such as `dist` or
+  `report` are refused.
+- `ap page list`, `ap page show <name>`, `ap page rm <name>`.
+
+### Artifacts
+
+```sh
+ap artifact put build.tar                      # key: build.tar
+tar cz out/ | ap artifact put - runs/42/out.tgz
+ap artifact get runs/42/out.tgz -o out.tgz     # -o - writes to stdout
+ap artifact ls runs/ ; ap artifact rm runs/42/out.tgz
+```
+
+Keys are `/`-separated segments of `A-Za-z0-9._-`. Artifacts are private to
+your identity, overwrite on `put`, and do not expire. `get` without `-o` writes
+`./<last key segment>` and will not overwrite an existing file; `-o <dir>`
+writes into that directory.
+
 ## Permissions: default deny
 
 Every identity may message **the owner only**. Any other recipient or channel
@@ -48,8 +92,8 @@ running them with your credentials fails with exit 4.
 | Exit | Meaning | What to do |
 |------|---------|------------|
 | 0 | ok | continue |
-| 1 | network or gateway error | retry later with the same `--idempotency-key`; `"retryable": true` in `--json` output |
-| 2 | bad command line | fix the arguments |
+| 1 | network, gateway or local file error | retry later (same `--idempotency-key`) only if `"retryable": true` in `--json` output; `too_large` and `local_error` are not |
+| 2 | bad command line, or files that cannot be published or written | fix the arguments or the files |
 | 3 | no credentials, or credentials rejected | stop and report it; retrying will fail the same way |
 | 4 | permission denied | stop; see below |
 
@@ -61,8 +105,9 @@ running them with your credentials fails with exit 4.
   "owner_notified": true, "retryable": false}, "exit_code": 4}
 ```
 
-When `owner_command` is present, the gateway has already sent the owner that
-exact command. Your next moves:
+When `owner_command` is present and `owner_notified` is `true`, the gateway has
+already sent the owner that exact command (if `false`, pass it on yourself).
+Your next moves:
 
 1. Stop calling the command. The same call gets the same 403 until the owner
    runs `owner_command`.

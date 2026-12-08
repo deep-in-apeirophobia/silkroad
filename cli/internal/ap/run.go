@@ -34,6 +34,20 @@ Agent commands:
   ap whoami                        show your identity and grants
   ap message status <id>           show a sent message's delivery status
 
+  ap publish <dir|file> [flags]    publish a static site to the tailnet; prints its URL
+      --name NAME                  page name; pass one (defaults to the dir or file
+                                   name, but generic ones like dist are refused)
+      --ttl-days N                 expire after N days, 1-30 (default 30)
+  ap page list                     list your pages
+  ap page show <name>              show one page
+  ap page rm <name>                delete a page
+
+  ap artifact put <file|-> [<key>] store a file (stdin with -; key defaults to the file name)
+  ap artifact get <key> [-o PATH]  fetch a file (default ./<base name>; -o DIR writes
+                                   into DIR; -o - for stdout)
+  ap artifact ls [<prefix>]        list your artifacts
+  ap artifact rm <key>             delete an artifact
+
 Owner commands (admin key required):
   ap identity create <name> [--kind agent|admin|ci]
   ap identity list
@@ -41,6 +55,8 @@ Owner commands (admin key required):
   ap grant add <identity> --channel CHANNEL --to RECIPIENT
   ap grant list [--identity NAME]
   ap grant remove <identity> --channel CHANNEL --to RECIPIENT
+  ap page pin <name>               keep a page past its expiry
+  ap page unpin <name>             let a pinned page expire again
 
 Every command accepts --json for machine-readable output.
 
@@ -59,6 +75,16 @@ func (e *usageError) Error() string { return e.msg }
 
 func usagef(format string, a ...any) error { return &usageError{fmt.Sprintf(format, a...)} }
 
+// localError is a failure on this machine (reading the files to publish,
+// writing a download) after the command line was accepted. Retrying the same
+// command will not help until something local changes.
+type localError struct{ err error }
+
+func (e *localError) Error() string { return e.err.Error() }
+func (e *localError) Unwrap() error { return e.err }
+
+func localf(format string, a ...any) error { return &localError{fmt.Errorf(format, a...)} }
+
 // errHelp signals that help was printed and the command should exit 0.
 var errHelp = errors.New("help requested")
 
@@ -68,6 +94,9 @@ type cmd struct {
 	getenv         func(string) string
 	httpClient     *http.Client
 	json           bool
+	// stdoutIsData is set when stdout carries a download, so --json errors
+	// are written to stderr instead.
+	stdoutIsData bool
 }
 
 // Run executes ap with args (excluding the program name) and returns the
@@ -101,6 +130,17 @@ func run(args []string, c *cmd) int {
 	case "grant":
 		err = c.sub("grant", rest, map[string]func([]string) error{
 			"add": c.grantAdd, "list": c.grantList, "remove": c.grantRemove,
+		})
+	case "publish":
+		err = c.publish(rest)
+	case "page":
+		err = c.sub("page", rest, map[string]func([]string) error{
+			"list": c.pageList, "ls": c.pageList, "show": c.pageShow, "rm": c.pageRm,
+			"pin": c.pagePin, "unpin": c.pageUnpin,
+		})
+	case "artifact":
+		err = c.sub("artifact", rest, map[string]func([]string) error{
+			"put": c.artifactPut, "get": c.artifactGet, "ls": c.artifactLs, "list": c.artifactLs, "rm": c.artifactRm,
 		})
 	case "help", "-h", "--help":
 		fmt.Fprint(c.stdout, usageText)
@@ -136,13 +176,14 @@ func (c *cmd) report(err error) int {
 		apiErr *APIError
 		uErr   *usageError
 		cErr   *configError
+		lErr   *localError
 		out    = struct {
 			Error struct {
 				Code          string `json:"code"`
 				Message       string `json:"message"`
 				Status        int    `json:"status,omitempty"`
 				OwnerCommand  string `json:"owner_command,omitempty"`
-				OwnerNotified bool   `json:"owner_notified,omitempty"`
+				OwnerNotified *bool  `json:"owner_notified,omitempty"`
 				Retryable     bool   `json:"retryable"`
 			} `json:"error"`
 			ExitCode int `json:"exit_code"`
@@ -152,7 +193,12 @@ func (c *cmd) report(err error) int {
 	switch {
 	case errors.As(err, &apiErr):
 		e.Code, e.Message, e.Status, e.OwnerCommand = apiErr.Code, apiErr.Message, apiErr.Status, apiErr.OwnerCommand
-		e.OwnerNotified = apiErr.OwnerCommand != ""
+		if apiErr.OwnerCommand != "" {
+			// owner_notified accompanies owner_command; if a gateway omits
+			// it, assume the documented default of a queued notice.
+			notified := apiErr.OwnerNotified == nil || *apiErr.OwnerNotified
+			e.OwnerNotified = &notified
+		}
 		switch {
 		case apiErr.OwnerCommand != "" || apiErr.Status == http.StatusForbidden:
 			out.ExitCode = ExitForbidden
@@ -166,12 +212,20 @@ func (c *cmd) report(err error) int {
 		e.Code, e.Message, out.ExitCode = "usage", uErr.msg, ExitUsage
 	case errors.As(err, &cErr):
 		e.Code, e.Message, out.ExitCode = "no_credentials", cErr.msg, ExitAuth
+	case errors.As(err, &lErr):
+		e.Code, e.Message, out.ExitCode = "local_error", err.Error(), ExitError
 	default:
 		e.Code, e.Message, out.ExitCode, e.Retryable = "error", err.Error(), ExitError, true
 	}
 
 	if c.json {
-		c.writeJSON(out)
+		if c.stdoutIsData {
+			enc := json.NewEncoder(c.stderr)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(out)
+		} else {
+			c.writeJSON(out)
+		}
 		return out.ExitCode
 	}
 
@@ -179,8 +233,12 @@ func (c *cmd) report(err error) int {
 	switch {
 	case e.OwnerCommand != "":
 		fmt.Fprintf(w, "ap: permission denied: %s: %s\n", e.Code, e.Message)
-		fmt.Fprintf(w, "The owner must run this command to allow it:\n\n    %s\n\n", e.OwnerCommand)
-		fmt.Fprintln(w, "The owner has been notified with this command. Do not retry; tell your user it is waiting on the owner.")
+		fmt.Fprintf(w, "The owner must run this command:\n\n    %s\n\n", e.OwnerCommand)
+		if *e.OwnerNotified {
+			fmt.Fprintln(w, "The owner has been notified with this command. Do not retry; tell your user it is waiting on the owner.")
+		} else {
+			fmt.Fprintln(w, "The owner has NOT been notified. Do not retry; pass this command on to your user or the owner yourself.")
+		}
 	case out.ExitCode == ExitForbidden:
 		fmt.Fprintf(w, "ap: permission denied: %s: %s\n", e.Code, e.Message)
 		fmt.Fprintln(w, "Retrying will not help. Ask the owner if you need this permission.")

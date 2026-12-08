@@ -24,6 +24,8 @@ sites/<name>/<generation>/<path>
 
 `current.json`: `{"generation": "<id>", "expires_at": "<RFC 3339>" | null,
 "published_at": "<RFC 3339>"}`. `expires_at` is `null` for a pinned page.
+`generation` is one key segment: 1 to 128 bytes, no `/`, `\` or control
+characters, and not `.` or `..`. The pages server refuses anything else.
 
 Publishing writes every file under a new generation, then overwrites
 `current.json`. That one write is the switch, so readers never see a
@@ -42,11 +44,12 @@ Publish or replace a page. Body is a gzipped tar of the site root,
 
 - Limits: 100 MiB unpacked, 5000 files. Over either: `413 too_large`.
 - Regular files and directories only. Reject symlinks, hard links, devices,
-  absolute paths and any path containing `..` with `400 invalid_request`.
-  Backslashes, control characters and paths over 512 bytes are rejected the
-  same way. Names are normalised before storing: a leading `./` and empty or
-  `.` segments are dropped, so `./css//a.css` is stored as `css/a.css`. An
-  archive with no regular files is `400 invalid_request`.
+  absolute paths and any path with a `..` segment with `400 invalid_request`
+  (a file name such as `app..min.js` is allowed). Backslashes, control
+  characters and paths over 512 bytes are rejected the same way. Names are
+  normalised before storing: a leading `./` and empty or `.` segments are
+  dropped, so `./css//a.css` is stored as `css/a.css`. An archive with no
+  regular files is `400 invalid_request`.
 - A single file is published by sending a tar with that one file; the CLI
   names it `index.html` when it is HTML.
 - Response `200`: `{"name", "url", "generation", "files", "bytes",
@@ -105,6 +108,9 @@ configured on this gateway). A storage backend failure is `503 unavailable`.
 
 - `AP_S3_ENDPOINT`, `AP_S3_REGION` (default `garage`),
   `AP_S3_ACCESS_KEY`, `AP_S3_SECRET_KEY`. Path-style addressing.
+  `AP_S3_ENDPOINT` (and `PAGES_S3_ENDPOINT` below) is a full URL with scheme;
+  in the cluster it is `http://garage.agent-platform.svc.cluster.local:3900`
+  (plain HTTP, no TLS).
 - `AP_S3_PAGES_BUCKET` (default `pages`), `AP_S3_ARTIFACTS_BUCKET` (default
   `artifacts`).
 - `AP_PAGES_BASE_URL`: for example `https://pages.<tailnet>.ts.net`.
@@ -119,16 +125,22 @@ page and artifact calls return `storage_unavailable`.
 
 - Serves `GET` and `HEAD` on `/<name>/<path>`. `/<name>` redirects to
   `/<name>/`. A path ending in `/` serves `index.html` under it. No directory
-  listings.
-- Missing or expired page, or missing file: `404`.
+  listings. A path without a trailing `/` that names a directory with an
+  `index.html` redirects to the same path plus `/`, so relative links work.
+- Missing or expired page, or missing file: `404`. So is any request path
+  with an empty, `.` or `..` segment, a `\`, a control character or invalid
+  UTF-8 (after percent-decoding), which means a file whose path contains `\`
+  is never served.
+- Storage unreachable: `503`. Unreadable `current.json`: `500`.
 - `Content-Type` from the file extension, `X-Content-Type-Options: nosniff`,
   `Cache-Control: no-cache` with an `ETag` so a republish shows up at once.
 - Caches `current.json` for at most 5 seconds.
-- `GET /healthz` and `GET /metrics` on the same port, which means the names
-  `healthz` and `metrics` are not valid page names; the gateway rejects them.
+- `GET /healthz` (liveness only; it does not call S3) and `GET /metrics` on
+  the same port, which means the names `healthz` and `metrics` are not valid
+  page names; the gateway rejects them.
 - Configuration: `PAGES_LISTEN_ADDR` (default `:8080`), `PAGES_S3_ENDPOINT`,
-  `PAGES_S3_REGION`, `PAGES_S3_ACCESS_KEY`, `PAGES_S3_SECRET_KEY`,
-  `PAGES_S3_BUCKET` (default `pages`).
+  `PAGES_S3_REGION` (default `garage`), `PAGES_S3_ACCESS_KEY`,
+  `PAGES_S3_SECRET_KEY`, `PAGES_S3_BUCKET` (default `pages`).
 - In the cluster: Service `pages` in namespace `agent-platform`, port 8080,
   exposed on the tailnet only as hostname `pages`.
 
@@ -144,4 +156,7 @@ relative asset paths. The skill has to say this.
 - Owner only: `ap page pin <name>`, `ap page unpin <name>`.
 - `ap artifact put <file> [<key>]`, `ap artifact get <key> [-o <file>]`,
   `ap artifact ls [<prefix>]`, `ap artifact rm <key>`. `put` and `get` accept
-  `-` for stdin and stdout.
+  `-` for stdin and stdout. Without `-o`, `get` writes `./<last key segment>`
+  and refuses to overwrite an existing file; `-o <dir>` writes into `<dir>`.
+  The CLI refuses generic default page names (`dist`, `build`, `report`, ...)
+  and asks for `--name`.
