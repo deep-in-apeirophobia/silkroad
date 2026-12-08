@@ -6,6 +6,9 @@
 #   nix shell nixpkgs#kubectl nixpkgs#kubeconform nixpkgs#kubernetes-helm \
 #     nixpkgs#shellcheck nixpkgs#yq-go -c infra/scripts/validate.sh
 #
+# If actionlint is on the PATH, the GitHub workflows in ../.github are linted
+# too (add nixpkgs#actionlint); otherwise that step is skipped with a note.
+#
 # kubeconform downloads JSON schemas on first use (Kubernetes from
 # github.com/yannh/kubernetes-json-schema, CRDs from
 # github.com/datreeio/CRDs-catalog), so the first run needs network access.
@@ -13,6 +16,7 @@
 set -euo pipefail
 
 INFRA="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$INFRA/.." && pwd)"
 K8S_VERSION="${K8S_VERSION:-1.36.0}"
 TAILSCALE_CHART_VERSION="$(sed -n 's/^ *version: "\(.*\)"$/\1/p' \
   "$INFRA/infrastructure/controllers/tailscale-operator/helmrelease.yaml")"
@@ -33,7 +37,9 @@ kconform() {
 }
 
 step "shellcheck"
-shellcheck "$INFRA"/bootstrap/*.sh "$INFRA"/scripts/*.sh || fail=1
+# Includes scripts shipped in ConfigMaps (apps/garage/garage-init.sh).
+mapfile -t scripts < <(find "$INFRA" -name '*.sh' | sort)
+shellcheck "${scripts[@]}" || fail=1
 
 step "kustomize build + kubeconform for every kustomization"
 while IFS= read -r k; do
@@ -46,11 +52,37 @@ while IFS= read -r k; do
 done < <(find "$INFRA" -name kustomization.yaml -not -path '*/flux-system/*' | sort)
 
 step "kubeconform for Flux entry points, templates and examples"
+mapfile -t templates < <(find "$INFRA" -name '*.example.yaml' | sort)
 kconform \
   "$INFRA"/clusters/main/*.yaml \
   "$INFRA"/examples/*.yaml \
-  "$INFRA"/infrastructure/controllers/tailscale-operator/operator-oauth.example.yaml \
-  "$INFRA"/apps/gateway/gateway-env.example.yaml || fail=1
+  "${templates[@]}" || fail=1
+
+step "every Secret the apps reference has a template with those keys"
+# Secrets are owner-created (*.enc.yaml) and absent from the build, so a typo
+# in a secretKeyRef would only show up as a pod stuck in
+# CreateContainerConfigError. Check every reference against the *.example.yaml
+# templates instead. Parses kustomize output, whose keys are sorted
+# (secretKeyRef: key before name).
+refs="$(render "$INFRA/apps" | awk '
+  /secretKeyRef:$/ { sk = 1; k = ""; n = ""; next }
+  sk && $1 == "key:"  { k = $2 }
+  sk && $1 == "name:" { n = $2 }
+  sk && k != "" && n != "" { print n " " k; sk = 0 }
+  /secretRef:$/ { sr = 1; next }
+  sr && $1 == "name:" { print $2 " *"; sr = 0 }
+' | sort -u)"
+[[ -n "$refs" ]] || { echo "no Secret references found; parser out of date?"; fail=1; }
+while read -r name key; do
+  tmpl="$(grep -l -x "  name: $name" "${templates[@]}" || true)"
+  if [[ -z "$tmpl" ]]; then
+    echo "Secret $name is referenced but has no *.example.yaml template"; fail=1
+  elif [[ "$key" != "*" ]] && ! grep -Eq "^  $key:" "$tmpl"; then
+    echo "Secret $name has no key $key in ${tmpl#"$INFRA"/}"; fail=1
+  else
+    echo "ok  $name ${key/\*/(all keys)}"
+  fi
+done <<< "$refs"
 
 step "kubelet config file sanity"
 # Not an API-server object, so kubeconform has no schema for it.
@@ -82,6 +114,13 @@ while IFS= read -r f; do
     *) echo "plaintext Secret manifest outside *.enc.yaml / *.example.yaml: $f"; fail=1 ;;
   esac
 done < <(grep -rl --include='*.yaml' '^kind: Secret$' "$INFRA" || true)
+
+step "actionlint for .github/workflows"
+if command -v actionlint >/dev/null; then
+  (cd "$REPO" && actionlint) || fail=1
+else
+  echo "SKIPPED: actionlint not on PATH (nix shell nixpkgs#actionlint)"
+fi
 
 echo
 if [[ "$fail" -ne 0 ]]; then echo "VALIDATION FAILED"; exit 1; fi
