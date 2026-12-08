@@ -34,6 +34,40 @@ releases install with a ServiceAccount confined to the `services` namespace.
 So a compromised gateway, or a hostile file in the services repository, can
 change agent services but cannot touch the platform.
 
+### The HelmRelease file
+
+`services/<name>.yaml` is exactly this, with the spec as `values` plus
+`name`. An admission policy in the cluster refuses any other shape (another
+chart or source, `valuesFrom`, `postRenderers`, `targetNamespace`,
+`releaseName`, a different `serviceAccountName`, `values.name` different from
+`metadata.name`, an image outside the allowed prefixes, and more; see
+`infra/services/admission-policies.yaml`). `interval` (at least `1m`),
+`timeout`, `install.remediation`, `upgrade.remediation`, `rollback`,
+`uninstall`, `driftDetection`, `suspend` and `maxHistory` may be added.
+
+```yaml
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: thing
+  namespace: services
+spec:
+  interval: 10m
+  serviceAccountName: platform.agent-service-installer
+  chartRef:
+    kind: HelmChart
+    name: agent-service
+    namespace: flux-system
+  install:
+    disableTakeOwnership: true
+  upgrade:
+    disableTakeOwnership: true
+  values:
+    name: thing
+    image: ghcr.io/owner/repo-thing:0123456789abcdef0123456789abcdef01234567
+    port: 8080
+```
+
 The gateway talks to the repository through an interface. The first
 implementation is the GitHub Contents API (create, update, delete one file per
 call), configured with `AP_SERVICES_REPO` (`owner/name`),
@@ -42,8 +76,9 @@ Tangled or plain Git can be added behind the same interface.
 
 ## Service names and ownership
 
-`^[a-z][a-z0-9-]{0,39}$`, and not a reserved word (`healthz`, `metrics`,
-`postgres`). The first identity to deploy a name owns it. Others get `403
+`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$` (at most 40 characters, ending with a
+letter or digit: it is also a Kubernetes Service name), and not a reserved
+word (`healthz`, `metrics`, `postgres`). The first identity to deploy a name owns it. Others get `403
 forbidden`. `admin` may act on any service.
 
 Each service runs as ServiceAccount `<name>` in namespace `services`, so its
@@ -152,9 +187,14 @@ Set only by the owner, referenced by name, never readable by agents.
   for the service owner, `admin` and `viewer`.
 
 The gateway stores them in one Kubernetes Secret per service,
-`svc-<name>`, in namespace `services`. They are never written to Git or to
-SQLite, and never logged. The chart injects only the keys the spec names.
-Changing a secret restarts the service.
+`svc-<name>`, type `Opaque`, in namespace `services`. They are never written
+to Git or to SQLite, and never logged. The chart injects only the keys the
+spec names. Changing a secret restarts the service: after writing the Secret,
+the gateway rewrites `services/<name>.yaml` with the annotations
+`reconcile.fluxcd.io/requestedAt` and `reconcile.fluxcd.io/forceAt` both set
+to the same new value (for example the current time in RFC 3339). Flux then
+upgrades the release, and the chart puts a hash of the keys it reads into the
+pod template, so the pod restarts only if one of them changed.
 
 ## Databases
 
@@ -192,7 +232,9 @@ comma-separated list of identity names (typically
 ## What the gateway may do in the cluster
 
 In namespace `services` only: read HelmReleases, Deployments, Pods, Pod logs
-and Events; create, update and delete Secrets named `svc-*`. Nothing
+and Events; get, create, update, patch and delete Secrets named `svc-*` of
+type `Opaque` (no list or watch: read them by name); get and delete
+PersistentVolumeClaims (`?purge=true` deletes `<name>-data`). Nothing
 cluster-wide beyond the TokenReview it already has.
 
 ## Gateway configuration
@@ -212,8 +254,19 @@ chart renders: ServiceAccount (no RBAC, token not auto-mounted, projected
 gateway token as in `infra/examples`), Deployment (Pod Security `restricted`,
 read-only root filesystem, `/tmp` emptyDir), Service, optional PVC, the
 Traefik route with prefix stripping, the scrape marking, and a NetworkPolicy
-(ingress from Traefik and from other `services` pods; egress to the internet,
-DNS, the gateway, and Postgres only when `database` is true).
+(ingress from Traefik, from other `services` pods, and from namespace
+`observability` when `metrics` is true; egress to other `services` pods, the
+gateway, and Postgres only when `database` is true; DNS and the internet come
+from namespace-wide policies in `infra/services`, because the node's address
+is an owner setting).
+
+Value formats: `volume` is `<n>Gi` or `<n>Mi`, at most `5Gi`; `secrets`
+entries follow the `env` key pattern; optional fields may be left out, and
+`volume` and `health_path` may also be `""` (meaning none). The volume's size
+is fixed when it is first created. Services run as uid/gid 65532 whatever the
+image says, with a read-only root filesystem: they may write only `/tmp`
+(64 MiB) and `/data`. Traefik passes the stripped prefix in
+`X-Forwarded-Prefix`.
 
 Namespace `services` has a ResourceQuota of 1Gi total memory limits, in line
 with the budget in `DESIGN.md`. A deploy that would exceed it fails with a
