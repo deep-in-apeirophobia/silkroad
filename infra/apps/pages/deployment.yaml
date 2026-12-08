@@ -1,0 +1,92 @@
+# Read-only pages server (pages/, docs/pages-api.md). Stateless: it reads the
+# pages bucket in Garage and never talks to the gateway.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pages
+  labels:
+    app.kubernetes.io/name: pages
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pages
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pages
+    spec:
+      # Needs no Kubernetes API access.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        # Assumes the pages image runs as the distroless "nonroot" user, like
+        # the gateway's.
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pages
+          image: pages
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: PAGES_LISTEN_ADDR
+              value: ":8080"
+            - name: PAGES_S3_ENDPOINT
+              value: http://garage.agent-platform.svc.cluster.local:3900
+            - name: PAGES_S3_REGION
+              value: garage
+            - name: PAGES_S3_BUCKET
+              value: pages
+            # Read-only key for bucket pages (garage-init.sh grants it).
+            - name: PAGES_S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: garage-credentials
+                  key: pages-access-key-id
+            - name: PAGES_S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: garage-credentials
+                  key: pages-secret-key
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          # Part of the ~2 GB platform budget (DESIGN.md). Files are streamed
+          # from Garage, not held in memory.
+          resources:
+            requests:
+              cpu: 10m
+              memory: 24Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
