@@ -24,6 +24,8 @@ sites/<name>/<generation>/<path>
 
 `current.json`: `{"generation": "<id>", "expires_at": "<RFC 3339>" | null,
 "published_at": "<RFC 3339>"}`. `expires_at` is `null` for a pinned page.
+`generation` is one key segment: 1 to 128 bytes, no `/`, `\` or control
+characters, and not `.` or `..`. The pages server refuses anything else.
 
 Publishing writes every file under a new generation, then overwrites
 `current.json`. That one write is the switch, so readers never see a
@@ -106,16 +108,22 @@ page and artifact calls return `storage_unavailable`.
 
 - Serves `GET` and `HEAD` on `/<name>/<path>`. `/<name>` redirects to
   `/<name>/`. A path ending in `/` serves `index.html` under it. No directory
-  listings.
-- Missing or expired page, or missing file: `404`.
+  listings. A path without a trailing `/` that names a directory with an
+  `index.html` redirects to the same path plus `/`, so relative links work.
+- Missing or expired page, or missing file: `404`. So is any request path
+  with an empty, `.` or `..` segment, a `\`, a control character or invalid
+  UTF-8 (after percent-decoding), which means a file whose path contains `\`
+  is never served.
+- Storage unreachable: `503`. Unreadable `current.json`: `500`.
 - `Content-Type` from the file extension, `X-Content-Type-Options: nosniff`,
   `Cache-Control: no-cache` with an `ETag` so a republish shows up at once.
 - Caches `current.json` for at most 5 seconds.
-- `GET /healthz` and `GET /metrics` on the same port, which means the names
-  `healthz` and `metrics` are not valid page names; the gateway rejects them.
+- `GET /healthz` (liveness only; it does not call S3) and `GET /metrics` on
+  the same port, which means the names `healthz` and `metrics` are not valid
+  page names; the gateway rejects them.
 - Configuration: `PAGES_LISTEN_ADDR` (default `:8080`), `PAGES_S3_ENDPOINT`,
-  `PAGES_S3_REGION`, `PAGES_S3_ACCESS_KEY`, `PAGES_S3_SECRET_KEY`,
-  `PAGES_S3_BUCKET` (default `pages`).
+  `PAGES_S3_REGION` (default `garage`), `PAGES_S3_ACCESS_KEY`,
+  `PAGES_S3_SECRET_KEY`, `PAGES_S3_BUCKET` (default `pages`).
 - In the cluster: Service `pages` in namespace `agent-platform`, port 8080,
   exposed on the tailnet only as hostname `pages`.
 
