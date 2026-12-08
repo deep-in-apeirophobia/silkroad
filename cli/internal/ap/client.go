@@ -17,6 +17,8 @@ type APIError struct {
 	Code         string `json:"code"`
 	Message      string `json:"message"`
 	OwnerCommand string `json:"owner_command,omitempty"`
+	// OwnerNotified is nil when the gateway omitted it.
+	OwnerNotified *bool `json:"owner_notified,omitempty"`
 }
 
 func (e *APIError) Error() string {
@@ -30,13 +32,50 @@ func (e *APIError) Error() string {
 type Client struct {
 	cfg  *Config
 	http *http.Client
+	// stream is used for uploads and downloads, which may take longer than
+	// any fixed overall timeout. It still bounds the wait for response headers.
+	stream *http.Client
 }
 
 func NewClient(cfg *Config, hc *http.Client) *Client {
-	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Second}
+	if hc != nil {
+		return &Client{cfg: cfg, http: hc, stream: hc}
 	}
-	return &Client{cfg: cfg, http: hc}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = 10 * time.Minute
+	return &Client{
+		cfg:    cfg,
+		http:   &http.Client{Timeout: 30 * time.Second},
+		stream: &http.Client{Transport: tr},
+	}
+}
+
+// Stream sends body (which may be nil) as-is and returns the response on 2xx;
+// the caller must close its body. size is the Content-Length, or -1 if
+// unknown (the body is then sent chunked). Non-2xx responses become *APIError.
+func (c *Client) Stream(method, path string, body io.Reader, size int64, contentType string) (*http.Response, error) {
+	req, err := http.NewRequest(method, c.cfg.GatewayURL+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.ContentLength = size
+		if size == 0 {
+			req.Body = http.NoBody
+		}
+		req.Header.Set("Content-Type", contentType)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	resp, err := c.stream.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("cannot reach gateway at %s: %w", c.cfg.GatewayURL, err)
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return resp, nil
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return nil, decodeAPIError(resp.StatusCode, data)
 }
 
 // Do sends a request and returns the raw response body on 2xx. A nil in is
@@ -105,6 +144,18 @@ func (c *Client) DoJSON(method, path string, in, out any) ([]byte, error) {
 		if err := json.Unmarshal(data, out); err != nil {
 			return nil, fmt.Errorf("unexpected gateway response: %w", err)
 		}
+	}
+	return data, nil
+}
+
+// readJSON reads a successful response body and decodes it into out.
+func readJSON(r io.Reader, out any) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("reading gateway response: %w", err)
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return nil, fmt.Errorf("unexpected gateway response: %w", err)
 	}
 	return data, nil
 }

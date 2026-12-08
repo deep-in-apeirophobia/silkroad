@@ -1,5 +1,5 @@
 {
-  description = "agent-platform: the ap CLI and the comms gateway";
+  description = "agent-platform: the ap CLI, the comms gateway and the pages server";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -9,6 +9,7 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       version = self.shortRev or self.dirtyShortRev or "dev";
       hasGateway = builtins.pathExists ./gateway/go.mod;
+      hasPages = builtins.pathExists ./pages/go.mod;
     in
     {
       packages = forAllSystems (pkgs:
@@ -38,8 +39,22 @@
             pname = "gateway";
             inherit version;
             src = ./gateway;
-            # Set to the hash nix reports on first build (or null if the
-            # gateway has no dependencies).
+            # Hash of the vendored modules. Update it whenever gateway/go.sum
+            # changes: set it to nixpkgs.lib.fakeHash, build, and copy the
+            # hash nix reports.
+            vendorHash = "sha256-h49chNxOMzKUKN26Hf51eZjtfu7zIY0PRhI5w8XhDrQ=";
+            env.CGO_ENABLED = "0";
+            ldflags = [ "-s" "-w" ];
+          };
+        }
+        # pages/ is built on another branch; only expose it once it exists.
+        // nixpkgs.lib.optionalAttrs hasPages {
+          pages = pkgs.buildGoModule {
+            pname = "pages";
+            inherit version;
+            src = ./pages;
+            # Not known until pages/go.sum exists: build once and copy the hash
+            # nix reports (or use null if pages has no dependencies).
             vendorHash = nixpkgs.lib.fakeHash;
             env.CGO_ENABLED = "0";
             ldflags = [ "-s" "-w" ];
