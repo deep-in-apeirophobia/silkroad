@@ -90,7 +90,7 @@ type env struct {
 	clock    time.Time
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T, opts ...func(*Config)) *env {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "gw.db"))
 	if err != nil {
@@ -109,7 +109,7 @@ func newEnv(t *testing.T) *env {
 	providers := provider.Registry{}
 	providers.Add(e.tg)
 	providers.Add(e.mail)
-	e.srv = New(Config{
+	cfg := Config{
 		Store:          st,
 		Auth:           auth.NewAuthenticator(st, auth.HashKey(e.adminKey), e.reviewer),
 		Providers:      providers,
@@ -117,7 +117,11 @@ func newEnv(t *testing.T) *env {
 		DefaultChannel: "telegram",
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:            func() time.Time { return e.clock },
-	})
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	e.srv = New(cfg)
 	return e
 }
 

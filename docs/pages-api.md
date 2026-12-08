@@ -45,23 +45,34 @@ Publish or replace a page. Body is a gzipped tar of the site root,
 - Limits: 100 MiB unpacked, 5000 files. Over either: `413 too_large`.
 - Regular files and directories only. Reject symlinks, hard links, devices,
   absolute paths and any path with a `..` segment with `400 invalid_request`
-  (a file name such as `app..min.js` is allowed).
+  (a file name such as `app..min.js` is allowed). Backslashes, control
+  characters and paths over 512 bytes are rejected the same way. Names are
+  normalised before storing: a leading `./` and empty or `.` segments are
+  dropped, so `./css//a.css` is stored as `css/a.css`. An archive with no
+  regular files is `400 invalid_request`.
 - A single file is published by sending a tar with that one file; the CLI
   names it `index.html` when it is HTML.
 - Response `200`: `{"name", "url", "generation", "files", "bytes",
   "published_at", "expires_at", "pinned"}`. `url` is
   `<AP_PAGES_BASE_URL>/<name>/`.
 - Republishing keeps the pinned state and otherwise resets the expiry.
+- A page past `expires_at` counts as gone for every endpoint even before
+  the sweep deletes it: `GET` is `404`, it is not listed, and anyone may
+  publish to the name and become its owner.
 
 ## Other page endpoints
 
 - `GET /v1/pages` returns `{"pages": [...]}` with the same fields plus
   `owner`. Callers see their own pages; `admin` sees all.
 - `GET /v1/pages/{name}`: one page; `404 not_found` if absent or not visible.
-- `DELETE /v1/pages/{name}`: owner or `admin`; `204`.
+- `DELETE /v1/pages/{name}`: owner or `admin`; `204`. Anyone else gets
+  `404 not_found`, as for `GET`.
 - `POST /v1/pages/{name}/pin` and `DELETE /v1/pages/{name}/pin`: `admin`
   only; return the page. An agent that needs a page kept gets `403
-  grant_required` with `owner_command` `ap page pin <name>`.
+  grant_required` with `owner_command` `ap page pin <name>` (or `200` with
+  the page if it is already pinned). An agent unpinning gets `403
+  forbidden`. Unpinning sets `expires_at` to the page's last `ttl_days`
+  from now.
 
 Expired pages are deleted by a background sweep in the gateway (metadata and
 objects). The pages server also refuses to serve past `expires_at`, so expiry
@@ -81,7 +92,7 @@ segment, no `.` or `..` segment.
   "updated_at"}`.
 - `GET /v1/artifacts/{key}`: the bytes, with `Content-Length`.
 - `HEAD /v1/artifacts/{key}`.
-- `DELETE /v1/artifacts/{key}`: `204`.
+- `DELETE /v1/artifacts/{key}`: `204`; `404 not_found` if absent.
 - `GET /v1/artifacts?prefix=`: `{"artifacts": [{"key", "bytes",
   "updated_at"}]}`.
 
@@ -95,7 +106,7 @@ configured on this gateway). A storage backend failure is `503 unavailable`.
 
 ## Gateway configuration
 
-- `AP_S3_ENDPOINT`, `AP_S3_REGION` (Garage uses `garage`),
+- `AP_S3_ENDPOINT`, `AP_S3_REGION` (default `garage`),
   `AP_S3_ACCESS_KEY`, `AP_S3_SECRET_KEY`. Path-style addressing.
   `AP_S3_ENDPOINT` (and `PAGES_S3_ENDPOINT` below) is a full URL with scheme;
   in the cluster it is `http://garage.agent-platform.svc.cluster.local:3900`
@@ -103,6 +114,8 @@ configured on this gateway). A storage backend failure is `503 unavailable`.
 - `AP_S3_PAGES_BUCKET` (default `pages`), `AP_S3_ARTIFACTS_BUCKET` (default
   `artifacts`).
 - `AP_PAGES_BASE_URL`: for example `https://pages.<tailnet>.ts.net`.
+  Required when `AP_S3_ENDPOINT` is set; the gateway refuses to start
+  without it.
 - `AP_ARTIFACT_MAX_BYTES`.
 
 Without `AP_S3_ENDPOINT` the gateway still starts and messaging still works;

@@ -36,12 +36,15 @@ func (r *Registry) Counter(name, help string, labels ...string) *CounterVec {
 
 // Inc adds one for the given label values, which must match the labels
 // given at registration.
-func (c *CounterVec) Inc(values ...string) {
+func (c *CounterVec) Inc(values ...string) { c.Add(1, values...) }
+
+// Add adds v for the given label values.
+func (c *CounterVec) Add(v float64, values ...string) {
 	if len(values) != len(c.labels) {
 		panic(fmt.Sprintf("metrics: %s wants %d labels, got %d", c.name, len(c.labels), len(values)))
 	}
 	c.mu.Lock()
-	c.values[strings.Join(values, "\xff")]++
+	c.values[strings.Join(values, "\xff")] += v
 	c.mu.Unlock()
 }
 

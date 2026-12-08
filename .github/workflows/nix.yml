@@ -1,0 +1,31 @@
+# Builds the flake's packages (ap, gateway, pages) and runs `nix flake check`.
+# buildGoModule pins each module's dependencies with a vendorHash in
+# flake.nix; a go.mod or go.sum change without a matching hash update fails
+# here instead of after merge.
+name: nix
+
+on:
+  pull_request:
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: nix build
+        run: nix build --print-build-logs --no-link .#ap .#gateway .#pages
+      - name: nix flake check
+        run: nix flake check --print-build-logs

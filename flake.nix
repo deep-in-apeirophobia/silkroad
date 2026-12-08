@@ -53,9 +53,10 @@
             pname = "pages";
             inherit version;
             src = ./pages;
-            # Not known until pages/go.sum exists: build once and copy the hash
-            # nix reports (or use null if pages has no dependencies).
-            vendorHash = nixpkgs.lib.fakeHash;
+            # Standard library only; update this if pages/go.mod gains
+            # dependencies (set it to nixpkgs.lib.fakeHash, build, and copy
+            # the hash nix reports).
+            vendorHash = null;
             env.CGO_ENABLED = "0";
             ldflags = [ "-s" "-w" ];
           };
