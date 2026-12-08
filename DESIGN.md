@@ -108,11 +108,13 @@ standing staging, offsite DB backup, a second node.
 ```
 gateway/   Go module: the comms gateway
 cli/       Go module: the `ap` binary
+pages/     Go module: the read-only pages server
 skill/     the agent skill that documents `ap`
 infra/     node bootstrap, Flux layout, charts and manifests
 docs/      contracts shared between components
 flake.nix  builds `ap` and the gateway
 ```
 
-`gateway/` and `cli/` are separate Go modules. The contract between them is
-`docs/gateway-api.md`; change it there first.
+`gateway/`, `cli/` and `pages/` are separate Go modules. The contracts between
+components are `docs/gateway-api.md` (step 1) and `docs/pages-api.md` (step
+2); change them there first.
