@@ -42,9 +42,12 @@ Tangled or plain Git can be added behind the same interface.
 
 ## Service names and ownership
 
-`^[a-z][a-z0-9-]{0,39}$`, and not a reserved word (`healthz`, `metrics`,
+`^[a-z][a-z0-9-]{0,39}$`, ending with a letter or digit (Kubernetes names
+cannot end in `-`), and not a reserved word (`healthz`, `metrics`,
 `postgres`). The first identity to deploy a name owns it. Others get `403
-forbidden`. `admin` may act on any service.
+forbidden`. `admin` may act on any service. Ownership survives a delete
+without `purge`, because the volume, database and secrets survive it too;
+`?purge=true` releases the name.
 
 Each service runs as ServiceAccount `<name>` in namespace `services`, so its
 gateway identity is `sa:services:<name>`. Comms grants for a service are
@@ -77,9 +80,12 @@ Create or update a service.
 - `size`: `small` (default; 64Mi memory limit) or `medium` (256Mi). One
   replica always.
 - `env`: plain values. Keys match `^[A-Z][A-Z0-9_]*$`. Not for secrets.
+  At most 64 entries; keys up to 128 bytes; values up to 4 KiB of UTF-8
+  without NUL. `DATABASE_URL` is reserved (below).
 - `secrets`: names of secrets the owner has set for this service (below).
   Naming one that is not set: `403 grant_required` with `owner_command`
-  `ap secret set <service> <KEY>`.
+  `ap secret set <service> <KEY>`. At most 32, same key rule as `env`, not
+  also in `env`, and not `DATABASE_URL`.
 - `volume`: optional size, at most `5Gi`. Mounted at `/data`. Survives
   redeploys. Enough for SQLite.
 - `database`: `true` gives the service its own database in the shared
@@ -94,6 +100,7 @@ Create or update a service.
 - Response `202`: the service object (below) with `status: "pending"`.
 
 The body is the whole desired state: a field left out returns to its default.
+Unknown fields are `400 invalid_request`.
 
 ## Service object
 
@@ -116,19 +123,24 @@ The body is the whole desired state: a field left out returns to its default.
   `failed` covers a failed release, an image that cannot be pulled, and a
   crash loop; `message` says which and carries the last relevant event.
 - `public` is always `false` in this step. Public exposure is step 5.
+- A gateway that cannot read the cluster reports `pending` with a `message`
+  saying so; a transient read error is also `pending`, never `failed`.
 
 ## Other service endpoints
 
 - `GET /v1/services`: `{"services": [...]}`. Callers see their own; `admin`
   and `viewer` see all.
-- `GET /v1/services/{name}`.
+- `GET /v1/services/{name}`. Per-service calls by an identity that is not
+  the owner, `admin` or (for `GET`) `viewer` are `403 forbidden`; a name
+  with no service on record is `404 not_found`.
 - `DELETE /v1/services/{name}`: owner or `admin`; `204`. Removes the release.
   The volume, database and secrets are kept; `?purge=true` (`admin` only)
   removes them too.
 - `GET /v1/services/{name}/logs?tail=<n>&since=<duration>`: plain text, the
   current pod's log, `tail` default 200, at most 5000. Add `&previous=true`
   for the previous container after a crash.
-- `POST /v1/services/{name}/protect`, `DELETE .../protect`: `admin` only.
+- `POST /v1/services/{name}/protect`, `DELETE .../protect`: `admin` only;
+  `200` with the service object. `404` if the name has never been deployed.
 
 ## Private access
 
@@ -150,11 +162,14 @@ Set only by the owner, referenced by name, never readable by agents.
 - `DELETE /v1/services/{name}/secrets/{KEY}`: `admin` only.
 - `GET /v1/services/{name}/secrets`: `{"secrets": ["KEY", ...]}`, names only,
   for the service owner, `admin` and `viewer`.
+- `DATABASE_URL` is managed by the gateway (below): it is listed, but
+  setting or deleting it as a secret is `400 invalid_request`.
 
 The gateway stores them in one Kubernetes Secret per service,
 `svc-<name>`, in namespace `services`. They are never written to Git or to
 SQLite, and never logged. The chart injects only the keys the spec names.
-Changing a secret restarts the service.
+Changing a secret restarts the service: the gateway patches the
+Deployment's pod template as `kubectl rollout restart` does.
 
 ## Databases
 
@@ -173,7 +188,9 @@ Changing a secret restarts the service.
 A protected service accepts an image only if:
 
 - the service has a repository on record (`repo`, set by `admin` with
-  `PUT /v1/services/{name}/repo` body `{"repo": "owner/name"}`), and
+  `PUT /v1/services/{name}/repo` body `{"repo": "owner/name"}`, which
+  answers `200` `{"name", "repo"}`, or `404` if the name has never been
+  deployed), and
 - the image tag is a full 40-character commit SHA, and
 - GitHub reports that commit as reachable from the repository's default
   branch (checked with `AP_GITHUB_TOKEN`, read-only).
@@ -184,16 +201,19 @@ Pinning by digest with provenance attestation is later work.
 ## Viewer identities
 
 A new identity kind, `viewer`: may call every `GET` endpoint in the API and
-see everything `admin` sees, and may not call anything else. `GET` on secrets
-still returns names only. The panel uses it. `AP_VIEWER_IDENTITIES` is a
-comma-separated list of identity names (typically
-`sa:agent-platform:panel`) that are viewers without being created.
+see everything `admin` sees, and may not call anything else (`HEAD` counts as `GET`). `GET` on
+secrets still returns names only. The panel uses it. `AP_VIEWER_IDENTITIES`
+is a comma-separated list of identity names (typically
+`sa:agent-platform:panel`) that are viewers without being created; an API-key
+identity can also be created with `kind: viewer`.
 
 ## What the gateway may do in the cluster
 
 In namespace `services` only: read HelmReleases, Deployments, Pods, Pod logs
-and Events; create, update and delete Secrets named `svc-*`. Nothing
-cluster-wide beyond the TokenReview it already has.
+and Events; create, update and delete Secrets named `svc-*`; patch
+Deployments (the restart after a secret change); delete
+PersistentVolumeClaims (`?purge=true`). Nothing cluster-wide beyond the
+TokenReview it already has.
 
 ## Gateway configuration
 
@@ -204,10 +224,42 @@ interval), `AP_IMAGE_ALLOW`, `AP_SERVICES_BASE_URL`
 `AP_VIEWER_IDENTITIES`. Without `AP_SERVICES_REPO` every service call returns
 `400 storage_unavailable` and the rest of the gateway works.
 
+## The release file
+
+`services/<name>.yaml` is exactly one document, built by the gateway from
+typed values (no field an agent sends can add keys or leave `values`):
+
+```yaml
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: <name>
+  namespace: services
+  labels: {agent-platform/service: <name>, app.kubernetes.io/managed-by: agent-platform-gateway}
+spec:
+  releaseName: <name>
+  interval: 10m
+  timeout: 5m
+  serviceAccountName: services-installer   # in namespace services, confined to it
+  chart:
+    spec:
+      chart: ./infra/charts/agent-service
+      reconcileStrategy: Revision
+      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
+  values: {name: <name>, image: ..., port: ..., ...}   # the normalized spec
+```
+
+`values` always carries `name`, `image`, `port`, `size`, `env` (`{}` when
+empty), `secrets` (`[]` when empty, sorted), `database`, `sleep` and
+`metrics`; `volume` and `health_path` only when set.
+
 ## Chart values
 
 `infra/charts/agent-service/values.schema.json` is the exact contract between
 the gateway and the chart. The values are the spec above plus `name`. The
+chart names the Deployment and Service `<name>` and the volume's
+PersistentVolumeClaim `<name>-data`, annotated `helm.sh/resource-policy: keep`
+so a delete keeps it. The
 chart renders: ServiceAccount (no RBAC, token not auto-mounted, projected
 gateway token as in `infra/examples`), Deployment (Pod Security `restricted`,
 read-only root filesystem, `/tmp` emptyDir), Service, optional PVC, the
