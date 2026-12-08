@@ -31,12 +31,12 @@ var (
 	serviceNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 	envKeyRE      = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	volumeRE      = regexp.MustCompile(`^([1-9][0-9]*)(Mi|Gi)$`)
-	reservedNames = map[string]bool{"healthz": true, "metrics": true, "postgres": true}
+	reservedNames = map[string]bool{"healthz": true, "metrics": true, "postgres": true, "kustomization": true}
 )
 
 func checkServiceName(name string) error {
-	if !serviceNameRE.MatchString(name) {
-		return usagef("invalid service name %q: use 1-40 characters a-z, 0-9 and -, starting with a letter", name)
+	if !serviceNameRE.MatchString(name) || strings.HasSuffix(name, "-") {
+		return usagef("invalid service name %q: use 1-40 characters a-z, 0-9 and -, starting with a letter and ending with a letter or digit", name)
 	}
 	if reservedNames[name] {
 		return usagef("service name %q is reserved; pick another", name)

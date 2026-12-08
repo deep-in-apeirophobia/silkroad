@@ -520,3 +520,23 @@ func TestOwnerCommandsRequests(t *testing.T) {
 		t.Errorf("non-admin protect: exit %d", r.code)
 	}
 }
+
+func TestServiceNameAndPromptLimits(t *testing.T) {
+	for _, name := range []string{"kustomization", "postgres", "thing-", "Thing", ""} {
+		if err := checkServiceName(name); err == nil {
+			t.Errorf("name %q accepted", name)
+		}
+	}
+	if err := checkServiceName("thing-2"); err != nil {
+		t.Errorf("thing-2: %v", err)
+	}
+	if err := checkPromptLength([]byte(strings.Repeat("x", maxPromptBytes) + "\r\n")); err != nil {
+		t.Errorf("longest prompt value: %v", err)
+	}
+	// What a terminal hands over after cutting a long line.
+	for _, n := range []int{1023, 4095} {
+		if err := checkPromptLength([]byte(strings.Repeat("x", n) + "\n")); err == nil {
+			t.Errorf("%d bytes from a prompt accepted", n)
+		}
+	}
+}

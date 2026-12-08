@@ -94,6 +94,9 @@ func (c *cmd) readSecret(key string) ([]byte, error) {
 	)
 	if f, ok := c.stdin.(*os.File); ok && isTerminal(f) {
 		data, err = c.promptHidden(f, key)
+		if err == nil {
+			err = checkPromptLength(data)
+		}
 	} else {
 		// One byte more than the largest value plus CRLF, so input that
 		// runs over is refused instead of stored cut short.
@@ -117,6 +120,20 @@ func (c *cmd) readSecret(key string) ([]byte, error) {
 		return nil, usagef("empty value: type it at the prompt or pipe it on stdin")
 	}
 	return data, nil
+}
+
+// maxPromptBytes is the longest value accepted from a terminal prompt. A
+// terminal in line mode silently cuts a longer line (at 4095 bytes on Linux,
+// 1024 on macOS), so anything that may have been cut is refused.
+const maxPromptBytes = 1022
+
+func checkPromptLength(line []byte) error {
+	line = bytes.TrimSuffix(line, []byte("\n"))
+	line = bytes.TrimSuffix(line, []byte("\r"))
+	if len(line) > maxPromptBytes {
+		return usagef("too long for a terminal prompt; pipe the value on stdin")
+	}
+	return nil
 }
 
 func isTerminal(f *os.File) bool {
