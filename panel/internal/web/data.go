@@ -250,7 +250,9 @@ func (s *Server) podMetrics(ctx context.Context) podSet {
 			}
 		}
 	}
-	if errs[3] == nil {
+	// Request and error rates are shown together or not at all: a failed
+	// error query must not read as 0% errors.
+	if errs[3] == nil && errs[4] == nil {
 		for _, smp := range res[3] {
 			if p := set.pods[smp.Labels["namespace"]+"/"+smp.Labels["pod"]]; p != nil {
 				p.req, p.hasReq = smp.Value, true

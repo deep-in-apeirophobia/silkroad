@@ -44,6 +44,7 @@ type fakes struct {
 	gwDown     bool
 	vmDown     bool
 	vlDown     bool
+	errQDown   bool // only the error-rate query fails
 	noMessages bool // gateway without GET /v1/messages
 	hostile    bool
 	badMethods []string
@@ -75,7 +76,7 @@ func (f *fakes) set(fn func(f *fakes)) {
 func (f *fakes) state() fakes {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return fakes{gwDown: f.gwDown, vmDown: f.vmDown, vlDown: f.vlDown, noMessages: f.noMessages, hostile: f.hostile}
+	return fakes{gwDown: f.gwDown, vmDown: f.vmDown, vlDown: f.vlDown, errQDown: f.errQDown, noMessages: f.noMessages, hostile: f.hostile}
 }
 
 func (f *fakes) config() Config {
@@ -244,6 +245,10 @@ func (f *fakes) victoriaMetrics(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(q, "kube_pod_container_status_restarts_total"):
 		writeJSON(w, 200, pods(0, 17, 1, 0, 0))
 	case strings.Contains(q, `code=~"5.."`):
+		if st.errQDown {
+			http.Error(w, "query timed out", 502)
+			return
+		}
 		writeJSON(w, 200, vec(smp(0.05, "namespace", "services", "pod", "thing-6d4f9c7b8-x2x9z")))
 	case strings.Contains(q, "http_requests_total"):
 		writeJSON(w, 200, vec(smp(2.5, "namespace", "services", "pod", "thing-6d4f9c7b8-x2x9z")))

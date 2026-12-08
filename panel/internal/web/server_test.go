@@ -210,6 +210,15 @@ func TestEachSourceDown(t *testing.T) {
 		mustContain(t, section(t, body, "pages"), "report-x")
 		mustContain(t, section(t, body, "messages"), "deploy finished")
 	})
+	t.Run("error-rate query only", func(t *testing.T) {
+		f := newFakes(t)
+		f.set(func(f *fakes) { f.errQDown = true })
+		_, body := get(t, newServer(t, f).Tailnet(), "GET", "localhost", "/")
+		svc := section(t, body, "services")
+		// A failed error query must not show as a request rate with 0% errors.
+		mustContain(t, svc, ">thing<", "32.0 MiB / 64.0 MiB")
+		mustNotContain(t, svc, "2.50/s")
+	})
 	t.Run("everything", func(t *testing.T) {
 		f := newFakes(t)
 		f.set(func(f *fakes) { f.gwDown, f.vmDown, f.vlDown = true, true, true })
