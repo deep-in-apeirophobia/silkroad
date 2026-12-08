@@ -1,0 +1,61 @@
+# The least privilege that recreates the pod and its volume:
+#
+#   - get/patch on the scale subresource of StatefulSet t3, and nothing else
+#     of it. A scale patch can change only the replica count: not the image,
+#     the command, the volumes or the security context. (Patching the
+#     StatefulSet itself, or deleting pods and PVCs by any name, would be
+#     more.)
+#   - get on pod t3-0 and PVC data-t3-0, by name, to wait for them to go.
+#
+# The PVC is deleted by the StatefulSet controller, not by this account:
+# cluster-untrusted sets persistentVolumeClaimRetentionPolicy.whenScaled:
+# Delete, so scaling to 0 removes data-t3-0 once t3-0 has stopped, and
+# scaling to 1 creates both afresh.
+#
+# The ServiceAccount lives in agent-platform, not agents-untrusted, so no pod
+# in the hostile namespace can ever run with this token, and the recycler
+# needs no hole in that namespace's egress policy to reach the API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: untrusted-recycler
+  namespace: agent-platform
+  labels:
+    app.kubernetes.io/name: untrusted-recycle
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: t3-recycle
+  namespace: agents-untrusted
+  labels:
+    app.kubernetes.io/name: untrusted-recycle
+rules:
+  - apiGroups: ["apps"]
+    resources: ["statefulsets/scale"]
+    resourceNames: ["t3"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    resourceNames: ["t3-0"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    resourceNames: ["data-t3-0"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: t3-recycle
+  namespace: agents-untrusted
+  labels:
+    app.kubernetes.io/name: untrusted-recycle
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: t3-recycle
+subjects:
+  - kind: ServiceAccount
+    name: untrusted-recycler
+    namespace: agent-platform

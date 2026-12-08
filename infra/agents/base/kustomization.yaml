@@ -1,0 +1,30 @@
+# Shared by cluster-main and cluster-untrusted. The overlays set the namespace,
+# T3_ENV_LABEL, memory, the tailnet hostname and the Secrets; everything else is
+# identical, as docs/agent-env.md requires ("differences are configuration only").
+#
+# t3-runtime.yaml holds every value that docs/agent-env.md marks **assumed**
+# (port, health check, how the server starts). Reconciling with the agent-env
+# image is an edit to that one file.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - statefulset.yaml
+  - service.yaml
+  - tailnet-ingress.yaml
+  - network-policies.yaml
+patches:
+  - path: t3-runtime.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: agent-platform
+images:
+  # Built from agent-env/Dockerfile and pushed to GHCR by the same workflow
+  # pattern as the gateway and pages images (image-agent-env.yml, added with
+  # the image). Set newTag to the full commit SHA of a main commit whose image
+  # build succeeded, or pin a digest with `digest:`. One tag for both
+  # environments: they run the same image.
+  - name: agent-env
+    newName: ghcr.io/deep-in-apeirophobia/silkroad-agent-env
+    newTag: REPLACE_ME_COMMIT_SHA

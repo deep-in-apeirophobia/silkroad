@@ -1,0 +1,17 @@
+# Backend for the tailnet Ingress only. Nothing else in the cluster may connect
+# (NetworkPolicy t3-ingress); there is no in-cluster client of T3.
+apiVersion: v1
+kind: Service
+metadata:
+  name: t3
+  labels:
+    app.kubernetes.io/name: t3
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: t3
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

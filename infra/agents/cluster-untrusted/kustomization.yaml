@@ -1,0 +1,15 @@
+# cluster-untrusted: inbound email and heavy browsing (docs/agent-env.md). This
+# is where agents read hostile content; it is the platform's security boundary.
+# No GitHub credential, no reach into the cluster, and the pod and its volume
+# are recreated weekly (../untrusted-recycle).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agents-untrusted
+resources:
+  - ../base
+  # Model credential, SOPS-encrypted by the owner (infra/README.md, step 3).
+  # Uncomment once the file exists; the pod stays in
+  # CreateContainerConfigError until then.
+  # - agent-model.enc.yaml
+patches:
+  - path: environment.yaml

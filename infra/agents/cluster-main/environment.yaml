@@ -1,0 +1,42 @@
+# What makes this environment cluster-main. Memory from docs/agent-env.md.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: t3
+spec:
+  template:
+    spec:
+      containers:
+        - name: t3
+          env:
+            - name: T3_ENV_LABEL
+              value: cluster-main
+            # Fine-grained token: selected repos, push branches and open PRs,
+            # no push to default branches. Read by gh and git.
+            - name: GH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: agent-github
+                  key: GH_TOKEN
+          # 3.5 GiB of the 8 GB node (DESIGN.md, memory budget). No CPU limit:
+          # memory is the scarce resource. The request is what the scheduler
+          # reserves and what LimitedSwap scales this pod's swap by.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 2Gi
+            limits:
+              memory: 3584Mi
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 8Gi
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: t3-tailnet
+spec:
+  tls:
+    - hosts:
+        - t3-main
