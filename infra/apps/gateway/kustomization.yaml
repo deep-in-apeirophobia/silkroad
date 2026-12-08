@@ -2,7 +2,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: agent-platform
 resources:
-  - namespace.yaml
+  # Namespace agent-platform is in ../namespace.
   - serviceaccount.yaml
   - rbac.yaml
   - pvc.yaml
@@ -16,8 +16,9 @@ labels:
   - pairs:
       app.kubernetes.io/part-of: agent-platform
 images:
-  # PLACEHOLDER: set newName to the GHCR repository the gateway CI pushes to,
-  # and newTag to a released tag (or pin a digest with `digest:`).
+  # Built and pushed by .github/workflows/image-gateway.yml. Set newTag to the
+  # full commit SHA of a main commit whose image build succeeded, or pin a
+  # digest with `digest:`.
   - name: gateway
-    newName: ghcr.io/REPLACE_ME_OWNER/agent-platform-gateway
-    newTag: REPLACE_ME_TAG
+    newName: ghcr.io/deep-in-apeirophobia/silkroad-gateway
+    newTag: REPLACE_ME_COMMIT_SHA
