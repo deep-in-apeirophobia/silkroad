@@ -433,7 +433,16 @@ s4_check "Flux applies the services repository confined (Kustomization services)
     end' "$S"
 s4_check "only services/*.yaml of the services repository is ever built" '
   [.[] | select(.kind == "GitRepository" and .metadata.name == "services") | .spec.ignore | split("\n") | map(select(. != ""))]
-  | if . != [["/*", "!/services/", "/services/**", "!/services/*.yaml", "/services/kustomization.yaml"]] then "ignore \(.)" else empty end' "$S"
+  | if . != [["/*", "!/services/", "/services/**", "!/services/*.yaml", "/services/*/", "/services/kustomization.yaml"]] then "ignore \(.)" else empty end' "$S"
+# The list above, run through the matcher source-controller uses. The go
+# workflow runs the same test on every pull request.
+if command -v go >/dev/null; then
+  if (cd "$INFRA/services/ignoretest" && CGO_ENABLED=0 go test -count=1 ./... >"$s4/ignoretest" 2>&1); then
+    echo "ok  the ignore list admits only services/<name>.yaml (Flux matcher)"
+  else echo "FAIL  the ignore list admits more than services/<name>.yaml:"; cat "$s4/ignoretest"; fail=1; fi
+else
+  echo "skip  ignore list matcher test (no go here; the go workflow runs infra/services/ignoretest)"
+fi
 s4_check "the chart comes from this repository (HelmChart agent-service), the Receiver pokes only the services source" '
   ([.[] | select(.kind == "HelmChart" and .metadata.name == "agent-service" and .metadata.namespace == "flux-system")
     | select(.spec.chart == "./infra/charts/agent-service" and .spec.sourceRef == {"kind": "GitRepository", "name": "flux-system"})]

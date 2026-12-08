@@ -21,8 +21,10 @@ spec:
   interval: 10m
 ---
 # The services repository. Only services/*.yaml enters the artifact: a
-# kustomization.yaml (excluded by name below, so the repository cannot pull in
-# remote bases), or anything else the repository holds, is never built.
+# kustomization.yaml or a directory under services/ (both excluded below, so
+# the repository cannot pull in remote bases), or anything else the
+# repository holds, is never built. ignoretest/ checks this list against the
+# matcher source-controller uses.
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
@@ -45,6 +47,7 @@ spec:
     !/services/
     /services/**
     !/services/*.yaml
+    /services/*/
     /services/kustomization.yaml
 ---
 # Applies services/*.yaml as services-reconciler (rbac.yaml): HelmRelease
