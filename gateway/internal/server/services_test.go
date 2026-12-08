@@ -708,6 +708,44 @@ func TestProtectedServices(t *testing.T) {
 	if r := e.do("POST", "/v1/services/thing/protect", agent, nil); r.code != 403 || errCode(r) != "forbidden" {
 		t.Fatalf("agent protects: %d %s", r.code, r.raw)
 	}
+	// Protecting checks the image already deployed: a service must not be
+	// marked protected while it runs something the rule refuses.
+	protectRefused := func(want string) {
+		t.Helper()
+		r := e.do("POST", "/v1/services/thing/protect", e.adminKey, nil)
+		if r.code != 403 || errCode(r) != "protected" || !strings.Contains(r.str("error", "message"), want) {
+			t.Fatalf("want protect refused %q: %d %s", want, r.code, r.raw)
+		}
+		if g := e.do("GET", "/v1/services/thing", e.adminKey, nil); g.body["protected"] != false {
+			t.Fatalf("refused protect set the flag: %s", g.raw)
+		}
+	}
+	protectRefused("no repository on record")
+	if r := e.do("PUT", "/v1/services/thing/repo", agent, map[string]string{"repo": "owner/thing"}); r.code != 403 {
+		t.Fatalf("agent sets repo: %d %s", r.code, r.raw)
+	}
+	if r := e.do("PUT", "/v1/services/thing/repo", e.adminKey, map[string]string{"repo": "owner/../x"}); r.code != 400 {
+		t.Fatalf("bad repo: %d %s", r.code, r.raw)
+	}
+	if r := e.do("PUT", "/v1/services/thing/repo", e.adminKey, map[string]string{"repo": "owner/thing"}); r.code != 200 || r.str("repo") != "owner/thing" {
+		t.Fatalf("set repo: %d %s", r.code, r.raw)
+	}
+	protectRefused("40-character commit SHA")
+	e.commits.known["owner/thing@"+sha1] = true
+	e.commits.onDefault["owner/thing@"+sha1] = true
+	// An approved tag with a digest: the runtime would pull the digest.
+	if r := e.deploy(agent, "thing", spec(img+"@sha256:"+strings.Repeat("a", 64))); r.code != 202 {
+		t.Fatalf("unprotected digest deploy: %d %s", r.code, r.raw)
+	}
+	protectRefused("40-character commit SHA")
+	if r := e.deploy(agent, "thing", spec(img)); r.code != 202 {
+		t.Fatalf("qualifying deploy: %d %s", r.code, r.raw)
+	}
+	e.commits.err = errors.New("github down")
+	if r := e.do("POST", "/v1/services/thing/protect", e.adminKey, nil); r.code != 503 {
+		t.Fatalf("protect with github down: %d %s", r.code, r.raw)
+	}
+	e.commits.err = nil
 	if r := e.do("POST", "/v1/services/thing/protect", e.adminKey, nil); r.code != 200 || r.body["protected"] != true {
 		t.Fatalf("protect: %d %s", r.code, r.raw)
 	}
@@ -718,17 +756,10 @@ func TestProtectedServices(t *testing.T) {
 			t.Fatalf("want protected %q: %d %s", want, r.code, r.raw)
 		}
 	}
-	refused(spec(img), "no repository on record")
-	if r := e.do("PUT", "/v1/services/thing/repo", agent, map[string]string{"repo": "owner/thing"}); r.code != 403 {
-		t.Fatalf("agent sets repo: %d %s", r.code, r.raw)
-	}
-	if r := e.do("PUT", "/v1/services/thing/repo", e.adminKey, map[string]string{"repo": "owner/../x"}); r.code != 400 {
-		t.Fatalf("bad repo: %d %s", r.code, r.raw)
-	}
-	if r := e.do("PUT", "/v1/services/thing/repo", e.adminKey, map[string]string{"repo": "owner/thing"}); r.code != 200 || r.str("repo") != "owner/thing" {
-		t.Fatalf("set repo: %d %s", r.code, r.raw)
-	}
 	refused(spec("ghcr.io/owner/thing:main"), "40-character commit SHA")
+	refused(spec(img+"@sha256:"+strings.Repeat("a", 64)), "40-character commit SHA")
+	delete(e.commits.known, "owner/thing@"+sha1)
+	delete(e.commits.onDefault, "owner/thing@"+sha1)
 	refused(spec(img), "does not know commit")
 	e.commits.known["owner/thing@"+sha1] = true
 	refused(spec(img), "not on the default branch (main)")
@@ -747,8 +778,24 @@ func TestProtectedServices(t *testing.T) {
 	if r := e.deploy(agent, "thing", spec("ghcr.io/owner/thing:feature-y")); r.code != 202 {
 		t.Fatalf("after unprotect: %d %s", r.code, r.raw)
 	}
-	if e.srv.mCommitChecks.Value("on_default_branch") != 1 || e.srv.mCommitChecks.Value("refused") < 4 {
+	if e.srv.mCommitChecks.Value("on_default_branch") != 2 || e.srv.mCommitChecks.Value("refused") < 4 {
 		t.Fatal("commit check metrics")
+	}
+}
+
+func TestProtectWithoutRelease(t *testing.T) {
+	e := newServiceEnv(t)
+	agent := e.identity("builder", "agent")
+	e.deploy(agent, "thing", spec("ghcr.io/owner/thing:feature-x"))
+	if r := e.do("DELETE", "/v1/services/thing", agent, nil); r.code >= 300 {
+		t.Fatalf("delete: %d %s", r.code, r.raw)
+	}
+	// Nothing is running, so there is nothing to refuse; the next deploy is checked.
+	if r := e.do("POST", "/v1/services/thing/protect", e.adminKey, nil); r.code != 200 || r.body["protected"] != true {
+		t.Fatalf("protect without a release: %d %s", r.code, r.raw)
+	}
+	if r := e.deploy(agent, "thing", spec("ghcr.io/owner/thing:feature-x")); r.code != 403 || errCode(r) != "protected" {
+		t.Fatalf("deploy to protected name: %d %s", r.code, r.raw)
 	}
 }
 

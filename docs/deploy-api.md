@@ -141,6 +141,9 @@ Unknown fields are `400 invalid_request`.
   for the previous container after a crash.
 - `POST /v1/services/{name}/protect`, `DELETE .../protect`: `admin` only;
   `200` with the service object. `404` if the name has never been deployed.
+  `protect` answers `403 protected` if the current image would not be
+  accepted under Protected services (set the repo and redeploy a qualifying
+  image first), and `503` if GitHub cannot be checked.
 
 ## Private access
 

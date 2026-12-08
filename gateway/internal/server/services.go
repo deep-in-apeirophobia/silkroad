@@ -871,6 +871,29 @@ func (s *Server) setProtected(w http.ResponseWriter, r *http.Request, protected 
 	ctx := r.Context()
 	unlock := s.serviceLocks.lock(name)
 	defer unlock()
+	if protected {
+		// The image already deployed must qualify, or the service would be
+		// marked protected while running something the rule refuses. With
+		// no release there is nothing running; the next deploy is checked.
+		cur, err := s.loadRecord(ctx, name)
+		if err != nil {
+			s.internalError(w, "get service", err)
+			return
+		}
+		if cur != nil {
+			spec, _, found, err := s.readRelease(ctx, name)
+			if err != nil {
+				s.repoError(w, "get", err)
+				return
+			}
+			if found {
+				if e := s.checkProtected(ctx, name, cur, spec); e != nil {
+					writeError(w, e.status, e.code, e.msg, "")
+					return
+				}
+			}
+		}
+	}
 	err := s.st.SetServiceProtected(ctx, name, protected)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("no service %q; deploy it first", name), "")
