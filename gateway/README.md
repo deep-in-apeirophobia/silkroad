@@ -1,9 +1,11 @@
 # gateway
 
 The agent-platform comms gateway: authenticates agents, enforces
-default-deny messaging grants, and sends outbound messages via Telegram and
-email (Postmark). State lives in one SQLite file. The HTTP API is specified in
-[`../docs/gateway-api.md`](../docs/gateway-api.md).
+default-deny messaging grants, sends outbound messages via Telegram and
+email (Postmark), and takes page publishes and artifact uploads, which it
+stores in S3 (Garage). Metadata lives in one SQLite file. The HTTP API is
+specified in [`../docs/gateway-api.md`](../docs/gateway-api.md) and
+[`../docs/pages-api.md`](../docs/pages-api.md).
 
 ## Run locally
 
@@ -26,8 +28,25 @@ curl -H "Authorization: Bearer $AP_API_KEY" -d '{"body":"hello"}' localhost:8080
 
 Outside a cluster, ServiceAccount auth is off and only `ap_` keys work.
 
-Tests: `go test ./...`. They use fake providers and fake HTTP servers and
-never call Telegram or Postmark.
+Pages and artifacts need S3. Without `AP_S3_ENDPOINT` those calls answer
+`400 storage_unavailable` and everything else works. With a local Garage:
+
+```sh
+export AP_S3_ENDPOINT=http://127.0.0.1:3900 AP_S3_ACCESS_KEY=GK... AP_S3_SECRET_KEY=...
+export AP_PAGES_BASE_URL=http://localhost:8081
+tar -C ./site -czf site.tgz .
+curl -H "Authorization: Bearer $AP_API_KEY" -H 'Content-Type: application/gzip' \
+  -X PUT --data-binary @site.tgz localhost:8080/v1/pages/demo
+curl -H "Authorization: Bearer $AP_API_KEY" -T notes.txt localhost:8080/v1/artifacts/notes.txt
+```
+
+Tests: `go test ./...`. They use fake providers, fake HTTP servers and an
+in-process fake S3 (`internal/storage/s3test`, which checks SigV4
+signatures), and never call Telegram, Postmark or a real S3.
+`TestLiveS3` in `internal/storage` runs the S3 client against a real
+server when `AP_TEST_S3_ENDPOINT`, `AP_TEST_S3_ACCESS_KEY`,
+`AP_TEST_S3_SECRET_KEY` and `AP_TEST_S3_BUCKET` are set; it is skipped
+otherwise.
 
 ## Bootstrap admin key
 
@@ -59,9 +78,18 @@ rotate it, change the env var and restart. Keys created through
 | `AP_EMAIL_FROM` | none | sender, e.g. `Agents <agents@example.com>` (required with a token) |
 | `AP_OWNER_EMAIL` | none | owner's email address |
 | `AP_OWNER_DEFAULT_CHANNEL` | first of telegram, email that has an owner address | channel used when a request omits `channel` |
+| `AP_S3_ENDPOINT` | none | S3 base URL, e.g. `http://garage.garage.svc:3900`; enables pages and artifacts |
+| `AP_S3_REGION` | `garage` | S3 region used for signing |
+| `AP_S3_ACCESS_KEY` | none | S3 key id (required with an endpoint) |
+| `AP_S3_SECRET_KEY` | none | S3 secret (required with an endpoint) |
+| `AP_S3_PAGES_BUCKET` | `pages` | bucket the pages server reads |
+| `AP_S3_ARTIFACTS_BUCKET` | `artifacts` | bucket for artifacts; must differ from the pages bucket |
+| `AP_PAGES_BASE_URL` | none | page URLs are `<this>/<name>/`; required with an endpoint |
+| `AP_ARTIFACT_MAX_BYTES` | `1073741824` (1 GiB) | largest artifact, in bytes |
 
-Startup fails on invalid values: a malformed hash, an unknown provider, or a
-default channel with no owner address.
+Startup fails on invalid values: a malformed hash, an unknown provider, a
+default channel with no owner address, an S3 endpoint without keys or
+`AP_PAGES_BASE_URL`, or a non-numeric artifact limit.
 
 ## In the cluster
 
@@ -73,9 +101,13 @@ default channel with no owner address.
   bearer token. Their identity is `sa:<namespace>:<serviceaccount>`.
 - The image runs as uid 65532. Mount a writable volume at `/data` (for
   example with `fsGroup: 65532`). Use one replica: SQLite is single-writer.
-- `/healthz` checks the database. `/metrics` is Prometheus text format, with
-  metrics prefixed `ap_gateway_`. Neither needs auth, so keep `/metrics` off
-  public routes.
+- `/healthz` checks the database (not S3: an S3 outage should not restart
+  the gateway, and messaging keeps working). `/metrics` is Prometheus text
+  format, with metrics prefixed `ap_gateway_`. Neither needs auth, so keep
+  `/metrics` off public routes.
+- The gateway's S3 key needs read and write on both buckets. S3 is reached
+  with path-style URLs and SigV4; streamed bodies are sent as
+  `UNSIGNED-PAYLOAD`, so keep the endpoint in-cluster.
 
 ## Behaviour notes
 
@@ -96,7 +128,41 @@ default channel with no owner address.
   in `owner_command`, which the owner pastes into a shell, so anything a
   shell could expand is rejected.
 - A `grant_required` refusal queues a notice to the owner containing the
-  `owner_command`, at most once per identity and command per hour.
+  `owner_command`, at most once per identity and command per hour. An
+  agent asking to pin a page gets one too (`ap page pin <name>`).
+
+## Pages and artifacts
+
+- A publish streams the gzipped tar straight into S3 under a new
+  generation (`sites/<name>/<generation>/...`), then overwrites
+  `sites/<name>/current.json`, which is the switch the pages server reads,
+  then deletes the other generations. Nothing touches the local disk.
+- The archive is untrusted. Only regular files and directories are
+  accepted; links, devices, absolute paths, `..`, backslashes and control
+  characters are refused. Limits: 100 MiB unpacked and 5000 files (from
+  the tar headers, checked before the data is read), 128 MiB compressed,
+  and 128 MiB decompressed tar stream, which stops gzip bombs. A failed
+  publish deletes its partial generation and leaves the live page alone.
+- Writes to one page name are serialised by an in-process lock, which is
+  why the gateway must run as one replica.
+- A sweep runs at startup and every 10 minutes: it deletes expired pages
+  (current.json, then metadata, then files) and any files no page
+  references (leftovers from a failed publish or delete).
+- Artifacts are stored at `<identity>/<key>` and have no SQLite metadata;
+  listing reads the bucket. Uploads stream: with a `Content-Length` the
+  body goes to S3 in one PUT, and a chunked body goes up as a multipart
+  upload in 8 MiB parts, so memory per upload stays at one part. A failed
+  or oversized upload leaves the previous object in place. The `sha256` in
+  the response is computed while streaming.
+- Uploads and downloads get a one-hour read/write deadline instead of the
+  server's 30 s/60 s defaults.
+- Metrics: `ap_gateway_page_publishes_total{result}`,
+  `ap_gateway_page_published_bytes_total`,
+  `ap_gateway_pages_removed_total{reason}`,
+  `ap_gateway_page_sweep_errors_total`, `ap_gateway_pages`,
+  `ap_gateway_artifact_requests_total{op,result}`,
+  `ap_gateway_artifact_bytes_total{direction}` and
+  `ap_gateway_storage_errors_total{op}`.
 
 ## Layout
 
@@ -104,10 +170,16 @@ default channel with no owner address.
 cmd/gateway         main, env config, `hash-key`
 internal/auth       API keys, TokenReview client, Authenticator
 internal/provider   Provider interface, Telegram, Postmark
-internal/server     HTTP handlers, grant rule, idempotency, retry sender
+internal/server     HTTP handlers, grant rule, idempotency, retry sender,
+                    page publish (tarball.go is the archive reader), sweep,
+                    artifacts
 internal/store      SQLite schema and queries
+internal/storage    Bucket interface, minimal S3 client (SigV4, multipart)
+internal/storage/s3test  in-memory fake S3 for tests
 internal/metrics    minimal Prometheus registry
 ```
 
 Adding a channel (Slack) means implementing `provider.Provider` and
-registering it in `cmd/gateway`. Handlers don't change.
+registering it in `cmd/gateway`. Handlers don't change. Handlers use only
+`storage.Bucket`, so another object store means another implementation of
+that interface.
