@@ -42,7 +42,7 @@
             # Hash of the vendored modules. Update it whenever gateway/go.sum
             # changes: set it to nixpkgs.lib.fakeHash, build, and copy the
             # hash nix reports.
-            vendorHash = "sha256-h49chNxOMzKUKN26Hf51eZjtfu7zIY0PRhI5w8XhDrQ=";
+            vendorHash = "sha256-KYvSDfGR6Xx3Q6CuzQ9J7GxH+Nqja7Pv8DGBq6v0vxQ=";
             env.CGO_ENABLED = "0";
             ldflags = [ "-s" "-w" ];
           };
