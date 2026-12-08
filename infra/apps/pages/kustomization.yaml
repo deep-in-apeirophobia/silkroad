@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agent-platform
+resources:
+  - deployment.yaml
+  - service.yaml
+  - tailnet-ingress.yaml
+# S3 credentials come from Secret garage-credentials (apps/garage).
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: agent-platform
+images:
+  # Built and pushed by .github/workflows/image-pages.yml. Set newTag to the
+  # full commit SHA of a main commit whose image build succeeded, or pin a
+  # digest with `digest:`.
+  - name: pages
+    newName: ghcr.io/deep-in-apeirophobia/silkroad-pages
+    newTag: REPLACE_ME_COMMIT_SHA

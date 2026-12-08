@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agent-platform
+resources:
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
+  - garage-init-job.yaml
+  # Garage credentials (RPC secret, admin token, gateway and pages S3 keys),
+  # SOPS-encrypted by the owner (infra/README.md, "Create the encrypted
+  # secrets"). Uncomment once the file exists.
+  # - garage-credentials.enc.yaml
+configMapGenerator:
+  # Hash-suffixed names: a config change restarts Garage, a script change
+  # replaces the garage-init Job.
+  - name: garage-config
+    files:
+      - garage.toml
+  - name: garage-init-script
+    files:
+      - garage-init.sh
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: agent-platform

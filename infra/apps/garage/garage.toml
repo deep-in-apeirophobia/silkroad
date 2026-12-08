@@ -1,0 +1,40 @@
+# Garage v2.6 configuration, single node. Reference:
+# https://garagehq.deuxfleurs.fr/documentation/reference-manual/configuration/
+#
+# Secrets are not in this file: rpc_secret and admin_token come from the
+# GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN environment variables (Secret
+# garage-credentials).
+
+# One node, one copy. There is no redundancy; DESIGN.md accepts that there is
+# no offsite backup of service data.
+replication_factor = 1
+consistency_mode = "consistent"
+
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+
+# SQLite rather than LMDB: LMDB is prone to corruption after an unclean
+# shutdown, and with one node there is no peer to rebuild metadata from.
+db_engine = "sqlite"
+metadata_fsync = true
+
+# Memory: the pod limit is 128Mi. The default RAM buffer (256MiB) is for
+# multi-node clusters; on one node blocks are written locally, so keep it small.
+block_size = "1M"
+block_ram_buffer_max = "32MiB"
+block_max_concurrent_reads = 4
+compression_level = 1
+
+rpc_bind_addr = "0.0.0.0:3901"
+rpc_public_addr = "127.0.0.1:3901"
+
+[s3_api]
+api_bind_addr = "0.0.0.0:3900"
+# docs/pages-api.md: clients use region "garage" and path-style addressing,
+# so no root_domain is needed.
+s3_region = "garage"
+
+[admin]
+# Admin API and /metrics. The NetworkPolicy lets only the garage-init Job
+# reach this port.
+api_bind_addr = "0.0.0.0:3903"

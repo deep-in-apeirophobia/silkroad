@@ -1,0 +1,60 @@
+# go vet and go test for every Go module in the repository (each directory
+# with a go.mod: gateway/, cli/, pages/ once it lands).
+name: go
+
+on:
+  pull_request:
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  modules:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      modules: ${{ steps.find.outputs.modules }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find modules
+        id: find
+        run: |
+          modules=$(find . -name go.mod -not -path './.git/*' -printf '%h\n' \
+            | sed 's|^\./||' | sort | jq -Rnc '[inputs | select(length > 0)]')
+          echo "modules=$modules" >> "$GITHUB_OUTPUT"
+          echo "Go modules: $modules"
+
+  test:
+    needs: modules
+    if: needs.modules.outputs.modules != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.modules.outputs.modules) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          # Not every module has a go.sum (cli/ has no dependencies).
+          cache-dependency-path: ${{ matrix.module }}/go.mod
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...

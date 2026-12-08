@@ -1,0 +1,29 @@
+# Exposes the pages server on the tailnet only, as https://pages.<tailnet>.ts.net
+# (the gateway's AP_PAGES_BASE_URL). Same mechanism as the gateway: the
+# Tailscale operator runs a proxy pod; nothing is published on the node's
+# public IP and Traefik is not involved.
+#
+# Every path is routed, because page names are the first path segment. That
+# includes /metrics (docs/pages-api.md puts it on the same port), so metrics
+# are readable from the tailnet; they hold no page content.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: pages-tailnet
+  labels:
+    app.kubernetes.io/name: pages
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - pages
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: pages
+                port:
+                  name: http

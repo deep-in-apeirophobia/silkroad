@@ -1,0 +1,85 @@
+# NetworkPolicies for namespace agent-platform. k3s enforces them with its
+# embedded kube-router controller (left on in bootstrap/k3s-config.yaml).
+#
+# Ingress is denied by default; each workload below opens only what it serves.
+# A new workload in this namespace needs its own allow policy.
+#
+# Egress is not restricted here: the gateway needs the Kubernetes API, DNS,
+# Telegram and Postmark.
+#
+# kube-router always accepts traffic from the pod's own node, so kubelet
+# probes keep working under the default deny.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+# The gateway API is for every caller: agents in any namespace and the
+# tailnet proxy in namespace tailscale. Callers authenticate per request.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP
+---
+# The pages server is read-only and serves the tailnet (through the proxy in
+# namespace tailscale) and in-cluster readers.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pages-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: pages
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP
+---
+# Garage: only the gateway and the pages server may use the S3 API, and only
+# the garage-init Job may use the admin API. The RPC port (3901) is not
+# reachable at all: there is one node.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: garage-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: garage
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: pages
+      ports:
+        - port: 3900
+          protocol: TCP
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: garage-init
+      ports:
+        - port: 3903
+          protocol: TCP

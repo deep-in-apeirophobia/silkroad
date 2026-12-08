@@ -1,0 +1,137 @@
+# Pages and artifacts, step 2
+
+The contract between `gateway/`, `cli/`, `pages/` and `infra/` for build step
+2. It extends `docs/gateway-api.md`; authentication, error shape and error
+codes are the same unless stated here.
+
+## Components
+
+- **Gateway** owns all writes. It takes uploads over HTTP, stores objects in
+  Garage (S3 API) and keeps metadata in its SQLite database.
+- **Pages server** (`pages/`, its own Go module and image) is read-only. It
+  serves published pages straight from the pages bucket. It never talks to the
+  gateway, so a gateway outage does not take pages down.
+- **Garage** runs single-node in the cluster. Two buckets: `pages` and
+  `artifacts`. The gateway's key can read and write both. The pages server's
+  key can only read `pages`.
+
+## Pages bucket layout
+
+```
+sites/<name>/current.json
+sites/<name>/<generation>/<path>
+```
+
+`current.json`: `{"generation": "<id>", "expires_at": "<RFC 3339>" | null,
+"published_at": "<RFC 3339>"}`. `expires_at` is `null` for a pinned page.
+
+Publishing writes every file under a new generation, then overwrites
+`current.json`. That one write is the switch, so readers never see a
+half-published page. The gateway deletes old generations afterwards.
+
+## Page names
+
+`^[a-z0-9][a-z0-9-]{0,62}$`. The first identity to publish a name owns it.
+Another identity publishing to it gets `403 forbidden`. `admin` may overwrite
+or delete any page.
+
+## PUT /v1/pages/{name}
+
+Publish or replace a page. Body is a gzipped tar of the site root,
+`Content-Type: application/gzip`. Query: `ttl_days` (1 to 30, default 30).
+
+- Limits: 100 MiB unpacked, 5000 files. Over either: `413 too_large`.
+- Regular files and directories only. Reject symlinks, hard links, devices,
+  absolute paths and any path containing `..` with `400 invalid_request`.
+- A single file is published by sending a tar with that one file; the CLI
+  names it `index.html` when it is HTML.
+- Response `200`: `{"name", "url", "generation", "files", "bytes",
+  "published_at", "expires_at", "pinned"}`. `url` is
+  `<AP_PAGES_BASE_URL>/<name>/`.
+- Republishing keeps the pinned state and otherwise resets the expiry.
+
+## Other page endpoints
+
+- `GET /v1/pages` returns `{"pages": [...]}` with the same fields plus
+  `owner`. Callers see their own pages; `admin` sees all.
+- `GET /v1/pages/{name}`: one page; `404 not_found` if absent or not visible.
+- `DELETE /v1/pages/{name}`: owner or `admin`; `204`.
+- `POST /v1/pages/{name}/pin` and `DELETE /v1/pages/{name}/pin`: `admin`
+  only; return the page. An agent that needs a page kept gets `403
+  grant_required` with `owner_command` `ap page pin <name>`.
+
+Expired pages are deleted by a background sweep in the gateway (metadata and
+objects). The pages server also refuses to serve past `expires_at`, so expiry
+does not depend on the sweep running.
+
+## Artifacts
+
+Private files an agent keeps between tasks. Keys are namespaced by identity:
+the object is stored at `<identity>/<key>` in the `artifacts` bucket.
+
+Key: 1 to 512 bytes, segments of `[A-Za-z0-9._-]` joined by `/`, no empty
+segment, no `.` or `..` segment.
+
+- `PUT /v1/artifacts/{key}`: raw body, streamed to storage without buffering
+  it all in memory. Limit `AP_ARTIFACT_MAX_BYTES` (default 1 GiB); over it:
+  `413 too_large`. Overwrites. Response `200`: `{"key", "bytes", "sha256",
+  "updated_at"}`.
+- `GET /v1/artifacts/{key}`: the bytes, with `Content-Length`.
+- `HEAD /v1/artifacts/{key}`.
+- `DELETE /v1/artifacts/{key}`: `204`.
+- `GET /v1/artifacts?prefix=`: `{"artifacts": [{"key", "bytes",
+  "updated_at"}]}`.
+
+Every call acts on the caller's own namespace. `admin` may add
+`?identity=<name>` to act on another's. Artifacts do not expire in this step.
+
+## New error codes
+
+`too_large` (`413`) and `storage_unavailable` (`400`, storage is not
+configured on this gateway). A storage backend failure is `503 unavailable`.
+
+## Gateway configuration
+
+- `AP_S3_ENDPOINT`, `AP_S3_REGION` (Garage uses `garage`),
+  `AP_S3_ACCESS_KEY`, `AP_S3_SECRET_KEY`. Path-style addressing.
+  `AP_S3_ENDPOINT` (and `PAGES_S3_ENDPOINT` below) is a full URL with scheme;
+  in the cluster it is `http://garage.agent-platform.svc.cluster.local:3900`
+  (plain HTTP, no TLS).
+- `AP_S3_PAGES_BUCKET` (default `pages`), `AP_S3_ARTIFACTS_BUCKET` (default
+  `artifacts`).
+- `AP_PAGES_BASE_URL`: for example `https://pages.<tailnet>.ts.net`.
+- `AP_ARTIFACT_MAX_BYTES`.
+
+Without `AP_S3_ENDPOINT` the gateway still starts and messaging still works;
+page and artifact calls return `storage_unavailable`.
+
+## Pages server
+
+- Serves `GET` and `HEAD` on `/<name>/<path>`. `/<name>` redirects to
+  `/<name>/`. A path ending in `/` serves `index.html` under it. No directory
+  listings.
+- Missing or expired page, or missing file: `404`.
+- `Content-Type` from the file extension, `X-Content-Type-Options: nosniff`,
+  `Cache-Control: no-cache` with an `ETag` so a republish shows up at once.
+- Caches `current.json` for at most 5 seconds.
+- `GET /healthz` and `GET /metrics` on the same port, which means the names
+  `healthz` and `metrics` are not valid page names; the gateway rejects them.
+- Configuration: `PAGES_LISTEN_ADDR` (default `:8080`), `PAGES_S3_ENDPOINT`,
+  `PAGES_S3_REGION`, `PAGES_S3_ACCESS_KEY`, `PAGES_S3_SECRET_KEY`,
+  `PAGES_S3_BUCKET` (default `pages`).
+- In the cluster: Service `pages` in namespace `agent-platform`, port 8080,
+  exposed on the tailnet only as hostname `pages`.
+
+Pages are path-based (`pages.<tailnet>/<name>/`), so published HTML must use
+relative asset paths. The skill has to say this.
+
+## CLI
+
+- `ap publish <dir|file> [--name <name>] [--ttl-days <n>]`. The name defaults
+  to the directory or file base name, lowercased and sanitised. Prints the
+  URL.
+- `ap page list`, `ap page show <name>`, `ap page rm <name>`.
+- Owner only: `ap page pin <name>`, `ap page unpin <name>`.
+- `ap artifact put <file> [<key>]`, `ap artifact get <key> [-o <file>]`,
+  `ap artifact ls [<prefix>]`, `ap artifact rm <key>`. `put` and `get` accept
+  `-` for stdin and stdout.
