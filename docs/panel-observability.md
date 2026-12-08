@@ -15,6 +15,15 @@ previews, service inbound or Slack, which follow in the second half.
   memory limits, including whatever collects logs.
 - Reachable only from inside the cluster, and only by the panel and the
   gateway. No Grafana.
+- Both Services are a read-only front (vmauth). It forwards only these
+  paths and refuses everything else, including every write:
+  `/api/v1/query`, `/api/v1/query_range`, `/api/v1/series`,
+  `/api/v1/labels`, `/api/v1/label/<name>/values`,
+  `/api/v1/status/buildinfo`, and under `/select/logsql/`: `query`, `hits`,
+  `facets`, `stats_query`, `stats_query_range`, `stream_ids`, `streams`,
+  `stream_field_names`, `stream_field_values`, `field_names`,
+  `field_values`, `tail`. The NetworkPolicy admits pods labelled
+  `app.kubernetes.io/name: panel` or `gateway` in `agent-platform`.
 
 ## What is scraped
 
@@ -35,18 +44,54 @@ Every series and log line from a pod carries `namespace`, `pod` and
 `container`. Those from agent services also carry `service`, the service
 name. The panel and, later, `ap logs` filter on these.
 
+The `agent-service` chart names a service's Deployment `<service>` and labels
+its pods `app.kubernetes.io/name: <service>`. Series scraped from the service
+take `service` from that label; log lines take it from the pod name
+(`<service>-<replicaset hash>-<suffix>`). Resource series about a pod
+(kubelet, kube-state-metrics) are scraped from the node, not from the
+service, so they carry `namespace`, `pod` and `container` but not `service`;
+join them with kube-state-metrics' pod labels, for example:
+
+```
+container_memory_working_set_bytes{namespace="services", container!=""}
+  * on (namespace, pod) group_left (service)
+    label_replace(kube_pod_labels{namespace="services"}, "service", "$1",
+                  "label_app_kubernetes_io_name", "(.+)")
+```
+
+Series the panel can use: `container_memory_working_set_bytes`,
+`pod_memory_working_set_bytes`, `container_cpu_usage_seconds_total`,
+`node_memory_working_set_bytes`, `machine_memory_bytes`,
+`container_fs_usage_bytes` and `container_fs_limit_bytes` (node root
+filesystem), `kube_pod_container_resource_limits`,
+`kube_pod_container_resource_requests`,
+`kube_pod_container_status_restarts_total`,
+`kube_pod_container_status_waiting_reason`,
+`kube_pod_container_status_last_terminated_reason`,
+`kube_pod_container_status_ready`, `kube_pod_status_phase`,
+`kube_pod_labels`, `kube_pod_info`, and whatever the platform pods and the
+services expose.
+
 ## Logs
 
 Container stdout and stderr for the namespaces `agent-platform`, `services`,
 `agents-main`, `agents-untrusted` and `observability`. Logs from
 `agents-untrusted` are untrusted text: stored and shown, never interpreted.
 
+Each entry has `_time` (the container runtime's timestamp), `_msg` (the line
+as written, never parsed), `namespace`, `pod`, `container`, `stream`
+(`stdout` or `stderr`), `service` (pods in `services` only) and
+`truncated: "true"` when the line was cut. The log stream is
+`{namespace, pod, container}`, so `{namespace="services", pod="..."}` is a
+stream filter. Lines are cut at 32 KiB, and at 4 KiB in `agents-untrusted`,
+whose logs are also capped at about 10 lines a second.
+
 ## Alerts
 
 A crash-looping pod in `agent-platform` or `services` results in one message
 to the owner through the gateway (`POST /v1/messages`), not one per restart.
 The alerting component authenticates as its ServiceAccount, like any other
-in-cluster caller. Keep this as small as possible: a rule evaluator that
+in-cluster caller (`sa:observability:crashloop-alerter`). Keep this as small as possible: a rule evaluator that
 calls a webhook, or a tiny job, rather than a full Alertmanager, if that fits.
 
 ## Panel

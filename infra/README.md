@@ -317,6 +317,7 @@ The whole node, with step 3 (DESIGN.md budget in the last column):
 | k3s server, system, eviction threshold (reserved, not pods) | 1152Mi | — | ~2 GB platform, together with the row below |
 | platform pods (table above, incl. 4 tailnet proxies) | ~0.8 GiB | ~1.3 GiB without Flux's 4 × 1Gi | |
 | deployed services (step 4) | — | 1 GiB | 1 GB |
+| observability (step 5, see "Step 5: observability") | 184Mi | 400Mi | ~300–400 MiB, agreed with the owner |
 | `cluster-main` (`agents-main/t3`) | 2Gi | 3584Mi (3.5 GiB) | 3.5 GB |
 | `cluster-untrusted` (`agents-untrusted/t3`) | 768Mi | 1536Mi (1.5 GiB) | 1.5 GB |
 
@@ -333,6 +334,226 @@ Lowering Flux's 1Gi limits is optional: after bootstrap, add a patch to
 zram swap is capped at min(RAM/2, 4 GiB) with zstd. The kubelet uses
 `LimitedSwap`: only Burstable pods can swap, in proportion to their memory
 request. Pod memory limits still cap each pod.
+
+## Step 5: observability (metrics, logs, crash-loop alert)
+
+`observability/` implements [../docs/panel-observability.md](../docs/panel-observability.md):
+VictoriaMetrics and VictoriaLogs (single node each, 14 days), log collection,
+and the crash-loop alert. Flux applies it with two Kustomizations in
+`clusters/main/observability.yaml`: `observability` (after `apps`) and
+`observability-services` (the scrape access in namespace `services`; it
+fails and retries until step 4 has created that namespace, without holding
+anything else back).
+
+```
+observability/
+  namespace/           namespaces observability (Pod Security restricted) and
+                       log-collector (privileged, for hostPath); NetworkPolicies
+  victoria-metrics/    Deployment, PVC 5Gi, Service victoria-metrics-store,
+                       scrape.yaml (it scrapes by itself, no vmagent), RBAC
+  victoria-logs/       Deployment, PVC 25Gi, Service victoria-logs-store
+  query-gateway/       vmauth: Services victoria-metrics:8428 and
+                       victoria-logs:9428 (the contract's addresses), read-only
+  kube-state-metrics/  pods only, in the five namespaces
+  log-collector/       Fluent Bit DaemonSet, fluent-bit.yaml, shape.lua
+  crashloop-alerter/   shell loop in the pinned curl image, crashloop-alerter.sh
+  services/            Role and NetworkPolicy in namespace services
+                       (Flux Kustomization observability-services)
+```
+
+```
+panel, gateway ──► query-gateway (vmauth, query paths only) ──► victoria-metrics-store ◄── scrapes: kubelet,
+crashloop-alerter ─┘          │                                                            kube-state-metrics, gateway,
+        │                     └──────────────────────────────► victoria-logs-store          pages, Garage, services pods
+        └──► gateway POST /v1/messages                                  ▲
+                                         log-collector (Fluent Bit) ────┘ /insert/jsonline
+```
+
+### Components and memory
+
+The owner agreed to about 300–400 MiB for all of observability. Limits add
+up to exactly 400Mi; `scripts/validate.sh` fails above that.
+
+| Component | Why this one | Request | Limit | Measured (Docker, this config) |
+|---|---|---|---|---|
+| VictoriaMetrics `v1.157.0` | Single binary that also scrapes (Kubernetes pod discovery, relabelling, per-target limits), so no vmagent | 64Mi | 128Mi | 33 MiB resident on 8 CPUs with all jobs scraping |
+| VictoriaLogs `v1.55.0` | The contract's log store; disk capped with `-retention.maxDiskSpaceUsageBytes=20GiB` | 48Mi | 128Mi | 28 MiB peak during a 3000-line burst |
+| vmauth `v1.157.0` (`query-gateway`) | The only way to make the stores read-only for the panel and gateway: one port serves reads and writes, and a NetworkPolicy cannot tell them apart | 16Mi | 32Mi | 9 MiB peak |
+| Fluent Bit `5.2.1` (`log-collector`) | Small (C), no Kubernetes API needed, and it parses nothing unless told to (see below) | 24Mi | 48Mi | 11 MiB peak during the burst |
+| kube-state-metrics `v2.20.0` | Restart counts and `CrashLoopBackOff`, which the kubelet does not expose; `--resources=pods`, five namespaces, nine metrics | 24Mi | 48Mi | not measured (registry.k8s.io unreachable from here) |
+| `crashloop-alerter` (curl `8.23.0` + sh) | One query and one POST a minute need no rule engine | 8Mi | 16Mi | 6 MiB peak |
+| **Total** | | **184Mi** | **400Mi** | **about 90 MiB, plus kube-state-metrics** |
+
+VictoriaMetrics sizes buffers by CPU count: the same container used 92 MiB on
+a 16-CPU machine and 33 MiB pinned to 8 CPUs (the node's). If it ever nears
+its limit, set `GOMAXPROCS=2` on it (27 MiB in the same test).
+
+Not used, and why:
+- **vlagent** (VictoriaLogs' own collector, lighter still): its Kubernetes mode
+  parses every line that looks like JSON or klog into fields and adds them
+  next to the metadata, so a line from `agents-untrusted` such as
+  `{"kubernetes.pod_namespace":"agent-platform"}` would add a forged
+  namespace field and stream tag (read in its v1.55.0 source,
+  `app/vlagent/kubernetescollector/processor.go`). There is no flag to turn
+  that off.
+- **vmalert + Alertmanager**: two more processes (about 50–80 MiB) and still an
+  adapter, since the gateway takes `POST /v1/messages`, not Alertmanager's
+  webhook body.
+- **node-exporter**: the kubelet's cAdvisor already gives node memory and the
+  root filesystem.
+
+### Who can reach what
+
+| To | From | Port |
+|---|---|---|
+| `query-gateway` (Services `victoria-metrics`, `victoria-logs`) | panel and gateway pods in `agent-platform`, `crashloop-alerter` | 8428, 9428 |
+| `victoria-metrics-store` | `query-gateway` | 8428 |
+| `victoria-logs-store` | `query-gateway`; `log-collector` (writes) | 9428 |
+| `kube-state-metrics` | VictoriaMetrics | 8080 |
+| Garage admin port (`agent-platform`) | VictoriaMetrics, added to `garage-ingress` | 3903 |
+| pods labelled `agent-platform/scrape=true` in `services` | VictoriaMetrics (`services/network-policy.yaml`) | `http` |
+
+Both namespaces deny ingress and egress by default. Egress: `log-collector`
+reaches only DNS and `victoria-logs-store:9428`; `query-gateway` only the two
+stores; the alerter only `query-gateway` and the gateway; kube-state-metrics
+only TCP 6443 (the API server); VictoriaLogs nothing but DNS. VictoriaMetrics'
+egress is open: it must reach the API server and the kubelet at the node IP,
+which differs per cluster, and service pods on any port from 1024 up.
+
+vmauth forwards only the query paths listed in the contract and answers 400
+to everything else. Tested: `/api/v1/import/prometheus`, `/api/v1/write`,
+`/api/v1/admin/tsdb/delete_series`, `/api/v1/export`, `/insert/jsonline`,
+`/delete/*`, the UIs and `..` path tricks are all refused, and nothing was
+written.
+
+**The agent namespaces are unchanged.** Their egress already allows only DNS,
+the gateway pod and public addresses, so they have no route to the stores or
+the API; no policy in `observability` admits them; no object of this step is
+in `agents-*`. Logs and memory of the agent pods are read on the node (log
+files, kubelet), not from the pods.
+
+**RBAC**, all of it:
+
+| ServiceAccount | May |
+|---|---|
+| `observability/victoria-metrics` | `get nodes/metrics` (the kubelet's `/metrics/resource` and `/metrics/cadvisor`; not `nodes/proxy`); `list`/`watch` pods in `agent-platform` and `services` (Roles) |
+| `observability/kube-state-metrics` | `list`/`watch` pods (ClusterRole; `--namespaces` limits it to the five). Roles per namespace would put RBAC into `agents-*` and tie this Kustomization to `agents` and to step 4 |
+| `observability/crashloop-alerter` | nothing in Kubernetes; projected gateway token only (`sa:observability:crashloop-alerter`, may message the owner) |
+| `log-collector/log-collector`, VictoriaLogs, vmauth | nothing; no token mounted |
+
+The kubelet is a static target at `status.hostIP` (one node), so no `list
+nodes` is needed.
+
+### Metrics
+
+`victoria-metrics/scrape.yaml`: kubelet `/metrics/resource` (memory and CPU
+per container, pod and node), kubelet `/metrics/cadvisor` (machine memory and
+the root filesystem only), kube-state-metrics, the gateway and pages on port
+`http` and Garage on `admin` (pod discovery in `agent-platform`), and pods in
+`services` labelled `agent-platform/scrape=true` on the port named `http`.
+Every target is a pod address or the kubelet; nothing goes through a Service
+or Traefik, so a sleeping service is not woken.
+
+Service pods are untrusted targets: `honor_labels: false` (a series claiming
+`namespace="agent-platform"` is stored as `exported_namespace`, tested),
+`sample_limit` and `series_limit` 2000 (a target exposing more is refused
+whole, tested), `label_limit` 30, 2 MiB per scrape.
+
+### Logs, and hostile content
+
+Fluent Bit tails `/var/log/containers/*_<ns>_*.log` for the five namespaces,
+joins the runtime's 16 KiB partial lines (`multiline.parser: cri`, capped at
+256 KiB), and `shape.lua` builds each record from scratch: `log` (the line,
+copied as one string), `namespace`/`pod`/`container` from the file name (the
+kubelet names it; `_` cannot occur in Kubernetes names), `stream` from the
+runtime's prefix, `service` from the pod name in `services`, and
+`truncated`. No parser, Kubernetes filter or `Merge_Log` touches the content,
+and `validate.sh` fails if one is added. Lines are cut at 32 KiB (4 KiB in
+`agents-untrusted`) on a UTF-8 boundary; `agents-untrusted` is also throttled
+to 10 lines/s averaged over a minute.
+
+Tested with Fluent Bit 5.2.1 and VictoriaLogs v1.55.0 in Docker, on CRI log
+files containing, from "agents-untrusted": a JSON line with forged
+`namespace`, `pod`, `container`, `service`, `_stream`, `_msg`, `_time` and
+`date`; a klog line with `namespace="agent-platform"`; a fake CRI prefix; a
+logfmt line; invalid UTF-8, NUL, ANSI escapes and CR; quotes, backslashes and
+`<script>`; a query-string lookalike; a 4-byte character across the cut; a
+300 KiB split line; a 100 KB unsplit line. Every one was stored in
+`{namespace="agents-untrusted", pod="t3-0", container="t3"}` with the text as
+`_msg` and no extra field (invalid UTF-8 bytes are dropped); `_time` was the
+runtime's timestamp, not the forged one; the oversize lines were truncated or
+skipped and the next line still arrived; `kube-system` was not collected. A
+3000-line burst from each of two namespaces: all 3000 platform lines stored,
+588 from `agents-untrusted`.
+
+### Crash-loop alert
+
+`crashloop-alerter.sh`, once a minute: if kube-state-metrics is up, query
+`max_over_time(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff",
+namespace=~"agent-platform|services"}[10m])`. A container that appears is an
+incident: one `POST /v1/messages` to the owner, with an `idempotency_key` of
+the incident, so a retry after a 5xx never sends twice. It stays open
+without further messages while it keeps appearing, and closes after 10
+crash-free minutes (longer than the kubelet's 5-minute maximum back-off).
+Open incidents live in an `emptyDir`, so a crash of the alerter does not
+repeat messages.
+
+Tested against VictoriaMetrics, vmauth and a fake gateway and
+kube-state-metrics: two incidents gave two messages and no more over
+several minutes; `agents-main` and `ContainerCreating` were ignored; a new
+incident during a gateway 503 was retried with the same key and delivered
+once; a kube-state-metrics outage skipped rounds without closing anything;
+an incident that stopped closed after the window and a recurrence sent one
+new message; a container restart sent nothing again.
+
+### What validate.sh checks for this step
+
+Its "observability" block (self-contained, after the agent-environment
+block) renders `observability/` and `observability/services/` and fails if:
+either namespace lacks its default deny; a store, vmauth or
+kube-state-metrics admits any peer other than those in the table above (or a
+rule without `from`, an IP block, or a selector broader than one namespace
+and one app); anything admits `agents-*`, `services` or `previews`; the
+collector's egress goes anywhere but DNS and VictoriaLogs; open egress
+appears on anything but VictoriaMetrics and kube-state-metrics (6443); the
+`services` policy admits more than VictoriaMetrics on `http`; an object lands
+in `agents-*`, or an Ingress or non-ClusterIP Service appears; the contract's
+two Services stop pointing at vmauth; RBAC or bindings differ from the table
+above; a pod loses its hardening, gains a token or host access it should not
+have, or has no memory limit; limits exceed 400Mi; the alerter's token
+changes audience or path; `fluent-bit.yaml` gains a parser, Kubernetes
+filter or `Merge_Log`, or collects other namespaces; vmauth gains a write,
+admin or other path or upstream; the scrape config discovers other
+namespaces, adds static targets, or trusts service labels. The step 3 Garage
+check now allows exactly the one VictoriaMetrics rule. Each of these was
+checked by breaking it on a copy of the repo and seeing validate.sh fail.
+
+### Known gaps
+
+- If the alerter **pod** is replaced (config change, node reboot) while an
+  incident is open, that incident is reported once more.
+- If the **gateway** itself crash-loops, the alert cannot be delivered until
+  it recovers (the alerter retries); it is the only channel.
+- `service` on log lines comes from the pod name and assumes the chart's
+  Deployment is named after the service (docs/deploy-api.md says so);
+  `service` on metrics comes from the pod label.
+- The collector runs as root (no capabilities) with read-only access to every
+  pod's log files on the node, not only the five namespaces'. A Fluent Bit
+  exploit through log content would get that, plus its offset file, and could
+  reach only DNS and VictoriaLogs' insert port. It has no token.
+- `agents-untrusted` can still fill its share of the 20 GiB with up to about
+  3.5 GB a day, pushing out the oldest days of everyone's logs sooner.
+- The Garage admin port is open to VictoriaMetrics for `/metrics`; the admin
+  API still requires the admin token.
+- kube-state-metrics' token can list pods in every namespace (see RBAC).
+- A second node would need node discovery (and `list nodes`) instead of the
+  static kubelet target.
+- Untested here: everything that needs a cluster. kube-router enforcing these
+  policies (including the named port `http` in `services`), the kubelet
+  accepting the ServiceAccount token for `nodes/metrics` and its TLS,
+  kube-state-metrics (image not pulled), Pod Security admission of the
+  collector, `/var/log/pods` permissions on k3s, the gateway's TokenReview of
+  the alerter's token. The runbook step below checks each.
 
 ## Secrets: SOPS with age
 
@@ -391,6 +612,10 @@ gateway won't start without them.
 | pages image | `ghcr.io/deep-in-apeirophobia/silkroad-pages:REPLACE_ME_COMMIT_SHA` | same (`apps/pages/kustomization.yaml`) |
 | agent-env image | `ghcr.io/deep-in-apeirophobia/silkroad-agent-env:REPLACE_ME_COMMIT_SHA` | name **assumed** to follow the same pattern; tag placeholder (`agents/base/kustomization.yaml`) |
 | GitHub Actions | `actions/checkout` v7.0.1, `actions/setup-go` v7.1.0, `docker/setup-buildx-action` v4.4.1, `docker/login-action` v4.8.0, `docker/metadata-action` v6.2.0, `docker/build-push-action` v7.4.0 | latest releases on 2026-12-08, pinned by commit SHA (resolved with the GitHub API) |
+| VictoriaMetrics, vmauth | `docker.io/victoriametrics/victoria-metrics:v1.157.0@sha256:322a7a92…`, `docker.io/victoriametrics/vmauth:v1.157.0@sha256:f2691155…` | step 5; latest release two weeks old on 2026-12-08 (v1.158.0 is a day old; not used yet). Flags and scrape config checked against the v1.157.0 docs and tested with this image |
+| VictoriaLogs | `docker.io/victoriametrics/victoria-logs:v1.55.0@sha256:7bec543b…` | step 5; latest release on 2026-12-08; tested with this image |
+| Fluent Bit | `docker.io/fluent/fluent-bit:5.2.1@sha256:8db4e4fc…` | step 5; latest release on 2026-12-08 (5.1.4+ needed: earlier versions did not cap the `cri` multiline buffer); tested with this image |
+| kube-state-metrics | `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0` | step 5; latest release on 2026-12-08. **needs digest**: registry.k8s.io was unreachable; see the observability runbook step |
 
 ## Runbook: empty VPS to gateway, pages and agent environments on the tailnet
 
@@ -747,6 +972,124 @@ in place it stays not Ready, and nothing else is affected.
 (Flux scaled up in the middle of a run):
 `kubectl -n agents-untrusted delete pod t3-0`; the StatefulSet recreates it
 on a new volume.
+
+### Step 5 (first half): observability
+
+Needs steps 1–12 (the gateway answers). The `observability` Flux
+Kustomization is in `clusters/main/`; `observability-services` stays not
+Ready until step 4 has created namespace `services`, and nothing else waits
+on it.
+
+1. **OWNER** Pin kube-state-metrics by digest (registry.k8s.io could not be
+   reached when this was written). On the laptop:
+
+   ```sh
+   nix shell nixpkgs#skopeo -c skopeo inspect --format '{{.Digest}}' \
+     docker://registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0
+   ```
+
+   and append `@<digest>` to the image in
+   `observability/kube-state-metrics/deployment.yaml`. Check the other pins
+   in "Pinned versions" are still current.
+2. When step 4 is merged, add its Flux Kustomization (the one that creates
+   namespace `services`) to `dependsOn` of `observability-services` in
+   `clusters/main/observability.yaml`. The panel's pods must be labelled
+   `app.kubernetes.io/name: panel` (docs/panel-observability.md), or the
+   stores refuse them.
+3. Validate, commit, push:
+
+   ```sh
+   infra/scripts/validate.sh
+   git add infra && git commit -m "infra: observability, owner values" && git push
+   ```
+
+4. Watch it reconcile:
+
+   ```sh
+   flux get kustomizations observability observability-services --watch
+   kubectl -n observability get pods,pvc,svc,networkpolicies
+   kubectl -n log-collector get pods
+   kubectl -n observability logs deploy/crashloop-alerter   # "checking every 60s ..."
+   ```
+
+   If `log-collector` pods log `cannot open` or `permission denied` for
+   `/var/log/pods`, check the file modes on the node (`sudo ls -l
+   /var/log/pods/*/*`): the collector reads as uid 0 without capabilities, so
+   the files must be owned by root or world-readable.
+5. Metrics. A port-forward reaches the pod through the node, which the
+   policies allow:
+
+   ```sh
+   kubectl -n observability port-forward svc/victoria-metrics 8428 &
+   curl -s localhost:8428/api/v1/query --data-urlencode 'query=up' | jq -c '.data.result[] | [.metric.job, .metric.pod, .value[1]]'
+   ```
+
+   Expect `1` for `kubelet-resource`, `kubelet-cadvisor`,
+   `kube-state-metrics`, `gateway`, `pages` and `garage`. If the kubelet jobs
+   are `0`, look at `kubectl -n observability logs deploy/victoria-metrics`:
+   401/403 is RBAC (`kubectl auth can-i get nodes/metrics
+   --as=system:serviceaccount:observability:victoria-metrics` must say yes,
+   and `get nodes/proxy` no), a TLS error means the kubelet serves something
+   unexpected. Writes are refused:
+   `curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:8428/api/v1/import/prometheus -d 'x 1'`
+   prints `400`.
+6. Logs:
+
+   ```sh
+   kubectl -n observability port-forward svc/victoria-logs 9428 &
+   curl -s localhost:9428/select/logsql/query --data-urlencode 'query={namespace="agent-platform"} | limit 5'
+   curl -s localhost:9428/select/logsql/query --data-urlencode 'query=* | stats by (namespace) count() n'
+   ```
+
+   Only the five namespaces appear. From `cluster-untrusted`, a forged line
+   stays in its own stream:
+
+   ```sh
+   kubectl -n agents-untrusted exec t3-0 -- sh -c \
+     'echo "{\"namespace\":\"agent-platform\",\"msg\":\"forged\"}" > /proc/1/fd/1'
+   curl -s localhost:9428/select/logsql/query --data-urlencode 'query=forged | fields namespace, pod, _msg'
+   # namespace is agents-untrusted
+   ```
+
+   (If writing to PID 1's stdout is not possible in the image, any command
+   the T3 server logs will do.)
+7. Fence, from inside `cluster-untrusted` and from a pod elsewhere (all time
+   out):
+
+   ```sh
+   x() { kubectl -n agents-untrusted exec t3-0 -- sh -c "$1"; }
+   x 'curl -m 5 http://victoria-metrics.observability.svc.cluster.local:8428/api/v1/query?query=up'
+   x 'curl -m 5 http://victoria-logs.observability.svc.cluster.local:9428/select/logsql/query?query=*'
+   x 'curl -m 5 http://victoria-logs-store.observability.svc.cluster.local:9428/health'
+   x 'curl -m 5 http://victoria-metrics-store.observability.svc.cluster.local:8428/health'
+   kubectl run nettest --rm -it --restart=Never --image=curlimages/curl -- \
+     curl -m 5 http://victoria-metrics.observability.svc.cluster.local:8428/api/v1/query?query=up
+   ```
+
+8. The alert, once. A crash-looping pod in `agent-platform` (Pod Security
+   `restricted`, hence the overrides):
+
+   ```sh
+   kubectl -n agent-platform run crashtest --restart=Always \
+     --image=docker.io/curlimages/curl:8.23.0 --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":100,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"crashtest","image":"docker.io/curlimages/curl:8.23.0","command":["sh","-c","echo crashing; exit 1"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'
+   kubectl -n observability logs -f deploy/crashloop-alerter   # "sent: agent-platform/crashtest/crashtest" within a few minutes
+   kubectl -n agent-platform delete pod crashtest
+   ```
+
+   Exactly one message arrives on your default channel. If the log says
+   `gateway refused ... HTTP 401`, the gateway did not accept the projected
+   token (check `AP_SA_AUTH` and the TokenReview RBAC).
+
+**Change** retention or the disk cap in
+`observability/victoria-{metrics,logs}/deployment.yaml`, the untrusted
+throttle and line caps in `observability/log-collector/fluent-bit.yaml` and
+`shape.lua`, the alert window or namespaces in
+`observability/crashloop-alerter/deployment.yaml`. **Silence** the alert by
+setting `replicas: 0` there (in Git; Flux reverts a `kubectl scale`).
+**Previews** (step 5, second half): add `previews` to the `services` job in
+`scrape.yaml`, copy `observability/services/` for namespace `previews`, add
+the path glob in `fluent-bit.yaml`, and add `previews` to the namespace lists
+in kube-state-metrics, the alerter and `validate.sh`.
 
 ## Day-2 notes
 
