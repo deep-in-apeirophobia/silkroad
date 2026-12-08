@@ -828,11 +828,6 @@ func TestFluxPokeAndRepoFailures(t *testing.T) {
 	if r := e.deploy(agent, "new-svc", spec("ghcr.io/owner/thing:v1")); r.code != 503 || errCode(r) != "unavailable" {
 		t.Fatalf("repo down: %d %s", r.code, r.raw)
 	}
-	// The admin skips the unowned-file check and fails on the write; the
-	// name it would have claimed is released again.
-	if r := e.deploy(e.adminKey, "new-svc", spec("ghcr.io/owner/thing:v1")); r.code != 503 {
-		t.Fatalf("repo down, admin: %d %s", r.code, r.raw)
-	}
 	if r := e.do("GET", "/v1/services", agent, nil); r.code != 503 {
 		t.Fatalf("list with repo down: %d %s", r.code, r.raw)
 	}
@@ -841,12 +836,25 @@ func TestFluxPokeAndRepoFailures(t *testing.T) {
 	if r := e.deploy(other, "new-svc", spec("ghcr.io/owner/thing:v1")); r.code != 202 {
 		t.Fatalf("name claimed by failed deploy: %d %s", r.code, r.raw)
 	}
+	// The write landed but its response was lost: the deployer keeps the
+	// name, can retry, and nobody else can take it.
+	e.repo.PutLost = errors.New("github: connection reset")
+	if r := e.deploy(agent, "lost", spec("ghcr.io/owner/thing:v1")); r.code != 503 {
+		t.Fatalf("lost response: %d %s", r.code, r.raw)
+	}
+	e.repo.PutLost = nil
+	if r := e.deploy(other, "lost", spec("ghcr.io/owner/thing:v1")); r.code != 403 {
+		t.Fatalf("lost response released the name: %d %s", r.code, r.raw)
+	}
+	if r := e.deploy(agent, "lost", spec("ghcr.io/owner/thing:v2")); r.code != 202 {
+		t.Fatalf("owner retry after lost response: %d %s", r.code, r.raw)
+	}
 	m := e.do("GET", "/metrics", "", nil).raw
 	for _, want := range []string{
-		`ap_gateway_service_deploys_total{result="ok"} 2`,
+		`ap_gateway_service_deploys_total{result="ok"} 3`,
 		`ap_gateway_services_repo_errors_total{op="put"} 1`,
 		`ap_gateway_flux_receiver_pokes_total{result="error"}`,
-		`ap_gateway_services 2`,
+		`ap_gateway_services 3`,
 	} {
 		if !strings.Contains(m, want) {
 			t.Errorf("metrics missing %q\n%s", want, m)

@@ -150,7 +150,7 @@ func TestCommitTag(t *testing.T) {
 	cases := map[string]bool{
 		"ghcr.io/o/r:" + sha:      true,
 		"ghcr.io:5000/o/r:" + sha: true,
-		"ghcr.io/o/r:" + sha + "@sha256:" + strings.Repeat("a", 64): true,
+		"ghcr.io/o/r:" + sha + "@sha256:" + strings.Repeat("a", 64): false,
 		"ghcr.io/o/r:" + strings.ToUpper(sha):                       false,
 		"ghcr.io/o/r:" + sha[:39]:                                   false,
 		"ghcr.io/o/r:main":                                          false,

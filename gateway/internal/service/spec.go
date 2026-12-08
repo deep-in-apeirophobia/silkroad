@@ -62,7 +62,7 @@ var (
 	commitRE     = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
-var reservedNames = []string{"healthz", "metrics", "postgres"}
+var reservedNames = []string{"healthz", "metrics", "postgres", "kustomization"}
 
 // ValidName reports whether name is a valid, unreserved service name.
 func ValidName(name string) bool {
@@ -71,7 +71,7 @@ func ValidName(name string) bool {
 
 // NameRule explains ValidName.
 const NameRule = "service name must match ^[a-z][a-z0-9-]{0,39}$, end with a letter or digit, " +
-	"and not be healthz, metrics or postgres"
+	"and not be healthz, metrics, postgres or kustomization"
 
 // ValidKey reports whether k is a valid env or secret name.
 func ValidKey(k string) bool { return len(k) <= MaxKeyBytes && keyRE.MatchString(k) }
@@ -236,9 +236,13 @@ func ParseImageAllow(v string) ([]string, error) {
 }
 
 // CommitTag returns the image's tag when it is a full 40-character commit
-// SHA, which protected services require.
+// SHA, which protected services require. An image with a digest is refused:
+// the runtime pulls the digest, not the tag, so the tag would prove nothing.
 func CommitTag(image string) (string, bool) {
-	ref, _, _ := strings.Cut(image, "@")
+	ref, _, pinned := strings.Cut(image, "@")
+	if pinned {
+		return "", false
+	}
 	slash := strings.LastIndex(ref, "/")
 	colon := strings.LastIndex(ref, ":")
 	if colon <= slash {

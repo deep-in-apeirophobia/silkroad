@@ -459,7 +459,9 @@ func (s *Server) handlePutService(w http.ResponseWriter, r *http.Request) {
 		verb = "create"
 	}
 	if err := s.writeRelease(ctx, name, content, fmt.Sprintf("%s service %s (by %s)", verb, name, id.Name)); err != nil {
-		if created {
+		// Release the name only when the file is known to be absent. If the
+		// write landed but its response was lost, the owner must be kept.
+		if _, gerr := s.svc.Repo.Get(ctx, name); created && errors.Is(gerr, servicerepo.ErrNotFound) {
 			if derr := s.st.DeleteService(ctx, name); derr != nil {
 				s.log.Error("release name after failed deploy", "service", name, "err", derr)
 			}

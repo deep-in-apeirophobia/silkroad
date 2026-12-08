@@ -44,7 +44,7 @@ Tangled or plain Git can be added behind the same interface.
 
 `^[a-z][a-z0-9-]{0,39}$`, ending with a letter or digit (Kubernetes names
 cannot end in `-`), and not a reserved word (`healthz`, `metrics`,
-`postgres`). The first identity to deploy a name owns it. Others get `403
+`postgres`, `kustomization`). The first identity to deploy a name owns it. Others get `403
 forbidden`. `admin` may act on any service. Ownership survives a delete
 without `purge`, because the volume, database and secrets survive it too;
 `?purge=true` releases the name.
@@ -191,7 +191,8 @@ A protected service accepts an image only if:
   `PUT /v1/services/{name}/repo` body `{"repo": "owner/name"}`, which
   answers `200` `{"name", "repo"}`, or `404` if the name has never been
   deployed), and
-- the image tag is a full 40-character commit SHA, and
+- the image tag is a full 40-character commit SHA and the image has no
+  `@sha256:` digest (the runtime would pull the digest, not the tag), and
 - GitHub reports that commit as reachable from the repository's default
   branch (checked with `AP_GITHUB_TOKEN`, read-only).
 

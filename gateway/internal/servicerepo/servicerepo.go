@@ -165,6 +165,9 @@ type Memory struct {
 	Commits []string // commit messages, in order
 	// Err, when set, is returned by every call.
 	Err error
+	// PutLost, when set, is returned by Put after the write has landed: a
+	// commit whose response never arrived.
+	PutLost error
 }
 
 func NewMemory() *Memory { return &Memory{files: map[string]File{}} }
@@ -210,7 +213,7 @@ func (m *Memory) Put(ctx context.Context, name string, content []byte, version, 
 	m.n++
 	m.files[name] = File{Name: name, Content: bytes.Clone(content), Version: fmt.Sprintf("v%d", m.n)}
 	m.Commits = append(m.Commits, message)
-	return nil
+	return m.PutLost
 }
 
 func (m *Memory) Delete(ctx context.Context, name, version, message string) error {
