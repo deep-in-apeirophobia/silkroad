@@ -1,0 +1,96 @@
+# Creates the layout, buckets, keys and permissions in Garage. The script
+# (garage-init.sh) is idempotent, so the Job is safe to re-run:
+#
+#   kubectl -n agent-platform delete job garage-init
+#   flux reconcile kustomization apps --with-source
+#
+# Re-run it after changing garage-credentials.enc.yaml (key rotation); the Job
+# spec does not change when only the Secret does, so Flux will not re-run it
+# on its own. When the script changes, the ConfigMap name changes and Flux
+# replaces the Job (the force annotation below), which re-runs it.
+#
+# The apps Kustomization has wait: true, so a failing Job shows up as apps
+# not Ready.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: garage-init
+  labels:
+    app.kubernetes.io/name: garage-init
+  annotations:
+    # A Job's pod template is immutable; let Flux delete and recreate it.
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: garage-init
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        # curl_user in curlimages/curl.
+        runAsUser: 100
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: init
+          image: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/scripts/garage-init.sh"]
+          env:
+            - name: GARAGE_ADMIN_URL
+              value: http://garage.agent-platform.svc.cluster.local:3903
+            # Capacity given to the node in the layout, in bytes. Keep in line
+            # with the garage-data PVC (200Gi).
+            - name: GARAGE_CAPACITY_BYTES
+              value: "200000000000"
+            - name: GARAGE_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: garage-credentials
+                  key: admin-token
+            - name: GATEWAY_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: garage-credentials
+                  key: gateway-access-key-id
+            - name: GATEWAY_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: garage-credentials
+                  key: gateway-secret-key
+            - name: PAGES_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: garage-credentials
+                  key: pages-access-key-id
+            - name: PAGES_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: garage-credentials
+                  key: pages-secret-key
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: garage-init-script

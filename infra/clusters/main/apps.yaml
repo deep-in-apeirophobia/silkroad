@@ -1,4 +1,5 @@
-# Flux entry point for platform applications (step 1: the comms gateway).
+# Flux entry point for platform applications: namespace agent-platform and its
+# NetworkPolicies, the comms gateway, Garage and the pages server.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -9,7 +10,8 @@ spec:
     - name: infra-configs
   interval: 10m
   retryInterval: 1m
-  timeout: 5m
+  # wait: true includes the garage-init Job, which waits for Garage to start.
+  timeout: 10m
   sourceRef:
     kind: GitRepository
     name: flux-system

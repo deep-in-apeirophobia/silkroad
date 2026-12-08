@@ -1,0 +1,31 @@
+# Garage storage on local-path (bundled with k3s), under
+# /var/lib/rancher/k3s/storage on the node. local-path does not enforce the
+# sizes; they record intent. Keep the data size in line with
+# GARAGE_CAPACITY_BYTES in garage-init-job.yaml.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: garage-meta
+  labels:
+    app.kubernetes.io/name: garage
+spec:
+  storageClassName: local-path
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: garage-data
+  labels:
+    app.kubernetes.io/name: garage
+spec:
+  storageClassName: local-path
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 200Gi
