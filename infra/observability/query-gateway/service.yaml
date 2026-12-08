@@ -1,0 +1,35 @@
+# The addresses in docs/panel-observability.md. Both are vmauth, which
+# forwards query paths only (auth.yaml):
+#   http://victoria-metrics.observability.svc.cluster.local:8428
+#   http://victoria-logs.observability.svc.cluster.local:9428
+apiVersion: v1
+kind: Service
+metadata:
+  name: victoria-metrics
+  labels:
+    app.kubernetes.io/name: query-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: query-gateway
+  ports:
+    - name: metrics
+      port: 8428
+      targetPort: metrics
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: victoria-logs
+  labels:
+    app.kubernetes.io/name: query-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: query-gateway
+  ports:
+    - name: logs
+      port: 9428
+      targetPort: logs
+      protocol: TCP

@@ -1,0 +1,27 @@
+# VictoriaMetrics may list and watch pods in services (pod discovery for the
+# "services" scrape job). Nothing else in this namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: victoria-metrics-discovery
+  labels:
+    app.kubernetes.io/name: victoria-metrics
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: victoria-metrics-discovery
+  labels:
+    app.kubernetes.io/name: victoria-metrics
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: victoria-metrics-discovery
+subjects:
+  - kind: ServiceAccount
+    name: victoria-metrics
+    namespace: observability

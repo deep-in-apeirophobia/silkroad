@@ -1,0 +1,94 @@
+# Fluent Bit on the node: tails container log files and sends them to
+# VictoriaLogs. See fluent-bit.yaml for what is collected and how hostile
+# content is handled, shape.lua for the fields.
+#
+# No Kubernetes API access (no ServiceAccount token at all): namespace, pod
+# and container come from the log file names.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: log-collector
+  labels:
+    app.kubernetes.io/name: log-collector
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: log-collector
+  labels:
+    app.kubernetes.io/name: log-collector
+spec:
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: log-collector
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: log-collector
+    spec:
+      serviceAccountName: log-collector
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        # Container log files are root:root 0640; reading them needs uid 0.
+        # No capabilities, no privilege escalation, read-only mounts of the
+        # log directories: root here can read logs and write its own offset
+        # file, nothing else on the node.
+        runAsUser: 0
+        runAsGroup: 0
+        runAsNonRoot: false
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fluent-bit
+          image: docker.io/fluent/fluent-bit:5.2.1@sha256:8db4e4fc1009fd6dabac7e6a3366ad006ca0c3a140ea938db79044d52964943d
+          imagePullPolicy: IfNotPresent
+          args: ["-c", "/fluent-bit/etc/fluent-bit.yaml"]
+          # Observability budget (infra/README.md). Measured: 11 MiB peak
+          # while catching up on a 3000-line burst. The tail input pauses at
+          # mem_buf_limit (8 MB) instead of growing.
+          resources:
+            requests:
+              cpu: 10m
+              memory: 24Mi
+            limits:
+              memory: 48Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /fluent-bit/etc
+              readOnly: true
+            # /var/log/containers holds symlinks into /var/log/pods.
+            - name: containers
+              mountPath: /var/log/containers
+              readOnly: true
+            - name: pods
+              mountPath: /var/log/pods
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/fluent-bit
+      volumes:
+        - name: config
+          configMap:
+            name: log-collector-config
+        - name: containers
+          hostPath:
+            path: /var/log/containers
+            type: Directory
+        - name: pods
+          hostPath:
+            path: /var/log/pods
+            type: Directory
+        # Read offsets, so a restart neither loses nor repeats lines.
+        - name: state
+          hostPath:
+            path: /var/lib/agent-platform/log-collector
+            type: DirectoryOrCreate

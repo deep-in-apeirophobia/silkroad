@@ -1,0 +1,25 @@
+# Step 5 (first half): metrics, logs and the crash-loop alert
+# (docs/panel-observability.md). Applied by the Flux Kustomization
+# "observability" (clusters/main/observability.yaml), after "apps".
+#
+# The pieces in namespace services (scrape access for agent services) are in
+# ./services, applied by a separate Flux Kustomization so that this one does
+# not wait for that namespace to exist.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # Namespaces observability and log-collector, and their NetworkPolicies.
+  - namespace
+  # The two stores, single node each.
+  - victoria-metrics
+  - victoria-logs
+  # vmauth: the read-only front of both stores (Services victoria-metrics and
+  # victoria-logs).
+  - query-gateway
+  - kube-state-metrics
+  # Fluent Bit DaemonSet, namespace log-collector.
+  - log-collector
+  - crashloop-alerter
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: agent-platform

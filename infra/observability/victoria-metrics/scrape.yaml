@@ -1,0 +1,128 @@
+# VictoriaMetrics scrape configuration (-promscrape.config). VictoriaMetrics
+# scrapes by itself; there is no separate vmagent.
+#
+# docs/panel-observability.md, "What is scraped". Every target is a pod
+# address or the node's kubelet; nothing goes through a Service or Traefik, so
+# a scrape never wakes a sleeping service.
+#
+# Every series about a pod carries namespace, pod and container; series
+# scraped from an agent service also carry service.
+#
+# %{NODE_IP} is the pod's status.hostIP (deployment.yaml). One node, so the
+# kubelet is a static target and no node discovery (no `list nodes`) is
+# needed.
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+
+scrape_configs:
+  # Memory and CPU per container and pod, and node memory, from the kubelet's
+  # resource metrics endpoint. Labels namespace, pod, container come from the
+  # kubelet.
+  - job_name: kubelet-resource
+    scheme: https
+    metrics_path: /metrics/resource
+    # The kubelet's serving certificate is signed by k3s for the node; the
+    # target is the node's own address, reached without leaving the host.
+    tls_config:
+      insecure_skip_verify: true
+    bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    static_configs:
+      - targets: ["%{NODE_IP}:10250"]
+    honor_labels: true
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: (container|pod|node)_(memory_working_set_bytes|cpu_usage_seconds_total)|container_start_time_seconds
+        action: keep
+
+  # Node disk (the root filesystem) and machine memory, from cAdvisor. Only
+  # the node-level series are kept; per-container memory comes from the job
+  # above.
+  - job_name: kubelet-cadvisor
+    scheme: https
+    metrics_path: /metrics/cadvisor
+    tls_config:
+      insecure_skip_verify: true
+    bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    static_configs:
+      - targets: ["%{NODE_IP}:10250"]
+    honor_labels: true
+    metric_relabel_configs:
+      - source_labels: [__name__, id]
+        regex: machine_memory_bytes;.*|container_fs_(usage|limit)_bytes;/
+        action: keep
+      - regex: id|image|name
+        action: labeldrop
+
+  # Restarts, waiting reasons (CrashLoopBackOff), memory limits and pod
+  # labels for the five namespaces, from kube-state-metrics. Its namespace,
+  # pod and container labels describe the pod, so they are kept as exposed.
+  - job_name: kube-state-metrics
+    static_configs:
+      - targets: ["kube-state-metrics.observability.svc.cluster.local:8080"]
+    honor_labels: true
+
+  # Platform pods in agent-platform, at their pod address: the gateway and
+  # the pages server on port "http" (8080), Garage on "admin" (3903).
+  - job_name: platform
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [agent-platform]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name, __meta_kubernetes_pod_container_port_name]
+        regex: (gateway|pages);http|garage;admin
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Running
+        action: keep
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_pod_container_name]
+        target_label: container
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        target_label: job
+
+  # Agent services: pods in namespace services labelled
+  # agent-platform/scrape=true, /metrics on the container port named "http",
+  # at the pod address. Add "previews" to names (and the Role and
+  # NetworkPolicy in ../services/) when previews arrive.
+  #
+  # These targets are not trusted: honor_labels is false, so a series that
+  # claims namespace, pod, container, service or job keeps those as
+  # exported_* and gets the real values; and the limits below stop one
+  # service from flooding the store.
+  - job_name: services
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [services]
+        selectors:
+          - role: pod
+            label: agent-platform/scrape=true
+    honor_labels: false
+    scrape_timeout: 5s
+    sample_limit: 2000
+    series_limit: 2000
+    label_limit: 30
+    max_scrape_size: 2MiB
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_agent_platform_scrape]
+        regex: "true"
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_container_port_name]
+        regex: http
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Running
+        action: keep
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_pod_container_name]
+        target_label: container
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        target_label: service

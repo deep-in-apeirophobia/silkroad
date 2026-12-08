@@ -1,0 +1,79 @@
+# Fluent Bit: container stdout/stderr of the namespaces in
+# docs/panel-observability.md ("Logs") -> VictoriaLogs.
+#
+# Log content is treated as opaque text. Nothing below parses it: no JSON,
+# logfmt or klog parser, no Kubernetes filter with Merge_Log, no per-pod
+# parser annotations. The only parsing is of the CRI line prefix, which the
+# container runtime writes (timestamp, stream, P/F flag), and of the file
+# name, which the kubelet chooses. So a line from agents-untrusted cannot
+# add, change or remove a field, and cannot claim another namespace or pod:
+# namespace, pod and container come from the file name (shape.lua).
+#
+# No Kubernetes API access: the collector needs no token. `service` for pods
+# in namespace services is derived from the pod name (shape.lua).
+service:
+  flush: 1
+  log_level: info
+  # No HTTP server: nothing scrapes the collector, and it listens on nothing.
+  http_server: off
+  # The cri multiline parser joins lines the runtime split at 16 KiB ("P"
+  # lines). Bound the joined line; shape.lua truncates further.
+  multiline_buffer_limit: 256KiB
+
+pipeline:
+  inputs:
+    - name: tail
+      tag: kube.*
+      # /var/log/containers/<pod>_<namespace>_<container>-<id>.log, symlinks
+      # into /var/log/pods. Pod, namespace and container names cannot contain
+      # "_", so "_<ns>_" matches the namespace only.
+      path: /var/log/containers/*_agent-platform_*.log,/var/log/containers/*_services_*.log,/var/log/containers/*_agents-main_*.log,/var/log/containers/*_agents-untrusted_*.log,/var/log/containers/*_observability_*.log
+      multiline.parser: cri
+      # Offsets survive pod restarts (hostPath, see daemonset.yaml).
+      db: /var/lib/fluent-bit/tail.db
+      db.locking: true
+      # Files with no offset in the db yet (first start, new pods) are read
+      # from the start; the kubelet's log rotation bounds how much that is.
+      read_from_head: true
+      refresh_interval: 10
+      # A CRI line is at most 16 KiB of content plus the prefix. A longer
+      # physical line is not from containerd; skip it rather than stop.
+      buffer_chunk_size: 32KB
+      buffer_max_size: 64KB
+      skip_long_lines: on
+      # Pause reading (not drop) when VictoriaLogs is slow or down.
+      mem_buf_limit: 8MB
+
+  filters:
+    # agents-untrusted may log at most 10 lines per second on average over a
+    # minute; the rest is dropped. Together with the 4 KiB line cap in
+    # shape.lua this bounds what a hostile agent can write to about 3.5 GB a
+    # day, so it cannot push everyone else's history out of the
+    # -retention.maxDiskSpaceUsageBytes cap quickly.
+    - name: throttle
+      match: kube.var.log.containers.*_agents-untrusted_*
+      rate: 10
+      window: 60
+      interval: 1s
+    - name: lua
+      match: kube.*
+      script: /fluent-bit/etc/shape.lua
+      call: shape
+
+  outputs:
+    - name: http
+      match: kube.*
+      host: victoria-logs-store.observability.svc.cluster.local
+      port: 9428
+      # The stream is (namespace, pod, container). _msg is the log line as
+      # written; _time is the runtime's timestamp. Fluent Bit's own record
+      # metadata (for example multiline_truncated) is not stored.
+      uri: /insert/jsonline?_stream_fields=namespace,pod,container&_msg_field=log&_time_field=date&ignore_fields=__internal__*
+      format: json_lines
+      json_date_key: date
+      json_date_format: iso8601
+      compress: gzip
+      # VictoriaLogs answers 400 only for malformed requests, which this
+      # pipeline does not produce (tested); retry anything else for a while,
+      # then drop the chunk rather than hold memory forever.
+      retry_limit: 10

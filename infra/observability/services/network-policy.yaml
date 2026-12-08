@@ -1,0 +1,26 @@
+# Lets VictoriaMetrics scrape /metrics on the port named "http" of pods that
+# ask for it (agent-platform/scrape: "true", set by the agent-service chart
+# when the spec says metrics: true). Added to whatever the chart allows;
+# NetworkPolicies only ever add. It admits the one VictoriaMetrics pod, on
+# that one port, and only for labelled pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-metrics-scrape
+spec:
+  podSelector:
+    matchLabels:
+      agent-platform/scrape: "true"
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: victoria-metrics
+      ports:
+        - port: http
+          protocol: TCP

@@ -1,0 +1,42 @@
+# Flux entry points for step 5 (first half): metrics, logs and the crash-loop
+# alert (observability/). After apps, so namespace agent-platform (Garage's
+# NetworkPolicy, the Role for pod discovery there) and the gateway exist.
+# Separate from apps and agents: a problem here never holds back the
+# platform or the agent environments, and the reverse.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: observability
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: apps
+  interval: 10m
+  retryInterval: 1m
+  timeout: 10m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./infra/observability
+  prune: true
+  wait: true
+---
+# Scrape access in namespace services, which step 4 creates. Fails and
+# retries until that namespace exists. When step 4's Flux Kustomization is
+# merged, add it to dependsOn here.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: observability-services
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: observability
+  interval: 10m
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./infra/observability/services
+  prune: true

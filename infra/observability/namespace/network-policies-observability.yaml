@@ -1,0 +1,252 @@
+# NetworkPolicies for namespace observability (k3s's embedded kube-router
+# enforces them). Ingress and egress are denied by default; each workload
+# opens only what it needs:
+#
+#   query-gateway (vmauth)  <- panel, gateway (agent-platform), crashloop-alerter
+#                              on 8428 (metrics) and 9428 (logs); reads only
+#   victoria-metrics        <- query-gateway on 8428
+#   victoria-logs           <- query-gateway on 9428, log-collector on 9428
+#   kube-state-metrics      <- victoria-metrics on 8080
+#
+# No rule admits anything from agents-main, agents-untrusted or services, and
+# those namespaces' own egress policies do not allow observability either.
+# kube-router accepts traffic from the node itself, so kubelet probes work.
+#
+# Selectors for pods in agent-platform name the namespace explicitly; a bare
+# podSelector would match only pods in observability.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: observability
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# Cluster DNS for everything here (Service names of the stores, the gateway).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-dns
+  namespace: observability
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# The query front: the panel and the gateway (docs/panel-observability.md),
+# and the alerter's one query.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: query-gateway-ingress
+  namespace: observability
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: query-gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agent-platform
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: panel
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agent-platform
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: crashloop-alerter
+      ports:
+        - port: 8428
+          protocol: TCP
+        - port: 9428
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: query-gateway-egress
+  namespace: observability
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: query-gateway
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: victoria-metrics
+      ports:
+        - port: 8428
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: victoria-logs
+      ports:
+        - port: 9428
+          protocol: TCP
+---
+# VictoriaMetrics is queried only through vmauth. It scrapes itself, so
+# nothing writes to it over the network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: victoria-metrics-ingress
+  namespace: observability
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: victoria-metrics
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: query-gateway
+      ports:
+        - port: 8428
+          protocol: TCP
+---
+# VictoriaMetrics scrapes the Kubernetes API (pod discovery; <node IP>:6443
+# after the kubernetes Service is translated), the kubelet (<node IP>:10250),
+# kube-state-metrics, the platform pods and the agent services' pods (any
+# port 1024-65535, docs/deploy-api.md). That is most of the address and port
+# space, and the node IP differs per cluster, so its egress is not narrowed.
+# The targets' own ingress policies decide what it reaches.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: victoria-metrics-egress
+  namespace: observability
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: victoria-metrics
+  policyTypes:
+    - Egress
+  egress:
+    - {}
+---
+# VictoriaLogs: queries through vmauth, writes from Fluent Bit. It needs no
+# egress beyond DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: victoria-logs-ingress
+  namespace: observability
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: victoria-logs
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: query-gateway
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: log-collector
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: log-collector
+      ports:
+        - port: 9428
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kube-state-metrics-ingress
+  namespace: observability
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kube-state-metrics
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: victoria-metrics
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+# kube-state-metrics talks to the Kubernetes API only: the kubernetes Service
+# is translated to <node IP>:6443 before the policy is checked.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kube-state-metrics-egress
+  namespace: observability
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kube-state-metrics
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 6443
+          protocol: TCP
+---
+# The alerter: one query to vmauth, one POST to the gateway.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: crashloop-alerter-egress
+  namespace: observability
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: crashloop-alerter
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: query-gateway
+      ports:
+        - port: 8428
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agent-platform
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+      ports:
+        - port: 8080
+          protocol: TCP

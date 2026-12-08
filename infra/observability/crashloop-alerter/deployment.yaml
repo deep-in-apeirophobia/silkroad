@@ -1,0 +1,102 @@
+# The crash-loop alert (docs/panel-observability.md, "Alerts"): a shell loop
+# that queries VictoriaMetrics once a minute and sends one message per
+# incident through the gateway (crashloop-alerter.sh). No Alertmanager, no
+# vmalert: one query and one HTTP call do not need a rule engine.
+#
+# Gateway identity: sa:observability:crashloop-alerter, which may message the
+# owner without any grant. No Kubernetes API access.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: crashloop-alerter
+  labels:
+    app.kubernetes.io/name: crashloop-alerter
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: crashloop-alerter
+  labels:
+    app.kubernetes.io/name: crashloop-alerter
+spec:
+  replicas: 1
+  # Never two at once: both would report the same incidents.
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: crashloop-alerter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: crashloop-alerter
+    spec:
+      serviceAccountName: crashloop-alerter
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        # curl_user in curlimages/curl.
+        runAsUser: 100
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: alerter
+          # Same pinned image as garage-init and untrusted-recycle.
+          image: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/scripts/crashloop-alerter.sh"]
+          env:
+            - name: VM_URL
+              value: http://victoria-metrics.observability.svc.cluster.local:8428
+            - name: GATEWAY_URL
+              value: http://gateway.agent-platform.svc.cluster.local:8080
+            - name: INTERVAL
+              value: "60"
+            # Longer than the kubelet's 5-minute maximum back-off.
+            - name: WINDOW
+              value: 10m
+            - name: NAMESPACES
+              value: agent-platform|services
+          # Observability budget (infra/README.md). Measured: 6 MiB peak.
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              memory: 16Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            # Open incidents; survives container restarts.
+            - name: state
+              mountPath: /state
+            - name: agent-platform-token
+              mountPath: /var/run/secrets/agent-platform
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: crashloop-alerter-script
+        - name: state
+          emptyDir:
+            sizeLimit: 1Mi
+        # As in infra/examples/gateway-client-pod.yaml: audience-bound, so
+        # the Kubernetes API rejects it; read on every request.
+        - name: agent-platform-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: agent-platform-gateway
+                  expirationSeconds: 3600
+                  path: token

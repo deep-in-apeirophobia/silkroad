@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# No namespace transformer: rbac.yaml has a Role in agent-platform.
+resources:
+  - rbac.yaml
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
+configMapGenerator:
+  # Hash-suffixed: a scrape config change restarts VictoriaMetrics.
+  - name: victoria-metrics-scrape
+    namespace: observability
+    files:
+      - scrape.yaml

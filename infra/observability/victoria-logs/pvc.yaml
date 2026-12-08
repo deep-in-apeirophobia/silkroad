@@ -1,0 +1,16 @@
+# local-path; the size is not enforced. VictoriaLogs itself stops at
+# -retention.maxDiskSpaceUsageBytes (20 GiB, deployment.yaml) by dropping the
+# oldest days first.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: victoria-logs-data
+  labels:
+    app.kubernetes.io/name: victoria-logs
+spec:
+  storageClassName: local-path
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 25Gi

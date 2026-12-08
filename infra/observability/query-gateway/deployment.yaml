@@ -1,0 +1,76 @@
+# vmauth: read-only front of VictoriaMetrics and VictoriaLogs (auth.yaml).
+# Stateless.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: query-gateway
+  labels:
+    app.kubernetes.io/name: query-gateway
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: query-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: query-gateway
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: vmauth
+          image: docker.io/victoriametrics/vmauth:v1.157.0@sha256:f2691155bd12c39153ec26439e5d1b145f3bedc326d6b4c72965b06220f1c092
+          imagePullPolicy: IfNotPresent
+          args:
+            - -auth.config=/etc/vmauth/auth.yaml
+            # The same routes on both ports; the paths decide the store.
+            - -httpListenAddr=:8428,:9428
+          ports:
+            - name: metrics
+              containerPort: 8428
+              protocol: TCP
+            - name: logs
+              containerPort: 9428
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: metrics
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          # Observability budget (infra/README.md). Measured: 9 MiB peak.
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/vmauth
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: query-gateway-config
