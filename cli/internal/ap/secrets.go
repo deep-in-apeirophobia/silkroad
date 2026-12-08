@@ -95,9 +95,14 @@ func (c *cmd) readSecret(key string) ([]byte, error) {
 	if f, ok := c.stdin.(*os.File); ok && isTerminal(f) {
 		data, err = c.promptHidden(f, key)
 	} else {
-		data, err = io.ReadAll(io.LimitReader(c.stdin, maxSecretBytes+2))
+		// One byte more than the largest value plus CRLF, so input that
+		// runs over is refused instead of stored cut short.
+		data, err = io.ReadAll(io.LimitReader(c.stdin, maxSecretBytes+3))
 		if err != nil {
 			return nil, fmt.Errorf("reading the value from stdin: %w", err)
+		}
+		if len(data) > maxSecretBytes+2 {
+			return nil, usagef("the value is over the 64 KiB limit")
 		}
 	}
 	if err != nil {

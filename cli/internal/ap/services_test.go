@@ -482,6 +482,17 @@ func TestSecretSetFromStdin(t *testing.T) {
 	if r = g.run(t, strings.Repeat("x", maxSecretBytes+1), "secret", "set", "thing", "STRIPE_KEY"); r.code != ExitUsage {
 		t.Errorf("oversized value: exit %d", r.code)
 	}
+	// A full-size value, CRLF, then more input: refused, not stored cut short.
+	g.reqs = nil
+	if r = g.run(t, strings.Repeat("x", maxSecretBytes)+"\r\nmore", "secret", "set", "thing", "STRIPE_KEY"); r.code != ExitUsage {
+		t.Errorf("oversized value hidden behind CRLF: exit %d", r.code)
+	}
+	if len(g.reqs) != 0 {
+		t.Errorf("a truncated value was sent")
+	}
+	if r = g.run(t, strings.Repeat("x", maxSecretBytes)+"\r\n", "secret", "set", "thing", "STRIPE_KEY"); r.code != ExitOK {
+		t.Errorf("largest value with CRLF: exit %d %s", r.code, r.stderr)
+	}
 }
 
 func TestOwnerCommandsRequests(t *testing.T) {
