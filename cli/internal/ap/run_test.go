@@ -393,7 +393,7 @@ func TestDoubleDashAndHelp(t *testing.T) {
 	if r := g.run(t, ""); r.code != ExitUsage {
 		t.Errorf("no args: exit %d", r.code)
 	}
-	if r := g.run(t, "", "publish"); r.code != ExitUsage {
+	if r := g.run(t, "", "deploy"); r.code != ExitUsage {
 		t.Errorf("later-step command should be unknown: exit %d", r.code)
 	}
 }
