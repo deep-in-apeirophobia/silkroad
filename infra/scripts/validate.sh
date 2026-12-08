@@ -246,6 +246,310 @@ else
   echo "SKIPPED: actionlint not on PATH (nix shell nixpkgs#actionlint)"
 fi
 
+# ======================================================================
+# Step 4: agent services (docs/deploy-api.md). Self-contained block: the
+# agent-service chart, namespace services and its confinement, the "svc"
+# tailnet route through Traefik, and Postgres. Uses render, kconform,
+# yaml_to_json, step and fail from above, nothing else.
+# ======================================================================
+S4_FLUX_VERSION="v2.10.1"            # infra/README.md, Pinned versions
+S4_TRAEFIK_CHART_VERSION="40.1.0"    # bundled with the pinned k3s (see below)
+S4_CHART="$INFRA/charts/agent-service"
+s4="$(mktemp -d)"
+s4_check() {  # s4_check <what> <jq filter> <JSON-lines file> [jq options]: runs on
+  # the array of all objects in the file; any output is a failure.
+  local what="$1" filter="$2" file="$3" out
+  # shellcheck disable=SC2086  # $4 is a list of jq options
+  out="$(jq -r -s ${4:-} "$filter" "$file")" || { echo "FAIL  $what (jq error)"; fail=1; return; }
+  if [[ -n "$out" ]]; then echo "FAIL  $what:"; printf '      %s\n' "${out//$'\n'/$'\n      '}"; fail=1
+  else echo "ok  $what"; fi
+}
+
+step "step 4: agent-service chart: lint, render valid values, refuse invalid values"
+# (lint renders as release "test-release", which the chart refuses, so lint
+# checks the chart's structure; the renders below check the templates.)
+if helm lint --strict "$S4_CHART" --namespace services \
+     -f "$S4_CHART/test-values/valid/full.yaml" >"$s4/lint" 2>&1; then echo "ok  helm lint"
+else echo "FAIL  helm lint"; cat "$s4/lint"; fail=1; fi
+for f in "$S4_CHART"/test-values/valid/*.yaml; do
+  base="$(basename "$f" .yaml)"
+  name="$(yq -r .name "$f")"
+  if helm template "$name" "$S4_CHART" --namespace services -f "$f" > "$s4/$base.yaml" 2>"$s4/err"; then
+    echo "# valid/$base"
+    kconform "$s4/$base.yaml" || fail=1
+  else
+    echo "FAIL  valid/$base does not render: $(cat "$s4/err")"; fail=1
+  fi
+done
+for f in "$S4_CHART"/test-values/invalid/*.yaml; do
+  if helm template thing "$S4_CHART" --namespace services -f "$f" >/dev/null 2>"$s4/err"; then
+    echo "FAIL  invalid/$(basename "$f") renders: $(head -1 "$f")"; fail=1
+  else
+    echo "ok  refused invalid/$(basename "$f"): $(grep -m1 -oE "at '[^']*'.*|error calling.*|execution error.*" "$s4/err" | cut -c1-110)"
+  fi
+done
+# The template checks hold even if schema validation were skipped (the
+# admission policy forbids that; this is the second line).
+for args in "thing --set name=thing --set-string image=ghcr.io/o/r:t --set port=8080 --namespace kube-system" \
+            "other --set name=thing --set-string image=ghcr.io/o/r:t --set port=8080 --namespace services"; do
+  # shellcheck disable=SC2086  # word splitting intended
+  if helm template $args "$S4_CHART" >/dev/null 2>&1; then
+    echo "FAIL  renders with: $args"; fail=1
+  else echo "ok  refused: $args"; fi
+done
+if helm template thing "$S4_CHART" --namespace services --skip-schema-validation \
+     -f "$S4_CHART/test-values/invalid/name-injection.yaml" >/dev/null 2>&1; then
+  echo "FAIL  name injection renders when schema validation is skipped"; fail=1
+else echo "ok  name injection refused by the templates too"; fi
+
+step "step 4: invariants of every rendered release"
+for f in "$S4_CHART"/test-values/valid/*.yaml; do
+  base="$(basename "$f" .yaml)"
+  [[ -s "$s4/$base.yaml" ]] || continue
+  yaml_to_json < "$s4/$base.yaml" > "$s4/$base.json"
+  yaml_to_json < "$f" | jq -c '{size: "small", env: {}, secrets: [], volume: "", database: false, metrics: false, health_path: ""} + .' > "$s4/$base.values.json"
+  # shellcheck disable=SC2016  # jq variables
+  s4_check "valid/$base: objects, security context, secrets, routes, network" '
+    $v[0] as $v | $v.name as $n
+    | ([.[] | .kind] | sort) as $kinds
+    | (["Deployment","Middleware","NetworkPolicy","Service","ServiceAccount","IngressRoute"]
+       + (if $v.volume != "" then ["PersistentVolumeClaim"] else [] end) | sort) as $want
+    | (if $kinds != $want then "kinds \($kinds), want \($want)" else empty end),
+      (.[] | select(.metadata.namespace != null) | "\(.kind) sets a namespace"),
+      (.[] | select(.metadata.name | test("^\($n)(-strip|-data)?$") | not) | "\(.kind) \(.metadata.name): name not derived from \($n)"),
+      (.[] | select(.kind == "ServiceAccount" and .automountServiceAccountToken != false) | "ServiceAccount automounts a token"),
+      (.[] | select(.kind == "Service") | select(.spec.type != "ClusterIP" or any(.spec.ports[]; has("nodePort"))) | "Service not ClusterIP"),
+      (.[] | select(.kind == "Deployment") | .spec.template as $t | $t.spec as $p | $p.containers[0] as $c
+        | (if $p.serviceAccountName != $n then "serviceAccountName \($p.serviceAccountName)" else empty end),
+          (if $p.automountServiceAccountToken != false then "pod automounts a token" else empty end),
+          (if $p.hostNetwork or $p.hostPID or $p.hostIPC then "host namespaces" else empty end),
+          (if $p.securityContext.runAsNonRoot != true or $p.securityContext.seccompProfile.type != "RuntimeDefault" then "pod security context" else empty end),
+          (if ($p.containers | length) != 1 or ($p.initContainers // []) != [] then "containers" else empty end),
+          (if $c.securityContext.allowPrivilegeEscalation != false or $c.securityContext.readOnlyRootFilesystem != true
+              or $c.securityContext.capabilities.drop != ["ALL"] or ($c.securityContext.capabilities.add // []) != []
+           then "container security context" else empty end),
+          (if $c.image != $v.image then "image \($c.image)" else empty end),
+          (if $c.resources.limits.memory != ({"small": "64Mi", "medium": "256Mi"}[$v.size]) then "memory limit \($c.resources.limits.memory) for size \($v.size)" else empty end),
+          (if ($c.envFrom // []) != [] then "envFrom" else empty end),
+          ([$c.env[]? | select(.valueFrom) | .valueFrom | select(.secretKeyRef.name != "svc-\($n)" or (keys != ["secretKeyRef"])) ] | if length > 0 then "env from elsewhere than svc-\($n): \(.)" else empty end),
+          ([$c.env[]? | select(.valueFrom) | .name] | sort) as $sk
+          | (($v.secrets + (if $v.database then ["DATABASE_URL"] else [] end)) | unique) as $wantsk
+          | (if $sk != $wantsk then "secret env \($sk), want \($wantsk)" else empty end),
+          ([$c.env[]? | .name] | if length != (unique | length) then "duplicate env names" else empty end),
+          ([$p.volumes[] | .name] | sort | if . != (["agent-platform-token","tmp"] + (if $v.volume != "" then ["data"] else [] end) | sort) then "volumes \(.)" else empty end),
+          ($p.volumes[] | select(.name == "agent-platform-token") | .projected.sources[0].serviceAccountToken.audience
+            | if . != "agent-platform-gateway" then "token audience \(.)" else empty end),
+          (if ($t.metadata.labels["agent-platform/scrape"] == "true") != $v.metrics then "scrape label vs metrics" else empty end),
+          (if ($t.metadata.labels["agent-platform/database"] == "true") != $v.database then "database label vs database" else empty end)),
+      (.[] | select(.kind == "IngressRoute")
+        | (if .spec.entryPoints != ["tailnet"] then "IngressRoute entryPoints \(.spec.entryPoints) (must be [tailnet] only)" else empty end),
+          (.spec.routes[] | (if .match != "Path(`/\($n)`) || PathPrefix(`/\($n)/`)" then "route match \(.match)" else empty end),
+            (if .middlewares != [{"name": "\($n)-strip"}] or ([.services[] | .name] != [$n]) then "route targets" else empty end))),
+      (.[] | select(.kind == "Middleware") | select(.spec != {"stripPrefix": {"prefixes": ["/\($n)"]}}) | "Middleware \(.spec)"),
+      (.[] | select(.kind == "NetworkPolicy")
+        | (if any(.spec.egress[]?.to[]?, .spec.ingress[]?.from[]?; has("ipBlock")) then "chart NetworkPolicy has an ipBlock" else empty end),
+          (if (any(.spec.egress[]?.to[]?; .podSelector.matchLabels["app.kubernetes.io/name"] == "postgres")) != $v.database then "postgres egress vs database" else empty end),
+          (if (any(.spec.ingress[]?.from[]?; .namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == "observability")) != $v.metrics then "observability ingress vs metrics" else empty end)),
+      (.[] | select(.kind == "PersistentVolumeClaim") | select(.metadata.annotations["helm.sh/resource-policy"] != "keep") | "PVC not kept on uninstall")
+  ' "$s4/$base.json" "--slurpfile v $s4/$base.values.json"
+done
+
+step "step 4: confinement of namespace services (infra/services)"
+render "$INFRA/services" | yaml_to_json > "$s4/services.json"
+render "$INFRA/agents" | yaml_to_json > "$s4/agents.json"
+render "$INFRA/apps" | yaml_to_json > "$s4/apps.json"
+S="$s4/services.json"
+s4_check "namespace services enforces Pod Security restricted" '
+  [.[] | select(.kind == "Namespace" and .metadata.name == "services")
+   | select(.metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted")]
+  | if length != 1 then "missing" else empty end' "$S"
+s4_check "every platform object in services is named platform.<x> (no release can collide)" '
+  .[] | select(.metadata.namespace == "services") | select(.metadata.name | startswith("platform.") | not)
+  | "\(.kind) \(.metadata.name)"' "$S"
+s4_check "quota: 1Gi memory limits, no NodePort or LoadBalancer; LimitRange gives every container a limit" '
+  ([.[] | select(.kind == "ResourceQuota" and .metadata.namespace == "services") | .spec.hard]
+   | if length != 1 or .[0]["limits.memory"] != "1Gi" or .[0]["services.nodeports"] != "0"
+        or .[0]["services.loadbalancers"] != "0" then "ResourceQuota \(.)" else empty end),
+  ([.[] | select(.kind == "LimitRange" and .metadata.namespace == "services") | .spec.limits[] | select(.type == "Container")]
+   | if length != 1 or .[0].default.memory == null or .[0].max.memory != "256Mi" then "LimitRange \(.)" else empty end)' "$S"
+s4_check "services: default deny, ingress and egress" '
+  [.[] | select(.kind == "NetworkPolicy" and .metadata.namespace == "services" and .spec.podSelector == {}
+     and (.spec.policyTypes | index("Ingress") and index("Egress")))]
+  | if length == 0 then "no default-deny NetworkPolicy" else empty end' "$S"
+# shellcheck disable=SC2016
+s4_check "services: internet egress excludes exactly what the agent environments exclude" '
+  ($a | [.[] | select(.kind == "NetworkPolicy" and .metadata.name == "egress-internet") | .spec.egress[0].to[0].ipBlock] | unique) as $agents
+  | [.[] | select(.kind == "NetworkPolicy" and .metadata.namespace == "services") | .spec.egress[]?.to[]? | select(has("ipBlock")) | .ipBlock]
+  | if length != 1 or ($agents | length) != 1 or (.[0].except | sort) != ($agents[0].except | sort) or .[0].cidr != "0.0.0.0/0"
+    then "services \(.), agents \($agents)" else empty end' "$S" "--slurpfile a $s4/agents.json"
+s4_check "services: no other policy opens ingress or a CIDR" '
+  .[] | select(.kind == "NetworkPolicy" and .metadata.namespace == "services")
+  | select((.spec.ingress // []) != [] or (.metadata.name != "platform.egress-internet" and any(.spec.egress[]?.to[]?; has("ipBlock"))))
+  | .metadata.name' "$S"
+s4_check "nothing cluster-wide is granted (no ClusterRole or ClusterRoleBinding in infra/services)" '
+  .[] | select(.kind == "ClusterRole" or .kind == "ClusterRoleBinding") | "\(.kind) \(.metadata.name)"' "$S"
+s4_check "services-reconciler may manage HelmReleases in services and nothing else" '
+  ([.[] | select(.kind == "Role" and .metadata.name == "platform.services-reconciler")]
+   | if length != 1 or .[0].metadata.namespace != "services"
+        or .[0].rules != [{"apiGroups": ["helm.toolkit.fluxcd.io"], "resources": ["helmreleases"],
+                          "verbs": ["get","list","watch","create","update","patch","delete"]}]
+     then "Role \(.)" else empty end),
+  (.[] | select(.kind == "RoleBinding" or .kind == "ClusterRoleBinding")
+   | select(any(.subjects[]?; .name == "services-reconciler"))
+   | select(.metadata.name != "platform.services-reconciler" or .metadata.namespace != "services"
+            or .roleRef != {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "platform.services-reconciler"})
+   | "\(.kind) \(.metadata.name)")' "$S"
+# shellcheck disable=SC2016  # $names are jq variables
+s4_check "the release installer: kinds of the chart only, no RBAC, no subresources, no wildcards" '
+  [.[] | select(.kind == "Role" and .metadata.name == "platform.agent-service-installer")]
+  | if length != 1 or .[0].metadata.namespace != "services" then "Role missing or not in services"
+    else .[0].rules[] | select(
+      any(.apiGroups[]; . as $g | ["", "apps", "networking.k8s.io", "traefik.io"] | index($g) | not)
+      or any(.resources[]; . == "*" or contains("/") or . == "roles" or . == "rolebindings")
+      or any(.verbs[]; . == "*" or . == "escalate" or . == "bind" or . == "impersonate")
+      or ((.resourceNames // []) != []))
+      | "rule \(.)" end' "$S"
+s4_check "the gateway Role in services is exactly the contract (docs/deploy-api.md)" '
+  [.[] | select(.kind == "Role" and .metadata.name == "platform.gateway")]
+  | if length != 1 or .[0].metadata.namespace != "services" then "Role missing"
+    elif .[0].rules != [
+      {"apiGroups": ["helm.toolkit.fluxcd.io"], "resources": ["helmreleases"], "verbs": ["get","list","watch"]},
+      {"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["get","list","watch"]},
+      {"apiGroups": [""], "resources": ["pods","events"], "verbs": ["get","list","watch"]},
+      {"apiGroups": [""], "resources": ["pods/log"], "verbs": ["get"]},
+      {"apiGroups": ["events.k8s.io"], "resources": ["events"], "verbs": ["get","list","watch"]},
+      {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get","create","update","patch","delete"]},
+      {"apiGroups": [""], "resources": ["persistentvolumeclaims"], "verbs": ["get","delete"]}]
+    then "rules changed: \(.[0].rules)" else empty end' "$S"
+# shellcheck disable=SC2016  # $names are jq variables
+s4_check "Flux applies the services repository confined (Kustomization services)" '
+  [.[] | select(.kind == "Kustomization" and .metadata.name == "services")]
+  | if length != 1 then "missing" else .[0].spec as $s
+    | (if $s.serviceAccountName != "services-reconciler" then "serviceAccountName \($s.serviceAccountName)" else empty end),
+      (if $s.targetNamespace != "services" then "targetNamespace \($s.targetNamespace)" else empty end),
+      (if $s.sourceRef != {"kind": "GitRepository", "name": "services"} then "sourceRef \($s.sourceRef)" else empty end),
+      ($s | keys - ["interval","retryInterval","timeout","sourceRef","path","serviceAccountName","targetNamespace","prune","wait"]
+       | if length > 0 then "unexpected fields \(.) (decryption, postBuild, kubeConfig, patches... widen what the repository can do)" else empty end)
+    end' "$S"
+s4_check "only services/*.yaml of the services repository is ever built" '
+  [.[] | select(.kind == "GitRepository" and .metadata.name == "services") | .spec.ignore | split("\n") | map(select(. != ""))]
+  | if . != [["/*", "!/services/", "/services/**", "!/services/*.yaml"]] then "ignore \(.)" else empty end' "$S"
+s4_check "the chart comes from this repository (HelmChart agent-service), the Receiver pokes only the services source" '
+  ([.[] | select(.kind == "HelmChart" and .metadata.name == "agent-service" and .metadata.namespace == "flux-system")
+    | select(.spec.chart == "./infra/charts/agent-service" and .spec.sourceRef == {"kind": "GitRepository", "name": "flux-system"})]
+   | if length != 1 then "HelmChart flux-system/agent-service missing or changed" else empty end),
+  (.[] | select(.kind == "Receiver") | select(.spec.resources != [{"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository", "name": "services"}]) | "Receiver \(.metadata.name) resources")' "$S"
+# shellcheck disable=SC2016  # $names are jq variables
+s4_check "admission policies fail closed and deny, in namespace services" '
+  ([.[] | select(.kind == "ValidatingAdmissionPolicy")] | map(.metadata.name) | sort) as $p
+  | (if $p != ["agent-platform-gateway-secrets","agent-platform-installer-secrets","agent-platform-services-helmreleases"] then "policies \($p)" else empty end),
+    (.[] | select(.kind == "ValidatingAdmissionPolicy" and .spec.failurePolicy != "Fail") | "\(.metadata.name) failurePolicy"),
+    ([.[] | select(.kind == "ValidatingAdmissionPolicyBinding"
+       and .spec.validationActions == ["Deny"]
+       and .spec.matchResources.namespaceSelector.matchLabels == {"kubernetes.io/metadata.name": "services"}) | .spec.policyName] | sort
+     | if . != $p then "bindings \(.)" else empty end)' "$S"
+# shellcheck disable=SC2016  # $names are jq variables
+s4_check "the HelmRelease policy names the installer, the chart and the gateway as they exist" '
+  ([.[] | select(.kind == "ValidatingAdmissionPolicy") | .spec.validations[].expression, .spec.matchConditions[]?.expression] | join(" ")) as $e
+  | (if ($e | contains("'"'"'platform.agent-service-installer'"'"'")) and any(.[]; .kind == "ServiceAccount" and .metadata.name == "platform.agent-service-installer" and .metadata.namespace == "services") | not then "installer" else empty end),
+    (if ($e | contains("system:serviceaccount:services:platform.agent-service-installer")) | not then "installer username" else empty end),
+    (if ($e | contains("system:serviceaccount:agent-platform:gateway")) | not then "gateway username" else empty end),
+    (if ($e | contains("chartRef.name == '"'"'agent-service'"'"'")) | not then "chart name" else empty end)' "$S"
+s4_check "Postgres: pinned by digest, at most 256Mi, reachable only from the gateway and services pods with the database label" '
+  ([.[] | select(.kind == "StatefulSet" and .metadata.name == "postgres") | .spec.template.spec.containers[0]]
+   | if length != 1 or (.[0].image | test("@sha256:[0-9a-f]{64}$") | not) or .[0].resources.limits.memory != "256Mi"
+     then "StatefulSet postgres \(.[0].image) \(.[0].resources)" else empty end),
+  ([.[] | select(.kind == "NetworkPolicy" and .metadata.name == "postgres-ingress") | .spec.ingress]
+   | if . != [[{"from": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "gateway"}}},
+                        {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "services"}},
+                         "podSelector": {"matchLabels": {"agent-platform/database": "true"}}}],
+                "ports": [{"port": 5432, "protocol": "TCP"}]}]] then "postgres-ingress \(.)" else empty end)' "$S"
+s4_check "the gateway starts without the step 4 Secrets (gateway-services, postgres-admin optional)" '
+  .[] | select(.kind == "Deployment" and .metadata.name == "gateway") | .spec.template.spec.containers[0]
+  | (.envFrom[] | select(.secretRef.name == "gateway-services" and .secretRef.optional != true) | "gateway-services not optional"),
+    (.env[] | select(.valueFrom.secretKeyRef.name == "postgres-admin" and .valueFrom.secretKeyRef.optional != true) | "postgres-admin not optional")' "$s4/apps.json"
+# Secret references in infra/services (Postgres) have a template, as for apps
+# and agents above.
+while read -r ns name key; do
+  mapfile -t tmpl < <(grep -l -x "  name: $name" "${templates[@]}" | xargs -r grep -l -x "  namespace: $ns" || true)
+  if [[ "${#tmpl[@]}" -ne 1 ]] || ! grep -Eq "^  $key:" "${tmpl[0]}"; then
+    echo "FAIL  Secret $ns/$name key $key has no single *.example.yaml template"; fail=1
+  else echo "ok  $ns/$name $key"; fi
+done < <(jq -r -s '.[] | select(.spec.template.spec.containers?) | .metadata.namespace as $ns
+  | .spec.template.spec.containers[].env[]? | .valueFrom.secretKeyRef? // empty | "\($ns) \(.name) \(.key)"' "$S" | sort -u)
+
+step "step 4: every HelmRelease field of Flux ${S4_FLUX_VERSION} was reviewed by the admission policy"
+if curl --http1.1 -fsSL -m 120 -o "$s4/flux.yaml" \
+     "https://github.com/fluxcd/flux2/releases/download/${S4_FLUX_VERSION}/install.yaml"; then
+  yaml_to_json < "$s4/flux.yaml" \
+    | jq -r 'select(.kind == "CustomResourceDefinition" and .metadata.name == "helmreleases.helm.toolkit.fluxcd.io")
+             | .spec.versions[] | select(.name == "v2") | .schema.openAPIV3Schema.properties.spec.properties | keys[]' \
+    | sort > "$s4/crd-fields"
+  jq -r -s '.[] | select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "agent-platform-services-helmreleases")
+         | .metadata.annotations["agent-platform/helmrelease-spec-fields-reviewed"] | split(",")[] | gsub("\\s"; "")' "$S" \
+    | sort > "$s4/reviewed"
+  new="$(comm -23 "$s4/crd-fields" "$s4/reviewed")"
+  if [[ ! -s "$s4/crd-fields" ]]; then echo "FAIL  HelmRelease CRD not found in Flux ${S4_FLUX_VERSION}"; fail=1
+  elif [[ -n "$new" ]]; then
+    echo "FAIL  HelmRelease .spec fields not reviewed in infra/services/admission-policies.yaml: ${new//$'\n'/, }"; fail=1
+  else echo "ok  $(wc -l < "$s4/crd-fields") fields, all reviewed"; fi
+else
+  echo "FAIL  could not download the Flux ${S4_FLUX_VERSION} install manifest"; fail=1
+fi
+
+step "step 4: Traefik chart ${S4_TRAEFIK_CHART_VERSION} with the tailnet entry point: never on the public interface"
+# k3s v1.36.7+k3s1 ships Rancher's repackage traefik-40.1.8+up40.1.0 (from
+# k3s's manifests/traefik.yaml). Render upstream 40.1.0 with k3s's values and
+# the HelmChartConfig's.
+yq -r '.spec.valuesContent' <(jq -c -s '.[] | select(.kind == "HelmChartConfig" and .metadata.name == "traefik")' "$S") \
+  > "$s4/traefik-ours.yaml"
+cat > "$s4/traefik-k3s.yaml" <<'EOF'
+# The values k3s v1.36.7+k3s1 sets (manifests/traefik.yaml), minus image and
+# registry overrides.
+providers:
+  kubernetesIngress:
+    publishedService:
+      enabled: true
+priorityClassName: "system-cluster-critical"
+service:
+  spec:
+    ipFamilyPolicy: "PreferDualStack"
+EOF
+if helm template traefik traefik --repo https://traefik.github.io/charts --version "$S4_TRAEFIK_CHART_VERSION" \
+     --namespace kube-system -f "$s4/traefik-k3s.yaml" -f "$s4/traefik-ours.yaml" > "$s4/traefik.yaml" 2>"$s4/err"; then
+  yaml_to_json < "$s4/traefik.yaml" > "$s4/traefik.json"
+  # shellcheck disable=SC2016
+  s4_check "entry point tailnet: container port, no hostPort, not on the LoadBalancer; traefik-tailnet selects the pod" '
+    ([.[] | select(.kind == "Deployment") | .spec.template] | first) as $t
+    | ($t.spec.containers[0]) as $c
+    | (if ([$c.ports[] | select(.name == "tailnet" and .containerPort == 8100 and (has("hostPort") | not))] | length) != 1
+       then "container port tailnet: \($c.ports)" else empty end),
+      (if ($c.args | index("--entryPoints.tailnet.address=:8100/tcp")) == null then "no --entryPoints.tailnet.address arg" else empty end),
+      (.[] | select(.kind == "Service" and .spec.type == "LoadBalancer") | .spec.ports[]
+       | select(.name == "tailnet" or .port == 8100 or .targetPort == "tailnet" or .targetPort == 8100) | "LoadBalancer Service exposes \(.)"),
+      (.[] | select(.kind == "DaemonSet" or (.spec.template.spec.hostNetwork // false)) | "\(.kind) \(.metadata.name) on the host network"),
+      ($s[] | select(.kind == "Service" and .metadata.name == "traefik-tailnet")
+       | (if (.spec.selector | to_entries | all(.value == $t.metadata.labels[.key])) | not then "traefik-tailnet selector \(.spec.selector) does not match \($t.metadata.labels)" else empty end),
+         (if .spec.type != "ClusterIP" or .spec.ports[0].targetPort != "tailnet" then "traefik-tailnet \(.spec)" else empty end))
+  ' "$s4/traefik.json" "--slurpfile s $S"
+  s4_check "the svc tailnet Ingress sends everything to traefik-tailnet" '
+    [.[] | select(.kind == "Ingress" and .metadata.name == "svc-tailnet")]
+    | if length != 1 or .[0].spec.ingressClassName != "tailscale" or .[0].spec.tls != [{"hosts": ["svc"]}]
+         or .[0].spec.rules[0].http.paths[0].backend.service.name != "traefik-tailnet"
+      then "Ingress svc-tailnet \(.)" else empty end' "$S"
+else
+  echo "FAIL  helm template traefik: $(cat "$s4/err")"; fail=1
+fi
+
+step "step 4: confinement against a live API server (scripts/test-confinement.sh)"
+if command -v kube-apiserver >/dev/null && command -v etcd >/dev/null; then
+  bash "$INFRA/scripts/test-confinement.sh" || fail=1
+else
+  echo "SKIPPED: kube-apiserver and etcd not on PATH (add nixpkgs#kubernetes nixpkgs#etcd)"
+fi
+rm -rf "$s4"
+# ====================== end of step 4 block ===========================
+
 echo
 if [[ "$fail" -ne 0 ]]; then echo "VALIDATION FAILED"; exit 1; fi
 echo "ALL CHECKS PASSED"
