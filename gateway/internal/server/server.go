@@ -1,6 +1,6 @@
 // Package server implements the gateway HTTP API described in
-// docs/gateway-api.md, plus the background sender that retries queued
-// messages.
+// docs/gateway-api.md and docs/pages-api.md, plus the background sender
+// that retries queued messages and the sweep that deletes expired pages.
 package server
 
 import (
@@ -16,6 +16,7 @@ import (
 	"agent-platform/gateway/internal/auth"
 	"agent-platform/gateway/internal/metrics"
 	"agent-platform/gateway/internal/provider"
+	"agent-platform/gateway/internal/storage"
 	"agent-platform/gateway/internal/store"
 )
 
@@ -29,6 +30,18 @@ type Config struct {
 	// DefaultChannel is used when a request omits "channel" for the owner.
 	DefaultChannel string
 	Logger         *slog.Logger
+	// Pages and Artifacts are the object storage buckets. Both nil means
+	// storage is not configured: page and artifact calls answer
+	// storage_unavailable.
+	Pages     storage.Bucket
+	Artifacts storage.Bucket
+	// PagesBaseURL prefixes page URLs: <PagesBaseURL>/<name>/.
+	PagesBaseURL string
+	// ArtifactMaxBytes caps one artifact. Default DefaultArtifactMaxBytes.
+	ArtifactMaxBytes int64
+	// SweepInterval is how often expired pages are deleted. Default
+	// DefaultSweepInterval.
+	SweepInterval time.Duration
 	// Now and SendTimeout are overridable for tests.
 	Now         func() time.Time
 	SendTimeout time.Duration
@@ -49,6 +62,16 @@ type Server struct {
 	mMessages      *metrics.CounterVec
 	mOwnerNotices  *metrics.CounterVec
 	mGrantRequired *metrics.CounterVec
+
+	siteLimits     siteLimits
+	pageLocks      keyedLocks
+	mPagePublishes *metrics.CounterVec
+	mPageBytes     *metrics.CounterVec
+	mPagesRemoved  *metrics.CounterVec
+	mSweepErrors   *metrics.CounterVec
+	mArtifactOps   *metrics.CounterVec
+	mArtifactBytes *metrics.CounterVec
+	mStorageErrors *metrics.CounterVec
 }
 
 func New(cfg Config) *Server {
@@ -64,6 +87,12 @@ func New(cfg Config) *Server {
 	if cfg.Owner == nil {
 		cfg.Owner = map[string]string{}
 	}
+	if cfg.ArtifactMaxBytes <= 0 {
+		cfg.ArtifactMaxBytes = DefaultArtifactMaxBytes
+	}
+	if cfg.SweepInterval <= 0 {
+		cfg.SweepInterval = DefaultSweepInterval
+	}
 	s := &Server{
 		cfg:     cfg,
 		st:      cfg.Store,
@@ -72,6 +101,8 @@ func New(cfg Config) *Server {
 		mux:     http.NewServeMux(),
 		wake:    make(chan struct{}, 1),
 		metrics: metrics.NewRegistry(),
+
+		siteLimits: defaultSiteLimits,
 	}
 	m := s.metrics
 	s.mHTTP = m.Counter("ap_gateway_http_requests_total", "HTTP requests by route and status code.", "route", "code")
@@ -79,11 +110,24 @@ func New(cfg Config) *Server {
 	s.mAttempts = m.Counter("ap_gateway_send_attempts_total", "Provider delivery attempts by channel and result.", "channel", "result")
 	s.mMessages = m.Counter("ap_gateway_messages_total", "Messages reaching a final status, by channel and status.", "channel", "status")
 	s.mOwnerNotices = m.Counter("ap_gateway_owner_notifications_total", "Owner notifications about permission walls.")
-	s.mGrantRequired = m.Counter("ap_gateway_grant_required_total", "Messages refused for lack of a grant.")
+	s.mGrantRequired = m.Counter("ap_gateway_grant_required_total", "Requests refused with grant_required (messages without a grant, page pin requests).")
+	s.mPagePublishes = m.Counter("ap_gateway_page_publishes_total", "Page publish attempts by result (ok, invalid, too_large, forbidden, error).", "result")
+	s.mPageBytes = m.Counter("ap_gateway_page_published_bytes_total", "Unpacked bytes of successfully published pages.")
+	s.mPagesRemoved = m.Counter("ap_gateway_pages_removed_total", "Pages taken down, by reason (deleted, expired).", "reason")
+	s.mSweepErrors = m.Counter("ap_gateway_page_sweep_errors_total", "Errors during the expired-page sweep.")
+	s.mArtifactOps = m.Counter("ap_gateway_artifact_requests_total", "Artifact requests by operation and result.", "op", "result")
+	s.mArtifactBytes = m.Counter("ap_gateway_artifact_bytes_total", "Artifact bytes transferred, by direction (in, out).", "direction")
+	s.mStorageErrors = m.Counter("ap_gateway_storage_errors_total", "Object storage failures by operation.", "op")
 	m.GaugeFunc("ap_gateway_messages_queued", "Messages waiting for delivery or retry.", func() (float64, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		n, err := s.st.CountQueued(ctx)
+		return float64(n), err
+	})
+	m.GaugeFunc("ap_gateway_pages", "Published pages, including expired ones not yet swept.", func() (float64, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		n, err := s.st.CountPages(ctx)
 		return float64(n), err
 	})
 	s.routes()
@@ -104,6 +148,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/grants", s.admin(s.handleAddGrant))
 	s.mux.HandleFunc("DELETE /v1/grants", s.admin(s.handleDeleteGrant))
 	s.mux.HandleFunc("GET /v1/grants", s.admin(s.handleListGrants))
+
+	s.mux.HandleFunc("PUT /v1/pages/{name}", s.authed(s.handlePublishPage))
+	s.mux.HandleFunc("GET /v1/pages", s.authed(s.handleListPages))
+	s.mux.HandleFunc("GET /v1/pages/{name}", s.authed(s.handleGetPage))
+	s.mux.HandleFunc("DELETE /v1/pages/{name}", s.authed(s.handleDeletePage))
+	s.mux.HandleFunc("POST /v1/pages/{name}/pin", s.authed(s.handlePinPage))
+	s.mux.HandleFunc("DELETE /v1/pages/{name}/pin", s.authed(s.handleUnpinPage))
+
+	s.mux.HandleFunc("GET /v1/artifacts", s.authed(s.handleListArtifacts))
+	s.mux.HandleFunc("PUT /v1/artifacts/{key...}", s.authed(s.handlePutArtifact))
+	s.mux.HandleFunc("GET /v1/artifacts/{key...}", s.authed(s.handleGetArtifact))
+	s.mux.HandleFunc("HEAD /v1/artifacts/{key...}", s.authed(s.handleHeadArtifact))
+	s.mux.HandleFunc("DELETE /v1/artifacts/{key...}", s.authed(s.handleDeleteArtifact))
 
 	s.mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint", "")

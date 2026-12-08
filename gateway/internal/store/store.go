@@ -1,5 +1,6 @@
 // Package store keeps the gateway's state in SQLite: identities, grants,
-// messages (with idempotency keys) and the owner-notice rate limit.
+// messages (with idempotency keys), the owner-notice rate limit and page
+// metadata.
 package store
 
 import (
@@ -100,6 +101,19 @@ var migrations = []string{
 		sent_at  INTEGER NOT NULL,
 		PRIMARY KEY (identity, command)
 	);`,
+	// Step 2: published pages. expires_at is NULL for a pinned page.
+	`CREATE TABLE pages (
+		name         TEXT PRIMARY KEY,
+		owner        TEXT NOT NULL,
+		generation   TEXT NOT NULL,
+		files        INTEGER NOT NULL,
+		bytes        INTEGER NOT NULL,
+		ttl_days     INTEGER NOT NULL,
+		published_at INTEGER NOT NULL,
+		expires_at   INTEGER
+	);
+	CREATE INDEX pages_owner ON pages (owner);
+	CREATE INDEX pages_expiry ON pages (expires_at) WHERE expires_at IS NOT NULL;`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

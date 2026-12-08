@@ -10,9 +10,11 @@ import (
 	"net"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"os"
 	"os/signal"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"agent-platform/gateway/internal/auth"
 	"agent-platform/gateway/internal/provider"
 	"agent-platform/gateway/internal/server"
+	"agent-platform/gateway/internal/storage"
 	"agent-platform/gateway/internal/store"
 )
 
@@ -74,6 +77,15 @@ type config struct {
 	emailFrom      string
 	ownerEmail     string
 	defaultChannel string
+
+	s3Endpoint      string
+	s3Region        string
+	s3AccessKey     string
+	s3SecretKey     string
+	pagesBucket     string
+	artifactsBucket string
+	pagesBaseURL    string
+	artifactMax     string
 }
 
 func loadConfig() config {
@@ -95,6 +107,15 @@ func loadConfig() config {
 		emailFrom:      get("AP_EMAIL_FROM", ""),
 		ownerEmail:     get("AP_OWNER_EMAIL", ""),
 		defaultChannel: get("AP_OWNER_DEFAULT_CHANNEL", ""),
+
+		s3Endpoint:      get("AP_S3_ENDPOINT", ""),
+		s3Region:        get("AP_S3_REGION", "garage"),
+		s3AccessKey:     get("AP_S3_ACCESS_KEY", ""),
+		s3SecretKey:     get("AP_S3_SECRET_KEY", ""),
+		pagesBucket:     get("AP_S3_PAGES_BUCKET", "pages"),
+		artifactsBucket: get("AP_S3_ARTIFACTS_BUCKET", "artifacts"),
+		pagesBaseURL:    get("AP_PAGES_BASE_URL", ""),
+		artifactMax:     get("AP_ARTIFACT_MAX_BYTES", ""),
 	}
 }
 
@@ -181,6 +202,14 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("AP_SA_AUTH must be auto, on or off, got %q", cfg.saAuth)
 	}
 
+	objects, err := storageConfig(cfg)
+	if err != nil {
+		return err
+	}
+	if objects.pages == nil {
+		log.Warn("AP_S3_ENDPOINT is not set: pages and artifacts are unavailable")
+	}
+
 	st, err := store.Open(cfg.dbPath)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", cfg.dbPath, err)
@@ -194,6 +223,11 @@ func run(log *slog.Logger) error {
 		Owner:          owner,
 		DefaultChannel: defaultChannel,
 		Logger:         log,
+
+		Pages:            objects.pages,
+		Artifacts:        objects.artifacts,
+		PagesBaseURL:     cfg.pagesBaseURL,
+		ArtifactMaxBytes: objects.artifactMax,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -203,6 +237,11 @@ func run(log *slog.Logger) error {
 	go func() {
 		srv.RunSender(ctx)
 		close(senderDone)
+	}()
+	sweeperDone := make(chan struct{})
+	go func() {
+		srv.RunSweeper(ctx)
+		close(sweeperDone)
 	}()
 
 	httpSrv := &http.Server{
@@ -224,7 +263,7 @@ func run(log *slog.Logger) error {
 		channels = append(channels, ch)
 	}
 	log.Info("gateway listening", "addr", ln.Addr().String(), "db", cfg.dbPath, "channels", channels,
-		"default_channel", defaultChannel, "sa_auth", reviewer != nil)
+		"default_channel", defaultChannel, "sa_auth", reviewer != nil, "storage", objects.pages != nil)
 
 	select {
 	case err := <-errc:
@@ -236,5 +275,53 @@ func run(log *slog.Logger) error {
 	defer cancel()
 	err = httpSrv.Shutdown(shutCtx)
 	<-senderDone
+	<-sweeperDone
 	return err
+}
+
+type objectStorage struct {
+	pages, artifacts storage.Bucket
+	artifactMax      int64
+}
+
+// storageConfig builds the S3 buckets from AP_S3_*. Without
+// AP_S3_ENDPOINT it returns no buckets and the gateway runs without pages
+// and artifacts.
+func storageConfig(cfg config) (objectStorage, error) {
+	out := objectStorage{artifactMax: server.DefaultArtifactMaxBytes}
+	if cfg.artifactMax != "" {
+		n, err := strconv.ParseInt(cfg.artifactMax, 10, 64)
+		if err != nil || n < 1 {
+			return out, fmt.Errorf("AP_ARTIFACT_MAX_BYTES must be a positive number of bytes, got %q", cfg.artifactMax)
+		}
+		out.artifactMax = n
+	}
+	if cfg.s3Endpoint == "" {
+		return out, nil
+	}
+	if cfg.s3AccessKey == "" || cfg.s3SecretKey == "" {
+		return out, errors.New("AP_S3_ENDPOINT is set, so AP_S3_ACCESS_KEY and AP_S3_SECRET_KEY are required")
+	}
+	if cfg.pagesBaseURL == "" {
+		return out, errors.New("AP_S3_ENDPOINT is set, so AP_PAGES_BASE_URL is required (e.g. https://pages.<tailnet>.ts.net)")
+	}
+	if u, err := url.Parse(cfg.pagesBaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.RawQuery != "" || u.Fragment != "" {
+		return out, fmt.Errorf("AP_PAGES_BASE_URL %q must be an http(s) URL without query or fragment", cfg.pagesBaseURL)
+	}
+	if cfg.pagesBucket == cfg.artifactsBucket {
+		return out, errors.New("AP_S3_PAGES_BUCKET and AP_S3_ARTIFACTS_BUCKET must differ: the pages server can read the whole pages bucket")
+	}
+	c, err := storage.NewS3(storage.S3Config{
+		Endpoint:  cfg.s3Endpoint,
+		Region:    cfg.s3Region,
+		AccessKey: cfg.s3AccessKey,
+		SecretKey: cfg.s3SecretKey,
+	})
+	if err != nil {
+		return out, fmt.Errorf("AP_S3_ENDPOINT: %w", err)
+	}
+	out.pages = c.Bucket(cfg.pagesBucket)
+	out.artifacts = c.Bucket(cfg.artifactsBucket)
+	return out, nil
 }
