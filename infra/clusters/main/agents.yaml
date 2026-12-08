@@ -1,0 +1,26 @@
+# Flux entry point for step 3: the two T3 Code environments (agents/), and the
+# weekly recreation of cluster-untrusted. After apps, so the gateway and its
+# NetworkPolicies exist first. Separate from apps so that a problem here (an
+# unset node IP, an image placeholder, a wrong assumption about T3 Code)
+# never holds back the platform.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: agents
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: apps
+  interval: 10m
+  retryInterval: 1m
+  timeout: 10m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./infra/agents
+  prune: true
+  wait: true
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age

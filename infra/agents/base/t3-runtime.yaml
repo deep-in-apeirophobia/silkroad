@@ -1,0 +1,56 @@
+# ASSUMED VALUES. Everything in this file comes from a line of
+# docs/agent-env.md marked **assumed**, or from how T3 Code runs headless,
+# which the agent-env image work is confirming. When that work reports,
+# reconcile here; nothing else in infra/ repeats these values:
+#
+#   - the port (3773, also passed as T3_PORT). The Service, the Ingress, the
+#     NetworkPolicy and the probes all use the port NAME "http", not the number.
+#   - the health check (GET /healthz on that port). If the image documents a
+#     different endpoint, or none, change the three probes (a tcpSocket probe
+#     on port http is the fallback).
+#   - how the server starts: the image's default entrypoint runs the T3 server
+#     headless on 0.0.0.0:$T3_PORT. If it needs a command or flags, add
+#     `command:`/`args:` to the container below.
+#   - linking: nothing is configured for it. If pairing needs an environment
+#     variable or a Secret, add it to the container below.
+#   - the tailnet clients reach T3 over HTTPS (and WebSocket) through the
+#     Tailscale Ingress on 443 (base/tailnet-ingress.yaml). If the T3 client
+#     needs a raw TCP port instead, see the note in that file.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: t3
+spec:
+  template:
+    spec:
+      containers:
+        - name: t3
+          ports:
+            - name: http
+              containerPort: 3773
+              protocol: TCP
+          env:
+            - name: T3_PORT
+              value: "3773"
+          # Generous start-up allowance: first start on an empty /data may
+          # set up the agent home.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3

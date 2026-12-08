@@ -1,0 +1,25 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# The model credential for cluster-untrusted, read with envFrom. Separate from
+# the owner's laptop login (DESIGN.md), and separate from cluster-main's: use a
+# credential that is good for nothing else and has a spend limit, because a
+# prompt injection in hostile content can make the agent read and leak it. The
+# owner creates the real one as agent-model.enc.yaml, encrypted with SOPS:
+#
+#   cd infra/agents/cluster-untrusted
+#   sops edit agent-model.enc.yaml     # paste this content, fill one value, save
+#
+# then uncomment "- agent-model.enc.yaml" in kustomization.yaml.
+#
+# Set exactly one of the two keys and delete the other line.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: agent-model
+  namespace: agents-untrusted
+type: Opaque
+stringData:
+  # An Anthropic API key (console.anthropic.com), or
+  ANTHROPIC_API_KEY: "REPLACE_ME"
+  # a Claude subscription token from `claude setup-token`.
+  CLAUDE_CODE_OAUTH_TOKEN: "REPLACE_ME"

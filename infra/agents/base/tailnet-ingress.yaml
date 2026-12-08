@@ -1,0 +1,35 @@
+# Exposes the T3 server on the tailnet only, as https://<host>.<tailnet>.ts.net,
+# the same way as the gateway (apps/gateway/tailnet-ingress.yaml): the
+# Tailscale operator runs a proxy pod; nothing is published on the node's
+# public IP and Traefik is not involved. The overlays set <host> to t3-main or
+# t3-untrusted. Being on the tailnet is the authentication (DESIGN.md).
+#
+# ProxyClass "agent-env" (infrastructure/configs) labels the proxy pod, so the
+# NetworkPolicy t3-ingress can admit that proxy and nothing else.
+#
+# Assumes the T3 client speaks HTTPS/WebSocket to port 443 (t3-runtime.yaml).
+# If it needs a raw TCP port instead, replace this Ingress with the Service
+# annotations tailscale.com/expose: "true" and tailscale.com/hostname, and the
+# label tailscale.com/proxy-class: agent-env on the Service.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: t3-tailnet
+  labels:
+    app.kubernetes.io/name: t3
+    tailscale.com/proxy-class: agent-env
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - REPLACED_BY_OVERLAY
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: t3
+                port:
+                  name: http

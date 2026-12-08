@@ -1,0 +1,14 @@
+# cluster-main: the owner's GitHub repos (docs/agent-env.md). Long-lived; the
+# volume is kept across restarts, image updates and scale-downs.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agents-main
+resources:
+  - ../base
+  # Model credential and GitHub token, SOPS-encrypted by the owner
+  # (infra/README.md, step 3). Uncomment each once the file exists; the pod
+  # stays in CreateContainerConfigError until both are present.
+  # - agent-model.enc.yaml
+  # - agent-github.enc.yaml
+patches:
+  - path: environment.yaml

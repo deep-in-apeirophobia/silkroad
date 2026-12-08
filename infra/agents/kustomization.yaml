@@ -1,0 +1,13 @@
+# Step 3: the two in-cluster T3 Code environments (docs/agent-env.md).
+# Applied by the Flux Kustomization "agents" (clusters/main/agents.yaml), which
+# runs after "apps" so the gateway exists first. A failure here (an image
+# placeholder, a wrong assumption about T3 Code) leaves the platform alone.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - cluster-main
+  - cluster-untrusted
+  # The weekly recreation of cluster-untrusted. It runs in namespace
+  # agent-platform, so it is not part of the cluster-untrusted overlay (whose
+  # namespace transformer would move it into the namespace it acts on).
+  - untrusted-recycle

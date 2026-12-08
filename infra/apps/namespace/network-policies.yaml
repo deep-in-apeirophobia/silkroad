@@ -18,8 +18,12 @@ spec:
   policyTypes:
     - Ingress
 ---
-# The gateway API is for every caller: agents in any namespace and the
-# tailnet proxy in namespace tailscale. Callers authenticate per request.
+# The gateway API is for every caller: agents in any namespace (step 3:
+# agents-main and agents-untrusted, whose own egress policies allow the
+# gateway and nothing else here), deployed services later, and the tailnet
+# proxy in namespace tailscale. Callers authenticate per request (projected
+# ServiceAccount token or API key), so the source address grants nothing.
+# Port 8080 also serves /metrics, so in-cluster callers can read it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -55,6 +59,11 @@ spec:
 # Garage: only the gateway and the pages server may use the S3 API, and only
 # the garage-init Job may use the admin API. The RPC port (3901) is not
 # reachable at all: there is one node.
+#
+# The podSelectors have no namespaceSelector, so they match pods in
+# agent-platform only: a pod in agents-main or agents-untrusted cannot reach
+# Garage even if it carried the gateway's labels. (Those namespaces' egress
+# policies refuse the whole pod network as well.)
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

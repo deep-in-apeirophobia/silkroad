@@ -1,0 +1,21 @@
+# Proxy pods for the two T3 environments' Ingresses (t3-main, t3-untrusted),
+# selected by the label tailscale.com/proxy-class: agent-env on those
+# Ingresses. Same limits as ProxyClass "default"; the extra pod label is what
+# NetworkPolicy t3-ingress (agents/base/network-policies.yaml) admits, so no
+# other tailnet proxy and no other pod can open a connection to T3.
+apiVersion: tailscale.com/v1alpha1
+kind: ProxyClass
+metadata:
+  name: agent-env
+spec:
+  statefulSet:
+    pod:
+      labels:
+        agent-platform/tailnet-proxy: agent-env
+      tailscaleContainer:
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi

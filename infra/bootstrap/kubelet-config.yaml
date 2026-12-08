@@ -1,8 +1,9 @@
 # Kubelet config file referenced from k3s-config.yaml (kubelet-arg config=...).
 # Installed to /etc/rancher/k3s/kubelet-config.yaml by node-bootstrap.sh.
 #
-# Only swap-related settings live here: they have no command-line flag.
-# Everything else is a kubelet-arg in k3s-config.yaml.
+# Swap settings live here because they have no command-line flag; the per-pod
+# PID limit (step 3) sits next to them. Everything else is a kubelet-arg in
+# k3s-config.yaml.
 apiVersion: kubelet.config.k8s.io/v1beta1
 kind: KubeletConfiguration
 # The node has zram swap; do not refuse to start because of it.
@@ -14,3 +15,7 @@ memorySwap:
   # still enforced by limits. Set to NoSwap to keep pods out of swap entirely
   # (zram then only absorbs host processes).
   swapBehavior: LimitedSwap
+# Step 3: cap processes (and threads) per pod, so a fork bomb in an agent
+# environment, cluster-untrusted in particular, cannot exhaust the node's PIDs.
+# Applies to every pod; 4096 leaves room for parallel builds in cluster-main.
+podPidsLimit: 4096
