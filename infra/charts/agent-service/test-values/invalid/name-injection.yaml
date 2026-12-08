@@ -1,0 +1,4 @@
+# YAML injection through the name.
+name: "thing\n  namespace: kube-system"
+image: ghcr.io/o/r:t
+port: 8080

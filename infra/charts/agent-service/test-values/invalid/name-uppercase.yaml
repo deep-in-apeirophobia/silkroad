@@ -1,0 +1,4 @@
+# Uppercase.
+name: Thing
+image: ghcr.io/o/r:t
+port: 8080

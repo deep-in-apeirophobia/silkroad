@@ -1,0 +1,14 @@
+# Every field set, as the gateway emits it.
+name: thing
+image: ghcr.io/owner/repo-thing:main-abc123
+port: 8080
+size: medium
+env:
+  LOG_LEVEL: debug
+  BASE_URL: https://svc.example.ts.net/thing/
+secrets: [STRIPE_KEY, SMTP_PASSWORD]
+volume: 1Gi
+database: true
+sleep: true
+metrics: true
+health_path: /healthz

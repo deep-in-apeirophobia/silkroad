@@ -1,0 +1,12 @@
+# Optional fields present but empty, as a Go struct without omitempty emits them.
+name: a
+image: ghcr.io/owner/a@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+port: 65535
+size: small
+env: {}
+secrets: []
+volume: ""
+database: false
+sleep: false
+metrics: false
+health_path: ""

@@ -1,0 +1,3 @@
+# Offline test inputs for infra/scripts/validate.sh, not part of the chart.
+test-values/
+README.md

@@ -1,0 +1,4 @@
+# Trailing hyphen: not a valid Service name.
+name: thing-
+image: ghcr.io/o/r:t
+port: 8080
