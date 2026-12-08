@@ -1,0 +1,291 @@
+# Agent environments, step 3
+
+The contract between the `agent-env/` image and `infra/` for build step 3:
+two long-lived T3 Code servers in the cluster that the owner pairs with from
+their laptop and phone, so cluster agents appear as T3 environments.
+
+The first draft of this file assumed several things about T3 Code. They were
+checked against T3 Code v0.1.15 (the version the image pins) and are recorded
+below as facts with their sources. Sources are files in
+<https://github.com/pingdotgg/t3code> at tag `v0.1.15` unless marked as an
+experiment; experiments ran the v0.1.15 Linux release binary with a
+throwaway state directory, and the image itself under Docker.
+
+## Changes from the first draft
+
+For `infra/` to reconcile against:
+
+1. **Health check**: there is no `/healthz`. Probe `GET /.well-known/t3/environment`
+   on port 3773 (unauthenticated, returns JSON). Every unknown path, `/healthz`
+   included, returns `200` with the web app's HTML, so it proves nothing.
+2. **"Linking" is pairing.** The owner adds each cluster server to their
+   apps as an environment with an address and a one-time pairing code made by
+   `t3 pair` inside the pod. T3's separate "Linked environments" feature
+   (server to server, for agent delegation) is not what this step needs.
+   Exact steps under [Linking](#linking).
+3. **Pairing survives restarts but not a new `/data`.** Sessions live in the
+   SQLite database under `/data/t3`. `cluster-untrusted` must be re-paired
+   after each weekly recreate. There is no way to keep the pairing without
+   keeping the database, which holds the threads the recreate is meant to
+   destroy.
+4. **No secrets in logs, by redaction.** `t3 serve` prints a one-time admin
+   pairing token at every start. The entrypoint strips those lines before they
+   reach the pod log.
+5. **Worktree cleanup is built into T3** (`storageCleanup` server setting).
+   The image seeds it on first start. No cleanup job is needed.
+6. **Image build context is the repository root**, not `agent-env/`, because
+   the image builds `ap` from `cli/` and copies `skill/ap/`. Its workflow is
+   therefore standalone rather than a call to `build-image.yml`.
+7. **Volume ownership**: `/data` must be writable by uid 1000. The entrypoint
+   exits with a clear message if it is not. `fsGroup: 1000` does not apply to
+   k3s `local-path` volumes, which are host directories, but k3s's
+   provisioner creates them with mode `0777`, so no init container is needed;
+   see [Container contract](#container-contract).
+8. New optional variable `T3_HOST` (default `0.0.0.0`). `T3_ENV_LABEL` and
+   `T3_PORT` work as planned.
+9. Image size: about 1.13 GB on disk, about 490 MB compressed. Idle memory:
+   about 210 MiB.
+
+## The two environments
+
+| | `cluster-main` | `cluster-untrusted` |
+|---|---|---|
+| Namespace | `agents-main` | `agents-untrusted` |
+| Purpose | the owner's GitHub repos | inbound email, heavy browsing |
+| Memory limit | 3.5 GiB | 1.5 GiB |
+| GitHub credential | fine-grained token: selected repos, push branches and open PRs, no push to default branches | none |
+| Gateway identity | `sa:agents-main:agent` | `sa:agents-untrusted:agent` |
+| Comms | owner only, unless granted | owner only |
+| Lifetime | long-lived | pod and volume recreated on a schedule |
+| Pairing | once; lasts while used at least every 30 days | again after every recreate |
+
+Both run the same image. Differences are configuration only.
+
+## Container contract
+
+- One image, `agent-env`, built from `agent-env/Dockerfile` with the
+  repository root as build context, pushed to `ghcr.io/<owner>/<repo>-agent-env`
+  by `.github/workflows/image-agent-env.yml` (build on pull requests, push
+  `<sha>` and `latest` on main), the same pattern as the gateway and pages
+  images.
+- Runs as non-root uid and gid 1000, read-only root filesystem, no added
+  capabilities, no privilege escalation. Verified under Docker with
+  `--read-only --cap-drop ALL --security-opt no-new-privileges`. T3's own docs
+  say never to run the server as root (`docs/user/remote-access.md`).
+- PID 1 is `tini`, which forwards SIGTERM to the server and reaps processes
+  agents leave behind. On SIGTERM the server stops in about 2 seconds with
+  exit code 130 (experiment); the default 30 s grace period is enough.
+- Writable paths: `/data` (a persistent volume) and `/tmp` (emptyDir, must
+  allow exec, which emptyDir does by default). Layout of `/data`:
+
+  | Path | Contents |
+  |---|---|
+  | `/data/t3` | T3 state (`T3CODE_HOME`): `userdata/statev2.sqlite` (threads, sessions, pairing), `userdata/secrets/` (signing keys), `userdata/environment-id`, `userdata/settings.json`, `worktrees/`, `caches/`, logs |
+  | `/data/home` | `HOME`: Claude Code config (`.claude/`), git and gh config |
+  | `/data/repos` | repositories agents clone; the server's working directory |
+
+  T3 keeps all its state under its base directory, set with `--base-dir` or
+  `T3CODE_HOME` (`t3 serve --help`; experiment: nothing was written elsewhere
+  except caches under `HOME`).
+- `/data` must be writable by uid 1000. A Docker named volume inherits the
+  image's ownership. A k3s `local-path` volume is a host directory and
+  ignores `fsGroup`, but k3s's provisioner creates each volume directory with
+  mode `0777` (setup script in ConfigMap `kube-system/local-path-config`), so
+  uid 1000 can write it. The manifests therefore have no init container; a
+  root `chown` init container would also be rejected by the namespaces' Pod
+  Security `restricted` level. If the directory is ever not writable, fix it
+  on the node (infra/README.md, step 13). Not tested on k3s.
+- T3 server listens on `0.0.0.0:3773`. 3773 is T3's default port
+  (`apps/server/src/config.ts`, `DEFAULT_PORT`); the image passes it
+  explicitly because T3 picks another port when the default is taken
+  (`apps/server/src/cli/config.ts`). Configurable with `T3_PORT`. Only the
+  tailnet proxy may reach it. The proxy must pass WebSockets: clients use
+  HTTP and WebSocket on the same origin (`docs/internals/05_remote.md`). In
+  the cluster the proxy is a Tailscale Ingress that terminates HTTPS on 443
+  and forwards to port 3773, so clients use
+  `https://t3-main.<tailnet>.ts.net` (no port).
+- Health: `GET /.well-known/t3/environment` returns `200` with the
+  environment descriptor as JSON, with no authentication
+  (`packages/contracts/src/environmentHttp.ts`, `EnvironmentMetadataHttpApi`).
+  Use it for readiness and liveness. The server answers within about 5 seconds
+  of start on a new volume (migrations included) and 2 seconds on a used one
+  (experiment); a startup probe allowing 60 seconds is generous.
+- Contains: T3 Code 0.1.15 (the standalone Linux server, `t3`), Claude Code
+  2.1.337 (native binary), git, gh 2.106.0, the `ap` binary from this repo,
+  and small tools (curl, jq, make, unzip, xz, python3, openssh-client, less,
+  procps). No compilers, no Node.js, no Docker, no kubectl.
+- `ap` works with no configuration: the pod mounts a projected ServiceAccount
+  token, audience `agent-platform-gateway`, at
+  `/var/run/secrets/agent-platform/token`. Unchanged.
+- The `ap` skill from `skill/ap/` is copied at every start to
+  `$HOME/.claude/skills/ap` (`/data/home/.claude/skills/ap`), where Claude
+  Code and T3 load user skills (`docs/user/providers-claude.md`: "Loaded from
+  `<CLAUDE_CONFIG_DIR>/skills`"). It is copied rather than baked in because
+  `HOME` is on the volume; copying at every start keeps it in step with the
+  image.
+
+## Configuration (environment)
+
+- `T3_ENV_LABEL`: `cluster-main` or `cluster-untrusted`, shown in T3. The
+  entrypoint passes it as `T3CODE_ENVIRONMENT_LABEL`, which overrides the
+  hostname T3 would otherwise show
+  (`apps/server/src/environment/ServerEnvironmentLabel.ts`). A name set later
+  in T3's settings takes over from it.
+- `T3_PORT`: default `3773`.
+- `T3_HOST`: bind address, default `0.0.0.0`.
+- Model credential: `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, from a
+  Secret. Separate from the owner's laptop login. T3 passes the server's
+  environment to Claude Code (`mergeClaudeProcessEnvironment` in
+  `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`). Experiment:
+  with either variable set to a dummy value, T3 reported Claude Code as
+  installed, `ready` and authenticated (by API key, or by token); with
+  neither, "not signed in". A real model call was not tested.
+- `GH_TOKEN`: `cluster-main` only. `gh` reads it directly; the entrypoint also
+  makes git use `gh` as its credential helper for `https://github.com`.
+- `AP_GATEWAY_URL`: left unset; the in-cluster default applies.
+
+Fixed by the image, not for the manifests to set: `HOME=/data/home`,
+`T3CODE_HOME=/data/t3`, `T3CODE_ENVIRONMENT_MACHINE_KIND=server`,
+`DISABLE_AUTOUPDATER=1` (Claude Code cannot update itself on a read-only
+root; update by bumping the image).
+
+## Linking
+
+What the owner does is **pairing**: their desktop and phone apps each become
+a client of the cluster server, like any remote T3 host. The source for all
+of this is `docs/user/remote-access.md` ("Pair over a LAN or private
+network"), checked by experiment.
+
+1. In the pod, mint a one-time pairing code:
+
+   ```sh
+   kubectl -n agents-main exec t3-0 -- t3 pair --label laptop
+   ```
+
+   (`t3-0` is the one pod of StatefulSet `t3`; use `-n agents-untrusted` for
+   `cluster-untrusted`.)
+
+   It prints `Token: <code>` (and a pairing URL and QR code). The code is
+   valid for 5 minutes (`--ttl` to change) and works once: a second use is
+   refused (experiment). `t3 pair` finds the running server through
+   `T3CODE_HOME`, which the image sets.
+2. On the laptop, in T3: **Settings → Environments → Add environment**, enter
+   **Address** = the tailnet address of the environment,
+   `https://t3-main.<tailnet>.ts.net` or `https://t3-untrusted.<tailnet>.ts.net`
+   (the Tailscale Ingress, HTTPS on 443, no port), and **Pairing code** = the
+   code. The client accepts
+   either an address with a code or a full pairing URL
+   (`resolveRemotePairingTarget` in `packages/shared/src/remote.ts`). The
+   field names are from the v0.1.15 web client; the owner's 0.1.10 desktop
+   app was not walked through.
+3. Repeat step 1 for the phone and enter the same address and the new code in
+   the mobile app. Each device is a separate session.
+
+Do not use the pairing URL or QR code `t3 pair` prints as is: they contain the
+pod's own address (pod IP and port), which the owner's devices cannot reach.
+Rewrite the host, or use address and code as above.
+
+Plain HTTP over the tailnet is accepted by the desktop and mobile apps; the
+hosted web app at `app.t3.codes` needs HTTPS (`docs/user/remote-access.md`).
+The cluster's Tailscale Ingress serves HTTPS, so all three work.
+
+What persists, and where:
+
+- A paired device holds a session token valid for 30 days and renewed while
+  used; "sessions unused for 30 days must re-pair"
+  (`docs/user/remote-access.md`). Experiment: the token exchange returned
+  `expires_in` of 30 days.
+- The server keeps sessions in `/data/t3/userdata/statev2.sqlite`, signed
+  with keys in `/data/t3/userdata/secrets/`, and its identity in
+  `/data/t3/userdata/environment-id`. Experiment: after a server restart and
+  after a new container on the same volume, the existing session still
+  authenticated and the environment ID was unchanged.
+- With the database deleted but `secrets/` and `environment-id` kept, the
+  environment ID stayed the same but the session was rejected (experiment).
+  So nothing short of keeping the database keeps a pairing. For
+  `cluster-untrusted`, re-pair after each recreate (steps 1 to 3); the laptop
+  will show it as a new environment.
+- Sessions can be listed and revoked with `t3 auth session list` /
+  `t3 auth session revoke <id>` in the pod, or in Settings → Sharing & access.
+
+Logs: `t3 serve` prints a one-time pairing token with full admin scope at
+every start (`apps/server/src/startupAccess.ts`; it prints only the address
+when run by T3's own service launcher, which does not apply in a container).
+The entrypoint removes the token, URL and QR code lines and prints a pointer
+to `t3 pair` instead. The token itself still exists for its 5 minutes and
+cannot be read from the logs. `t3 pair` prints its code to the `kubectl exec`
+terminal only.
+
+Not used, and why:
+
+- **Linked environments** (`t3 environment link`, Settings → Labs) let agents
+  on one T3 server launch and steer threads on another (peer links, OAuth to
+  `/mcp`; `docs/internals/05_remote.md`). The owner may later link the
+  laptop's server to `cluster-main` so laptop agents can delegate to it; that
+  is optional, needs the Labs setting on both sides, and is separate from
+  being able to watch and steer the cluster from the laptop.
+- **T3 Connect** (T3's relay, `t3 up --connect`) reaches hosts through T3's
+  cloud and a Cloudflare tunnel with a T3 account. It would bypass the
+  tailnet-only design and was not tried.
+
+## Network
+
+- Each environment is exposed on the tailnet only, as
+  `https://t3-main.<tailnet>.ts.net` and `https://t3-untrusted.<tailnet>.ts.net`
+  (Tailscale Ingress, HTTPS on 443, HTTP and WebSocket), forwarding to port
+  3773 in the pod.
+- `agents-main` egress: internet, cluster DNS, the gateway. Nothing else in
+  the cluster.
+- `agents-untrusted` egress: the same, and no ServiceAccount permissions
+  beyond presenting its token to the gateway.
+- Neither can reach Garage, the Kubernetes API, the node, or cloud metadata
+  addresses.
+- Ingress to both: the tailnet proxy only.
+- T3 makes its own outbound calls at startup (model catalog, provider
+  checks, T3 Connect status; seen in logs). These go to the internet and are
+  covered by the egress rule above.
+
+## Isolation and cleanup
+
+- Worktree cleanup is a T3 server setting, `storageCleanup`, off by default,
+  that runs "on startup, on change, and hourly"
+  (`docs/user/project-settings.md`, "Storage cleanup";
+  `packages/contracts/src/settings.ts`, `StorageCleanupSettings`). On first
+  start the entrypoint seeds `/data/t3/userdata/settings.json` from
+  `agent-env/settings.json`:
+  - remove a worktree at the next run after its thread is settled
+    (`worktreeSettledAfterDays: 0`), when its PR is merged, when its thread is
+    deleted, or when a settled thread has no commits beyond the default
+    branch;
+  - remove worktrees inactive for 14 days;
+  - but keep any worktree with uncommitted changes (`worktreeKeepWhen:
+    uncommitted-changes`, T3's default safety rule; ignored files such as
+    `.env` and build output do not count). Active sessions are never touched.
+
+  So "wiped on task completion" means within an hour of the thread being
+  settled, and not while uncommitted work would be lost. The owner can change
+  this in Settings → Worktrees → Cleanup; later changes are kept because the
+  seed is written only when the file is missing. Experiment: an invalid value
+  in that file logs `failed to parse settings.json, using defaults`; the
+  seeded file loads without the warning. That the rules then remove a real
+  worktree was not tested.
+- `cluster-untrusted` is recreated weekly: the pod and its `/data` volume are
+  deleted and recreated. Its pairing does not survive (see
+  [Linking](#linking)); the owner re-pairs after each recreate. Its
+  environment ID changes too.
+- Upgrading T3 means a new image. A foreground `t3 serve` never updates
+  itself (`docs/internals/07_server-updates.md`). Do not roll back to an older
+  T3 on an existing volume: the database is migrated forward on start
+  (v0.1.15 is at migration 133) and older servers cannot read it.
+
+## Not verified
+
+- An agent turn end to end: there are no model credentials for the
+  container in testing.
+- Pairing from the real desktop or phone app; the HTTP exchange a client
+  performs was reproduced with curl instead.
+- Behaviour on k3s: volume ownership, probes, NetworkPolicy, the tailnet
+  proxy and WebSockets through it.
+- Whether T3's headless browser (for agent browser tabs) works in this image;
+  it downloads Chromium at first use and needs libraries the image does not
+  include.

@@ -1,0 +1,20 @@
+# Weekly recreation of cluster-untrusted (docs/agent-env.md, "Isolation and
+# cleanup"). No `namespace:` here on purpose: the CronJob and its
+# ServiceAccount live in agent-platform, the Role and RoleBinding in
+# agents-untrusted, and a namespace transformer would move them all.
+#
+# To disable the schedule: set `suspend: true` in cronjob.yaml (or remove
+# "- untrusted-recycle" from ../kustomization.yaml; Flux prunes it).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - rbac.yaml
+  - cronjob.yaml
+configMapGenerator:
+  - name: untrusted-recycle-script
+    namespace: agent-platform
+    files:
+      - recycle.sh
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: agent-platform

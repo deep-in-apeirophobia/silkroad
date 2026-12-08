@@ -1,0 +1,10 @@
+# Renamed by each overlay's `namespace:` (agents-main, agents-untrusted).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agent-env
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest

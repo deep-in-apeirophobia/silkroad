@@ -1,0 +1,58 @@
+# What makes this environment cluster-untrusted. Memory from docs/agent-env.md.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: t3
+spec:
+  # Scaling to 0 deletes PVC data-t3-0 (after pod t3-0 is gone), so scaling
+  # back to 1 starts on an empty /data. That is the whole weekly recreation;
+  # see ../untrusted-recycle. Deleting the StatefulSet deletes the volume too.
+  persistentVolumeClaimRetentionPolicy:
+    whenScaled: Delete
+    whenDeleted: Delete
+  template:
+    spec:
+      # User namespace: uid 1000 in the container is an unprivileged, unmapped
+      # uid on the node, so a container escape lands as nobody. Needs k3s with
+      # containerd 2 and a kernel with idmapped mounts (Ubuntu 24.04 has
+      # both). If the pod fails to start with an idmap/mount error, remove
+      # this line and record it in infra/README.md.
+      hostUsers: false
+      containers:
+        - name: t3
+          env:
+            - name: T3_ENV_LABEL
+              value: cluster-untrusted
+          # 1.5 GiB (DESIGN.md, memory budget). The low request makes this pod
+          # the first evicted under node memory pressure, before cluster-main.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 768Mi
+            limits:
+              memory: 1536Mi
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/name: t3
+      spec:
+        storageClassName: local-path
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 10Gi
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: t3-tailnet
+spec:
+  tls:
+    - hosts:
+        - t3-untrusted

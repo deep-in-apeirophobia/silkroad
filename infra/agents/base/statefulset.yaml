@@ -1,0 +1,129 @@
+# One T3 Code server (docs/agent-env.md, "Container contract").
+#
+# A StatefulSet rather than a Deployment so that the pod and its volume have
+# stable names (t3-0, data-t3-0) and the volume's lifetime is declared here:
+# cluster-untrusted sets persistentVolumeClaimRetentionPolicy.whenScaled to
+# Delete, which is how its weekly recreation wipes /data with nothing more
+# than a scale to 0 and back (untrusted-recycle/).
+#
+# Port and probes are in t3-runtime.yaml (how the image runs T3); the
+# overlays add memory, T3_ENV_LABEL and the Secrets.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: t3
+  labels:
+    app.kubernetes.io/name: t3
+spec:
+  # One writer for /data: never two pods. With one replica the RollingUpdate
+  # strategy deletes the old pod before starting the new one.
+  # `replicas` is left out on purpose: the default is 1, and Flux must not own
+  # the field, or a reconcile during the weekly recycle (which scales to 0)
+  # would restart the pod before its volume is deleted.
+  serviceName: t3
+  revisionHistoryLimit: 3
+  updateStrategy:
+    type: RollingUpdate
+  # Keep the volume when scaled down or deleted. cluster-untrusted overrides.
+  persistentVolumeClaimRetentionPolicy:
+    whenScaled: Retain
+    whenDeleted: Retain
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: t3
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: t3
+    spec:
+      serviceAccountName: agent
+      # No Kubernetes API token. The gateway token below is the only one.
+      automountServiceAccountToken: false
+      # No *_SERVICE_HOST variables describing the namespace's Services.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        # fsGroup does NOT make /data writable: local-path volumes are host
+        # directories, and the kubelet does not change their ownership. /data
+        # is writable by uid 1000 because k3s's local-path provisioner creates
+        # each volume directory with mode 0777 (setup script in ConfigMap
+        # kube-system/local-path-config: `mkdir -m 0777 -p "${VOL_DIR}"`, its
+        # parent 0700). No init container is needed, and none could fix it
+        # under Pod Security "restricted": a chown needs uid 0 or CAP_CHOWN,
+        # both forbidden there. If the provisioner's setup script is changed,
+        # the entrypoint exits with "/data is not writable by uid 1000";
+        # infra/README.md, step 13, says what to do. fsGroup still applies to
+        # /tmp and to the projected gateway token.
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+        appArmorProfile:
+          type: RuntimeDefault
+      containers:
+        - name: t3
+          image: agent-env
+          imagePullPolicy: IfNotPresent
+          # HOME=/data/home, T3CODE_HOME=/data/t3 and TMPDIR=/tmp are fixed by
+          # the image (docs/agent-env.md) and deliberately not set here.
+          # AP_GATEWAY_URL is deliberately unset too: `ap` defaults to
+          # http://gateway.agent-platform.svc.cluster.local:8080.
+          # T3_PORT is in t3-runtime.yaml, T3_ENV_LABEL in the overlays.
+          envFrom:
+            # The model credential: ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN
+            # (see the overlay's agent-model.example.yaml). envFrom so that
+            # either name works without editing this file.
+            - secretRef:
+                name: agent-model
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # T3 state (/data/t3: database with threads and device pairings,
+            # signing keys, worktrees), agent home (/data/home), repositories
+            # (/data/repos).
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            - name: agent-platform-token
+              mountPath: /var/run/secrets/agent-platform
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            # Disk-backed. Overlays set the size.
+            sizeLimit: 2Gi
+        # How `ap` authenticates to the gateway (examples/gateway-client-pod.yaml):
+        # a token for audience agent-platform-gateway at
+        # /var/run/secrets/agent-platform/token, refreshed by the kubelet.
+        - name: agent-platform-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: agent-platform-gateway
+                  # Minimum allowed is 600. The kubelet rotates at 80%.
+                  expirationSeconds: 3600
+                  path: token
+  volumeClaimTemplates:
+    # PVC data-t3-0. local-path (bundled with k3s) stores it under
+    # /var/lib/rancher/k3s/storage on the node and does not enforce the size.
+    # volumeClaimTemplates are immutable: to change this, delete the
+    # StatefulSet with --cascade=orphan and let Flux recreate it.
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/name: t3
+      spec:
+        storageClassName: local-path
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 20Gi

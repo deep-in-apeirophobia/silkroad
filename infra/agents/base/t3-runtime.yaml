@@ -1,0 +1,61 @@
+# How the agent-env image runs T3 Code, as verified by the image work
+# (docs/agent-env.md, "Container contract"; agent-env/README.md). These were
+# assumptions in the first draft; they are facts for T3 Code 0.1.15. Re-check
+# them when the image moves to a new T3 version. Nothing else in infra/
+# repeats these values:
+#
+#   - the port: 3773, T3's default, passed to the image as T3_PORT. The
+#     Service, the Ingress, the NetworkPolicy and the probes all use the port
+#     NAME "http", not the number.
+#   - the health check: GET /.well-known/t3/environment, which returns the
+#     environment descriptor as JSON without authentication. There is no
+#     /healthz: T3 answers every unknown path with 200 and the web app's HTML,
+#     so a probe on any other path would pass even if the server were broken.
+#   - how the server starts: the image's entrypoint runs `t3 serve` on
+#     0.0.0.0:$T3_PORT. No command or args are needed.
+#   - pairing (how the owner's devices connect) needs no configuration here:
+#     the owner runs `t3 pair` in the pod with kubectl exec (infra/README.md,
+#     step 13). Pairing state lives in the SQLite database under /data.
+#   - the tailnet clients reach T3 over HTTPS and WebSocket through the
+#     Tailscale Ingress on 443 (base/tailnet-ingress.yaml).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: t3
+spec:
+  template:
+    spec:
+      containers:
+        - name: t3
+          ports:
+            - name: http
+              containerPort: 3773
+              protocol: TCP
+          env:
+            - name: T3_PORT
+              value: "3773"
+          # The server answers within about 5 s on a new volume (database
+          # migrations included) and 2 s on a used one (measured under
+          # Docker). Image pull time (about 490 MB compressed) is not counted:
+          # probes start once the container has started. 24 x 5 s = 2 minutes
+          # leaves room for a slower, busier node.
+          startupProbe:
+            httpGet:
+              path: /.well-known/t3/environment
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /.well-known/t3/environment
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /.well-known/t3/environment
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3

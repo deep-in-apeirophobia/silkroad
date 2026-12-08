@@ -1,0 +1,160 @@
+# NetworkPolicies for agents-main and agents-untrusted (docs/agent-env.md,
+# "Network"), enforced by k3s's embedded kube-router controller (left on in
+# bootstrap/k3s-config.yaml). Both namespaces get the same policies:
+#
+#   ingress: the agent-env tailnet proxy only, on the T3 port.
+#   egress:  cluster DNS, the gateway, and the internet. Nothing else in the
+#            cluster, not the Kubernetes API, not the node, not Garage, not
+#            cloud metadata, not the tailnet.
+#
+# kube-router evaluates egress after Service DNAT, so the rules below name the
+# pods behind a Service (CoreDNS, the gateway), not Service IPs, and a
+# connection to any ClusterIP or NodePort lands on a pod IP in 10.42.0.0/16,
+# which the internet rule excludes.
+#
+# kube-router accepts traffic from the pod's own node (kubelet probes), so the
+# default deny does not break probes. That also means a process on the node
+# itself (not a pod) can reach these pods; see infra/README.md, step 3.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# Only the tailnet proxy pod that ProxyClass "agent-env" labels
+# (infrastructure/configs/tailscale-proxyclass-agent-env.yaml). The gateway's
+# and pages' proxies, the operator and every other pod are refused. Port by
+# name, so the number lives only in t3-runtime.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: t3-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: t3
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+          podSelector:
+            matchLabels:
+              agent-platform/tailnet-proxy: agent-env
+      ports:
+        - port: http
+          protocol: TCP
+---
+# Cluster DNS: CoreDNS in kube-system (k3s labels it k8s-app=kube-dns).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-dns
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: t3
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# The gateway API, where `ap` presents the projected token. Only the gateway
+# pod, only its API port. Not Garage, not the pages server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: t3
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agent-platform
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+# The internet: every public IPv4 address, any port. IPv6 is not allowed at
+# all (the cluster is IPv4-only; a NetworkPolicy without an IPv6 ipBlock
+# denies IPv6 under the default deny).
+#
+# CIDRs ASSUMED for this cluster. Change them HERE (one place, both
+# environments) if the cluster differs:
+#
+#   10.0.0.0/8        k3s pod CIDR 10.42.0.0/16 and service CIDR 10.43.0.0/16
+#                     (defaults; bootstrap/k3s-config.yaml does not change
+#                     them), the node's cni0/flannel addresses (10.42.0.x),
+#                     and any provider private network.
+#   172.16.0.0/12,    other private ranges: provider private networks, VPC
+#   192.168.0.0/16    internal services.
+#   100.64.0.0/10     shared address space: the tailnet (100.x addresses of
+#                     every tailnet device, including the proxies), and
+#                     Alibaba Cloud metadata (100.100.100.200).
+#   169.254.0.0/16    link-local: cloud metadata 169.254.169.254 (AWS, GCP,
+#                     Azure, Hetzner, DigitalOcean, Vultr, Linode, OCI) and
+#                     169.254.170.2.
+#   192.0.0.0/24      IETF protocol assignments (OCI uses 192.0.0.192).
+#   127.0.0.0/8, 0.0.0.0/8, 224.0.0.0/4, 240.0.0.0/4
+#                     loopback, "this network", multicast, reserved and
+#                     broadcast.
+#   NODE PUBLIC IP    the node's own public address(es), as /32. The
+#                     Kubernetes API (kubernetes.default -> <node IP>:6443),
+#                     the kubelet (:10250), sshd and Traefik all listen there.
+#                     The placeholder below is not a valid CIDR, so the API
+#                     server rejects this policy and Flux applies nothing in
+#                     the agents Kustomization until it is set (fail closed).
+#                     If the node has more than one public IPv4 address
+#                     (floating IP, additional IP), add each.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-internet
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: t3
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.168.0.0/16
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+              # OWNER: the node's public IPv4 address, e.g. 203.0.113.7/32.
+              - REPLACE_ME_NODE_PUBLIC_IP/32

@@ -1,0 +1,12 @@
+{
+  "storageCleanup": {
+    "worktreeKeepWhen": "uncommitted-changes",
+    "worktreeSettledAfterDays": 0,
+    "worktreeAfterDays": 14,
+    "worktreeOnMerge": true,
+    "worktreeOnDelete": true,
+    "worktreeUnchanged": true,
+    "browserArtifactsAfterDays": 14,
+    "logsAfterDays": 14
+  }
+}

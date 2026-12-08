@@ -1,0 +1,23 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# GitHub token for cluster-main only (docs/agent-env.md). Create a
+# fine-grained personal access token (GitHub -> Settings -> Developer settings
+# -> Fine-grained tokens):
+#   - Repository access: only the repos the cluster agent works on.
+#   - Permissions: Contents read and write, Pull requests read and write,
+#     Metadata read (implied). Nothing else.
+# Then protect each repo's default branch (a ruleset or branch protection
+# requiring pull requests) so the token cannot push to it.
+#
+#   cd infra/agents/cluster-main
+#   sops edit agent-github.enc.yaml    # paste this content, fill the value, save
+#
+# then uncomment "- agent-github.enc.yaml" in kustomization.yaml.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: agent-github
+  namespace: agents-main
+type: Opaque
+stringData:
+  GH_TOKEN: "REPLACE_ME"

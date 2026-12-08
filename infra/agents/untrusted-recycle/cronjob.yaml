@@ -1,0 +1,77 @@
+# Recreates cluster-untrusted weekly: scale StatefulSet t3 to 0, wait until pod
+# t3-0 and PVC data-t3-0 are gone, scale back to 1 (recycle.sh). Any running
+# agent task is killed.
+#
+# This unpairs every device: pairings live in T3's database on the deleted
+# volume, and the new server has new signing keys and a new environment ID.
+# That is intended (the recreation exists to delete that state). After each
+# run the owner re-pairs (infra/README.md, "Weekly recreation of
+# cluster-untrusted" and step 13).
+#
+# Run it now:
+#   kubectl -n agent-platform create job --from=cronjob/untrusted-recycle untrusted-recycle-manual
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: untrusted-recycle
+  namespace: agent-platform
+  labels:
+    app.kubernetes.io/name: untrusted-recycle
+spec:
+  # Set to true to disable the weekly recreation.
+  suspend: false
+  # Mondays 04:00 UTC.
+  schedule: "0 4 * * 1"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # No retry: a failed run already scaled t3 back up; a retry would wipe
+      # again. Look at the failed Job instead.
+      backoffLimit: 0
+      activeDeadlineSeconds: 1200
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: untrusted-recycle
+        spec:
+          restartPolicy: Never
+          serviceAccountName: untrusted-recycler
+          # Needed: the script calls the Kubernetes API with this token.
+          automountServiceAccountToken: true
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            # curl_user in curlimages/curl.
+            runAsUser: 100
+            runAsGroup: 101
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: recycle
+              # Same pinned image as garage-init.
+              image: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/sh", "/scripts/recycle.sh"]
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                limits:
+                  memory: 32Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+          volumes:
+            - name: scripts
+              configMap:
+                name: untrusted-recycle-script
