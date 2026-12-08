@@ -19,6 +19,7 @@ const (
 	ExitUsage     = 2 // bad command line; fix the invocation
 	ExitAuth      = 3 // no credentials, or the gateway rejected them (401)
 	ExitForbidden = 4 // 403 or owner action required; do not retry
+	// ExitDeployFailed (5) and ExitTimeout (6) are in services.go.
 )
 
 const usageText = `ap: agent-platform CLI
@@ -48,6 +49,31 @@ Agent commands:
   ap artifact ls [<prefix>]        list your artifacts
   ap artifact rm <key>             delete an artifact
 
+  ap deploy <name> --image REF --port N [flags]
+                                   create or update a service and wait until it is
+                                   ready or failed. The flags are the whole spec: one
+                                   left out is reset (volume, database and secrets
+                                   are refused unless --drop names them)
+      --size small|medium          memory limit 64Mi (default) or 256Mi
+      --env KEY=VALUE              plain env var; repeatable
+      --secret KEY                 owner-set secret to inject as env; repeatable
+      --volume SIZE                persistent volume at /data, up to 5Gi
+      --database                   own Postgres database, as DATABASE_URL
+      --sleep                      may sleep when idle (takes effect later)
+      --metrics                    scrape /metrics on --port
+      --health-path PATH           HTTP readiness/liveness path (default: TCP check)
+      --drop volume|database|secret:KEY
+                                   remove one of those on purpose; repeatable
+      --timeout DURATION           how long to wait (default 3m)
+      --no-wait                    submit and return
+  ap status [<name>]               list your services, or show one
+  ap logs <name> [--tail N] [--since 10m] [--previous]
+                                   the service's log (--previous: the crashed container)
+  ap service rm <name>             remove a service (volume, database, secrets kept)
+  ap db create <name> [--timeout D] [--no-wait]
+                                   give an existing service a database and redeploy it
+  ap secret list <service>         names of the secrets set for a service
+
 Owner commands (admin key required):
   ap identity create <name> [--kind agent|admin|ci]
   ap identity list
@@ -57,6 +83,15 @@ Owner commands (admin key required):
   ap grant remove <identity> --channel CHANNEL --to RECIPIENT
   ap page pin <name>               keep a page past its expiry
   ap page unpin <name>             let a pinned page expire again
+  ap secret set <service> <KEY>    set a secret; the value is read from stdin or a
+                                   hidden prompt, never from an argument
+  ap secret rm <service> <KEY>     delete a secret
+  ap protect <service>             accept only default-branch images
+  ap unprotect <service>
+  ap service repo <service> <owner/name>
+                                   record the GitHub repo a protected service builds from
+  ap service rm <name> --purge     remove a service and delete its volume, database
+                                   and secrets
 
 Every command accepts --json for machine-readable output.
 
@@ -66,14 +101,18 @@ Environment:
   AP_SA_TOKEN_FILE  ServiceAccount token file (default ` + DefaultSATokenFile + `)
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 authentication, 4 permission denied
-(owner action required; do not retry).
+(owner action required; do not retry), 5 deployed service failed (fix it and
+redeploy), 6 timed out waiting for a deploy (not a failure; check ap status).
 `
 
-type usageError struct{ msg string }
+type usageError struct {
+	msg  string
+	code string // reported code; "usage" when empty
+}
 
 func (e *usageError) Error() string { return e.msg }
 
-func usagef(format string, a ...any) error { return &usageError{fmt.Sprintf(format, a...)} }
+func usagef(format string, a ...any) error { return &usageError{msg: fmt.Sprintf(format, a...)} }
 
 // localError is a failure on this machine (reading the files to publish,
 // writing a download) after the command line was accepted. Retrying the same
@@ -142,6 +181,24 @@ func run(args []string, c *cmd) int {
 		err = c.sub("artifact", rest, map[string]func([]string) error{
 			"put": c.artifactPut, "get": c.artifactGet, "ls": c.artifactLs, "list": c.artifactLs, "rm": c.artifactRm,
 		})
+	case "deploy":
+		err = c.deploy(rest)
+	case "status":
+		err = c.status(rest)
+	case "logs":
+		err = c.logs(rest)
+	case "service":
+		err = c.sub("service", rest, map[string]func([]string) error{"rm": c.serviceRm, "repo": c.serviceRepo})
+	case "db":
+		err = c.sub("db", rest, map[string]func([]string) error{"create": c.dbCreate})
+	case "secret":
+		err = c.sub("secret", rest, map[string]func([]string) error{
+			"set": c.secretSet, "rm": c.secretRm, "list": c.secretList, "ls": c.secretList,
+		})
+	case "protect":
+		err = c.protect(rest, true)
+	case "unprotect":
+		err = c.protect(rest, false)
 	case "help", "-h", "--help":
 		fmt.Fprint(c.stdout, usageText)
 		return ExitOK
@@ -170,6 +227,10 @@ func (c *cmd) sub(group string, args []string, subs map[string]func([]string) er
 func (c *cmd) report(err error) int {
 	if err == nil || errors.Is(err, errHelp) {
 		return ExitOK
+	}
+	var xErr *exitStatus
+	if errors.As(err, &xErr) {
+		return xErr.code // the command already printed its outcome
 	}
 
 	var (
@@ -209,7 +270,7 @@ func (c *cmd) report(err error) int {
 			e.Retryable = apiErr.Status >= 500 || apiErr.Status == http.StatusTooManyRequests
 		}
 	case errors.As(err, &uErr):
-		e.Code, e.Message, out.ExitCode = "usage", uErr.msg, ExitUsage
+		e.Code, e.Message, out.ExitCode = orDefault(uErr.code, "usage"), uErr.msg, ExitUsage
 	case errors.As(err, &cErr):
 		e.Code, e.Message, out.ExitCode = "no_credentials", cErr.msg, ExitAuth
 	case errors.As(err, &lErr):
@@ -296,7 +357,7 @@ func (c *cmd) parse(fs *flag.FlagSet, args []string) ([]string, error) {
 				fmt.Fprint(c.stdout, usageText)
 				return nil, errHelp
 			}
-			return nil, &usageError{err.Error()}
+			return nil, &usageError{msg: err.Error()}
 		}
 		rest := fs.Args()
 		if len(rest) == 0 {
