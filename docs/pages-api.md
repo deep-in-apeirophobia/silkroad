@@ -94,6 +94,9 @@ configured on this gateway). A storage backend failure is `503 unavailable`.
 
 - `AP_S3_ENDPOINT`, `AP_S3_REGION` (Garage uses `garage`),
   `AP_S3_ACCESS_KEY`, `AP_S3_SECRET_KEY`. Path-style addressing.
+  `AP_S3_ENDPOINT` (and `PAGES_S3_ENDPOINT` below) is a full URL with scheme;
+  in the cluster it is `http://garage.agent-platform.svc.cluster.local:3900`
+  (plain HTTP, no TLS).
 - `AP_S3_PAGES_BUCKET` (default `pages`), `AP_S3_ARTIFACTS_BUCKET` (default
   `artifacts`).
 - `AP_PAGES_BASE_URL`: for example `https://pages.<tailnet>.ts.net`.
