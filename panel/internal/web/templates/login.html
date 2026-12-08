@@ -1,0 +1,6 @@
+{{define "content"}}<section class="login">
+<h1>{{.Heading}}</h1>
+{{if .Text}}<p class="bad">{{.Text}}</p>{{end}}
+<p>This panel is private. Sign in with the Bluesky account it allows.</p>
+<form method="post" action="/login"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign in with Bluesky</button></form>
+</section>{{end}}

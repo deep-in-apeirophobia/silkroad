@@ -140,7 +140,18 @@ else
     | .rules[] | select(
         ((.resourceNames // []) | length) == 0
         or any(.verbs[]; . != "get" and . != "patch")
+        or any(.resources[]; . != "statefulsets/scale" and . != "pods" and . != "persistentvolumeclaims")
         or (any(.verbs[]; . == "patch") and .resources != ["statefulsets/scale"]))
+    | "rule \(.)"'
+  # `kubectl exec t3-0 -- t3 pair` mints a pairing code, and a paired device
+  # controls the environment (docs/agent-env.md, "Linking"); port-forward
+  # bypasses the NetworkPolicy fence. So exec, attach and port-forward are
+  # the owner's alone (cluster-admin): no Role or ClusterRole in this repo may
+  # grant them, directly or through a wildcard.
+  check "no Role or ClusterRole grants pods/exec, pods/attach or pods/portforward" '
+    select(.kind == "Role" or .kind == "ClusterRole") | .rules[]?
+    | select(any(.resources[]?; . == "*" or . == "pods/*" or . == "pods/exec"
+                               or . == "pods/attach" or . == "pods/portforward"))
     | "rule \(.)"'
   check "ServiceAccount agent never automounts an API token" '
     select(agent_ns and .kind == "ServiceAccount" and .automountServiceAccountToken != false)
@@ -154,6 +165,9 @@ else
         (if $p.hostNetwork or $p.hostPID or $p.hostIPC then "host namespaces" else empty end),
         (if any($p.volumes[]?; has("hostPath")) then "hostPath volume" else empty end),
         (if $p.securityContext.runAsNonRoot != true then "runAsNonRoot" else empty end),
+        (if ($p.initContainers // []) != [] then "init containers (none needed: docs/agent-env.md, /data ownership)" else empty end),
+        ($p.containers[] | select(.securityContext.runAsNonRoot == false or .securityContext.runAsUser == 0)
+            | "container \(.name) runs as root"),
         ($p.containers[] | select(.securityContext.allowPrivilegeEscalation != false
             or .securityContext.readOnlyRootFilesystem != true
             or .securityContext.capabilities.drop != ["ALL"]
@@ -165,6 +179,19 @@ else
     | {ns: .metadata.namespace, mem: .spec.template.spec.containers[0].resources.limits.memory}
     | select((.ns == "agents-main" and .mem != "3584Mi") or (.ns == "agents-untrusted" and .mem != "1536Mi"))
     | "\(.ns): \(.mem)"'
+  # shellcheck disable=SC2016  # $ns is a jq variable
+  check "T3 probes use /.well-known/t3/environment (T3 answers any other path with 200)" '
+    select(.kind == "StatefulSet" and .metadata.name == "t3") | .metadata.namespace as $ns
+    | .spec.template.spec.containers[] | select(.name == "t3")
+    | [.startupProbe, .readinessProbe, .livenessProbe][]
+    | select(.httpGet.path != "/.well-known/t3/environment" or .httpGet.port != "http")
+    | "\($ns): probe \(.)"'
+  # shellcheck disable=SC2016  # $ns is a jq variable
+  check "agent pods do not override what the image fixes (HOME, T3CODE_HOME, TMPDIR, ...)" '
+    select(.kind == "StatefulSet" and .metadata.name == "t3") | .metadata.namespace as $ns
+    | .spec.template.spec.containers[].env[]?
+    | select(.name | IN("HOME", "T3CODE_HOME", "TMPDIR", "T3CODE_ENVIRONMENT_MACHINE_KIND", "DISABLE_AUTOUPDATER"))
+    | "\($ns): \(.name)"'
   check "GH_TOKEN is set in agents-main only" '
     select(agent_ns and .kind == "StatefulSet" and .metadata.namespace != "agents-main")
     | select(any(.spec.template.spec.containers[].env[]?; .name == "GH_TOKEN"))

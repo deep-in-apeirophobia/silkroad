@@ -1,0 +1,34 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# Shape of the panel's environment Secret (docs/panel-observability.md,
+# "Configuration"). The owner creates the real one as panel-env.enc.yaml,
+# encrypted with SOPS, without writing the plaintext into the repo:
+#
+#   cd infra/apps/panel
+#   sops edit panel-env.enc.yaml     # paste this content, fill values, save
+#
+# then uncomment "- panel-env.enc.yaml" in kustomization.yaml.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: panel-env
+  namespace: agent-platform
+type: Opaque
+stringData:
+  # Your tailnet's DNS name (Tailscale admin console, DNS page). Links go
+  # only to https://svc.<this>/ and https://pages.<this>/, and the panel
+  # answers https://panel.<this>/.
+  PANEL_TAILNET_DOMAIN: "REPLACE_ME_TAILNET.ts.net"
+  # The public listener. Until public exposure exists it is unreachable from
+  # outside the cluster but still configured, so exposing it is a routing
+  # change only. To run without it, replace the next three with
+  #   PANEL_PUBLIC_ADDR: ""
+  # Public origin, https and no port: the client metadata document is served
+  # at <this>/oauth-client-metadata.json and is the OAuth client_id.
+  PANEL_PUBLIC_URL: "https://REPLACE_ME_PANEL_HOSTNAME"
+  # The one Bluesky account allowed in, by DID (not handle). Find yours with
+  #   curl -s 'https://bsky.social/xrpc/com.atproto.identity.resolveHandle?handle=<you>.bsky.social'
+  PANEL_ALLOWED_DID: "did:plc:REPLACE_ME"
+  # At least 32 random bytes: `openssl rand -base64 48`. Rotating it ends
+  # every session.
+  PANEL_SESSION_KEY: "REPLACE_ME"

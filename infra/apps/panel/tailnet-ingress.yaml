@@ -1,0 +1,29 @@
+# Exposes the panel's tailnet listener as https://panel.<tailnet>.ts.net,
+# like pages and the gateway: a Tailscale operator proxy, nothing on the
+# node's public IP, Traefik not involved. Being on the tailnet is the
+# authentication for this listener.
+#
+# The panel answers only Host names it knows (panel.<PANEL_TAILNET_DOMAIN>,
+# the in-cluster names, IP literals), which blocks DNS rebinding from a
+# page in the owner's browser. /metrics is served on this port too.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: panel-tailnet
+  labels:
+    app.kubernetes.io/name: panel
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - panel
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: panel
+                port:
+                  name: http
