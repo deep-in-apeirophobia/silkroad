@@ -193,7 +193,10 @@ A protected service accepts an image only if:
 - the service has a repository on record (`repo`, set by `admin` with
   `PUT /v1/services/{name}/repo` body `{"repo": "owner/name"}`, which
   answers `200` `{"name", "repo"}`, or `404` if the name has never been
-  deployed), and
+  deployed. If the service is protected and has a release, the current
+  image must also qualify against the new repository; otherwise `403
+  protected` (unprotect, set the repo, redeploy a qualifying image, then
+  protect), or `503` if GitHub cannot be checked), and
 - the image tag is a full 40-character commit SHA and the image has no
   `@sha256:` digest (the runtime would pull the digest, not the tag), and
 - GitHub reports that commit as reachable from the repository's default

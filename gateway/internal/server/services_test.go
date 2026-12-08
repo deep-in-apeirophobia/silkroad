@@ -783,6 +783,56 @@ func TestProtectedServices(t *testing.T) {
 	}
 }
 
+func TestSetRepoOnProtectedService(t *testing.T) {
+	e := newServiceEnv(t)
+	agent := e.identity("builder", "agent")
+	img := "ghcr.io/owner/thing:" + sha1
+	setRepo := func(repo string) resp {
+		return e.do("PUT", "/v1/services/thing/repo", e.adminKey, map[string]string{"repo": repo})
+	}
+	repoIs := func(want string) {
+		t.Helper()
+		rec, err := e.srv.loadRecord(context.Background(), "thing")
+		if err != nil || rec == nil || rec.Repo != want || !rec.Protected {
+			t.Fatalf("want repo %s, protected: %+v %v", want, rec, err)
+		}
+	}
+	for _, repo := range []string{"owner/a", "owner/c"} {
+		e.commits.known[repo+"@"+sha1], e.commits.onDefault[repo+"@"+sha1] = true, true
+	}
+	e.deploy(agent, "thing", spec(img))
+	// Unprotected: any repository, and no commit check.
+	if r := setRepo("owner/b"); r.code != 200 || e.commits.calls != 0 {
+		t.Fatalf("unprotected set repo: %d %s, %d checks", r.code, r.raw, e.commits.calls)
+	}
+	setRepo("owner/a")
+	if r := e.do("POST", "/v1/services/thing/protect", e.adminKey, nil); r.code != 200 {
+		t.Fatalf("protect: %d %s", r.code, r.raw)
+	}
+	// Protected: the running image must qualify against the new repository.
+	if r := setRepo("owner/b"); r.code != 403 || errCode(r) != "protected" {
+		t.Fatalf("repo where the commit is unknown: %d %s", r.code, r.raw)
+	}
+	repoIs("owner/a")
+	e.commits.err = errors.New("github down")
+	if r := setRepo("owner/c"); r.code != 503 {
+		t.Fatalf("github down: %d %s", r.code, r.raw)
+	}
+	e.commits.err = nil
+	repoIs("owner/a")
+	if r := setRepo("owner/c"); r.code != 200 {
+		t.Fatalf("repo where the commit qualifies: %d %s", r.code, r.raw)
+	}
+	repoIs("owner/c")
+	// No release: nothing is running, so nothing to check.
+	if r := e.do("DELETE", "/v1/services/thing", agent, nil); r.code >= 300 {
+		t.Fatalf("delete: %d %s", r.code, r.raw)
+	}
+	if r := setRepo("owner/b"); r.code != 200 {
+		t.Fatalf("set repo without a release: %d %s", r.code, r.raw)
+	}
+}
+
 func TestProtectWithoutRelease(t *testing.T) {
 	e := newServiceEnv(t)
 	agent := e.identity("builder", "agent")

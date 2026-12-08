@@ -940,7 +940,31 @@ func (s *Server) handleSetServiceRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	unlock := s.serviceLocks.lock(name)
 	defer unlock()
-	err := s.st.SetServiceRepo(r.Context(), name, req.Repo)
+	ctx := r.Context()
+	cur, err := s.loadRecord(ctx, name)
+	if err != nil {
+		s.internalError(w, "get service", err)
+		return
+	}
+	// A protected service must keep running an image the rule accepts; check
+	// the current release against the proposed repository before recording it.
+	// With no release nothing runs, and the next deploy is checked.
+	if cur != nil && cur.Protected {
+		spec, _, found, err := s.readRelease(ctx, name)
+		if err != nil {
+			s.repoError(w, "get", err)
+			return
+		}
+		if found {
+			probe := *cur
+			probe.Repo = req.Repo
+			if e := s.checkProtected(ctx, name, &probe, spec); e != nil {
+				writeError(w, e.status, e.code, e.msg, "")
+				return
+			}
+		}
+	}
+	err = s.st.SetServiceRepo(ctx, name, req.Repo)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("no service %q; deploy it first", name), "")
 		return
@@ -949,7 +973,7 @@ func (s *Server) handleSetServiceRepo(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "set repo", err)
 		return
 	}
-	s.log.Info("service repository set", "service", name, "repo", req.Repo, "by", identityFrom(r.Context()).Name)
+	s.log.Info("service repository set", "service", name, "repo", req.Repo, "by", identityFrom(ctx).Name)
 	writeJSON(w, http.StatusOK, map[string]string{"name": name, "repo": req.Repo})
 }
 
