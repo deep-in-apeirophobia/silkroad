@@ -7,3 +7,5 @@ resources:
   # Step 2: object storage for pages and artifacts, and the pages server.
   - garage
   - pages
+  # Step 5: the owner's read-only panel.
+  - panel
