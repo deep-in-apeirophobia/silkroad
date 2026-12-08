@@ -1,0 +1,43 @@
+# Builds the panel image on pull requests, and builds and pushes it to
+# ghcr.io/<owner>/<repo>-panel on pushes to main. See build-image.yml.
+name: panel image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "panel/**"
+      - .github/workflows/image-panel.yml
+      - .github/workflows/build-image.yml
+  pull_request:
+    paths:
+      - "panel/**"
+      - .github/workflows/image-panel.yml
+      - .github/workflows/build-image.yml
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-image.yml
+    with:
+      component: panel
+      push: false
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build-image.yml
+    with:
+      component: panel
+      push: true

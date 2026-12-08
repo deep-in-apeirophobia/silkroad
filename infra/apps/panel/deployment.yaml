@@ -1,0 +1,105 @@
+# Read-only owner panel (panel/, docs/panel-observability.md). Stateless: it
+# reads the gateway's GET endpoints as a viewer, VictoriaMetrics and
+# VictoriaLogs, and changes nothing.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: panel
+  labels:
+    app.kubernetes.io/name: panel
+spec:
+  # Pending logins live in memory: one replica.
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: panel
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: panel
+    spec:
+      serviceAccountName: panel
+      # No Kubernetes API token; only the audience-bound gateway token below.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: panel
+          image: panel
+          imagePullPolicy: IfNotPresent
+          ports:
+            # Tailnet listener: no login.
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            # Public listener: Bluesky login. Not exposed in this step.
+            - name: public
+              containerPort: 8081
+              protocol: TCP
+          env:
+            - name: PANEL_TAILNET_ADDR
+              value: ":8080"
+            - name: PANEL_GATEWAY_URL
+              value: http://gateway.agent-platform.svc.cluster.local:8080
+            - name: PANEL_GATEWAY_TOKEN_FILE
+              value: /var/run/secrets/agent-platform/token
+            - name: PANEL_METRICS_URL
+              value: http://victoria-metrics.observability.svc.cluster.local:8428
+            - name: PANEL_LOGS_URL
+              value: http://victoria-logs.observability.svc.cluster.local:9428
+            - name: GOMEMLIMIT
+              value: 48MiB
+          envFrom:
+            # PANEL_PUBLIC_URL, PANEL_ALLOWED_DID, PANEL_SESSION_KEY,
+            # PANEL_TAILNET_DOMAIN, and PANEL_PUBLIC_ADDR when it should not be
+            # the default :8081. See panel-env.example.yaml.
+            - secretRef:
+                name: panel-env
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          # Part of the ~2 GB platform budget (DESIGN.md). Idle RSS is about
+          # 16 MB; about 30 MB at 20 concurrent page loads.
+          resources:
+            requests:
+              cpu: 10m
+              memory: 24Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: gateway-token
+              mountPath: /var/run/secrets/agent-platform
+              readOnly: true
+      volumes:
+        # Same mechanism as infra/examples/gateway-client-pod.yaml: a token
+        # good only for the gateway, rotated by the kubelet and re-read by
+        # the panel on every call.
+        - name: gateway-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: agent-platform-gateway
+                  expirationSeconds: 3600
+                  path: token
