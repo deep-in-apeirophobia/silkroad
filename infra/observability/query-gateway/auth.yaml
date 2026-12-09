@@ -1,0 +1,28 @@
+# vmauth (-auth.config): the read-only front of both stores.
+#
+# Services victoria-metrics:8428 and victoria-logs:9428 (the addresses in
+# docs/panel-observability.md) point at vmauth, not at the stores. vmauth
+# forwards only the query paths below and answers everything else, including
+# every write, delete and admin path, with an error. The stores themselves
+# accept connections only from vmauth and, for VictoriaLogs, the log
+# collector (NetworkPolicies in ../namespace/). So the panel and the gateway
+# can read but not write, and the collector can write but is not a query
+# client of anything.
+#
+# The two stores' read APIs have disjoint paths (/api/v1/... for metrics,
+# /select/... for logs), so one listener set serves both.
+unauthorized_user:
+  url_map:
+    # MetricsQL / Prometheus query API.
+    - src_paths:
+        - /api/v1/query
+        - /api/v1/query_range
+        - /api/v1/series
+        - /api/v1/labels
+        - /api/v1/label/[^/]+/values
+        - /api/v1/status/buildinfo
+      url_prefix: http://victoria-metrics-store.observability.svc.cluster.local:8428
+    # LogsQL query API.
+    - src_paths:
+        - /select/logsql/(query|hits|facets|stats_query|stats_query_range|stream_ids|streams|stream_field_names|stream_field_values|field_names|field_values|tail)
+      url_prefix: http://victoria-logs-store.observability.svc.cluster.local:9428

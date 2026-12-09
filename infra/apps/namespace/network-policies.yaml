@@ -58,7 +58,9 @@ spec:
 ---
 # Garage: only the gateway and the pages server may use the S3 API, and only
 # the garage-init Job may use the admin API. The RPC port (3901) is not
-# reachable at all: there is one node.
+# reachable at all: there is one node. Step 5: VictoriaMetrics may reach the
+# admin port too, for /metrics (no token configured); every other admin path
+# still needs the admin token, which it does not have.
 #
 # The podSelectors have no namespaceSelector, so they match pods in
 # agent-platform only: a pod in agents-main or agents-untrusted cannot reach
@@ -89,6 +91,16 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: garage-init
+      ports:
+        - port: 3903
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: victoria-metrics
       ports:
         - port: 3903
           protocol: TCP

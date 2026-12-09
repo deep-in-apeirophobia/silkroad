@@ -1,0 +1,79 @@
+# kube-state-metrics, pods only: restarts and CrashLoopBackOff (for the panel
+# and the crash-loop alert), memory limits and requests, phase, and the
+# app.kubernetes.io/name label (the service name in namespace services).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kube-state-metrics
+  labels:
+    app.kubernetes.io/name: kube-state-metrics
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kube-state-metrics
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kube-state-metrics
+    spec:
+      serviceAccountName: kube-state-metrics
+      # Needed: it lists and watches pods with this token (rbac.yaml).
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kube-state-metrics
+          # OWNER: pin the digest (infra/README.md, "Pinned versions");
+          # registry.k8s.io could not be reached when this was written.
+          image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0@sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b
+          imagePullPolicy: IfNotPresent
+          args:
+            - --resources=pods
+            - --namespaces=agent-platform,services,agents-main,agents-untrusted,observability
+            - --metric-allowlist=kube_pod_container_status_restarts_total,kube_pod_container_status_waiting_reason,kube_pod_container_status_last_terminated_reason,kube_pod_container_status_ready,kube_pod_container_resource_limits,kube_pod_container_resource_requests,kube_pod_status_phase,kube_pod_labels,kube_pod_info
+            # kube_pod_labels{label_app_kubernetes_io_name=...}: joins resource
+            # series to the service name (docs/panel-observability.md).
+            - --metric-labels-allowlist=pods=[app.kubernetes.io/name]
+            - --port=8080
+            - --telemetry-port=8081
+            - --auto-gomemlimit
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: telemetry
+              containerPort: 8081
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: telemetry
+            initialDelaySeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            initialDelaySeconds: 5
+            timeoutSeconds: 5
+          # Observability budget (infra/README.md). Not measured here (the
+          # image could not be pulled); upstream guidance is tens of MiB for a
+          # small cluster, and this one watches pods in five namespaces only.
+          resources:
+            requests:
+              cpu: 10m
+              memory: 24Mi
+            limits:
+              memory: 48Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

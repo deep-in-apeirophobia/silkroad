@@ -56,6 +56,12 @@ log "Installing packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y --no-install-recommends curl ca-certificates systemd-zram-generator
+# Cloud images ship the zram module in linux-modules-extra, which is not
+# installed. Without it /dev/zram0 never appears and the swap unit times out.
+if ! modinfo zram >/dev/null 2>&1; then
+  apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+fi
+modprobe zram || die "the zram kernel module is not available for kernel $(uname -r)"
 
 # --- zram swap -------------------------------------------------------------
 log "Configuring zram swap"

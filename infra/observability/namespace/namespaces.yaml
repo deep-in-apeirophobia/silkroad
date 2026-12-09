@@ -1,0 +1,21 @@
+# observability: the stores, vmauth, kube-state-metrics and the alerter.
+# Everything here runs as non-root with no host access.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observability
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# log-collector: only the Fluent Bit DaemonSet. It reads container log files
+# from the node (read-only hostPath) as root without capabilities, which no
+# Pod Security level short of "privileged" allows, so it gets a namespace of
+# its own and observability stays "restricted".
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: log-collector
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: latest

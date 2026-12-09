@@ -1,0 +1,20 @@
+# Scrape access to agent services, in namespace services: pod discovery for
+# VictoriaMetrics and a NetworkPolicy that lets it reach the pods' "http"
+# port. Applied by the Flux Kustomization "observability-services"
+# (clusters/main/observability.yaml), separate from "observability" so that
+# the stores, logs and alerts do not wait for namespace services to exist.
+# Until it does, this Kustomization fails and retries; nothing else is held
+# back.
+#
+# When previews arrive (step 5, second half), copy both objects into
+# namespace previews and add "previews" to the services job in
+# ../victoria-metrics/scrape.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: services
+resources:
+  - rbac.yaml
+  - network-policy.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: agent-platform

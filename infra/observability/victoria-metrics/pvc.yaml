@@ -1,0 +1,16 @@
+# local-path (bundled with k3s). local-path does not enforce the size; it
+# records intent. A few thousand series for 14 days need well under 1 GiB.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: victoria-metrics-data
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: victoria-metrics
+spec:
+  storageClassName: local-path
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi

@@ -1,0 +1,19 @@
+# The store itself. Only vmauth (query-gateway) may connect
+# (victoria-metrics-ingress). Clients use Service victoria-metrics, which is
+# vmauth (../query-gateway/service.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: victoria-metrics-store
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: victoria-metrics
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: victoria-metrics
+  ports:
+    - name: http
+      port: 8428
+      targetPort: http
+      protocol: TCP

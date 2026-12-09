@@ -1,0 +1,19 @@
+# The store itself: the log collector writes here (/insert/jsonline), and
+# vmauth (query-gateway) reads here. victoria-logs-ingress admits nothing
+# else. Clients use Service victoria-logs, which is vmauth
+# (../query-gateway/service.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: victoria-logs-store
+  labels:
+    app.kubernetes.io/name: victoria-logs
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: victoria-logs
+  ports:
+    - name: http
+      port: 9428
+      targetPort: http
+      protocol: TCP

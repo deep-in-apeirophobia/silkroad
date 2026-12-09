@@ -1,0 +1,100 @@
+# VictoriaMetrics single node: stores 14 days of metrics and scrapes the
+# targets in scrape.yaml itself (no vmagent).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: victoria-metrics
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: victoria-metrics
+spec:
+  # One writer for the data directory: never run two pods at once.
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: victoria-metrics
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: victoria-metrics
+    spec:
+      serviceAccountName: victoria-metrics
+      # Needed: pod discovery and the kubelet scrape use this token
+      # (rbac.yaml says what it may do).
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: victoria-metrics
+          image: docker.io/victoriametrics/victoria-metrics:v1.157.0@sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20
+          imagePullPolicy: IfNotPresent
+          args:
+            - -storageDataPath=/data
+            - -retentionPeriod=14d
+            - -httpListenAddr=:8428
+            - -promscrape.config=/etc/victoria-metrics/scrape.yaml
+            - -promscrape.config.strictParse
+            # The panel issues a handful of queries per page; keep the
+            # concurrency (and so peak query memory) small.
+            - -search.maxConcurrentRequests=4
+          env:
+            # Used as %{NODE_IP} in scrape.yaml: the kubelet's address.
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          ports:
+            - name: http
+              containerPort: 8428
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          # Observability budget (infra/README.md, "Memory budget"). Measured
+          # with this scrape config on 8 CPUs: about 33 MiB resident. Caches
+          # size themselves to 60% of the limit (-memory.allowedPercent).
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: config
+              mountPath: /etc/victoria-metrics
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: victoria-metrics-data
+        - name: config
+          configMap:
+            name: victoria-metrics-scrape

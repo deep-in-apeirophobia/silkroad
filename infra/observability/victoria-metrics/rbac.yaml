@@ -1,0 +1,73 @@
+# What VictoriaMetrics may do against the Kubernetes API, and nothing more:
+#
+# - get nodes/metrics: read the kubelet's /metrics/resource and
+#   /metrics/cadvisor (the kubelet authorizes /metrics/* as the "metrics"
+#   subresource of the node). Not nodes/proxy, which would allow exec through
+#   the kubelet. Cluster-scoped because nodes are.
+# - list and watch pods in agent-platform (here) and services (../services/),
+#   for pod discovery. No other namespace, no other resource, no get on
+#   Secrets or ConfigMaps.
+#
+# The kubelet target is the node's address from the downward API, so no node
+# discovery (list nodes) is needed. kube-state-metrics is a static target.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: victoria-metrics
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: victoria-metrics
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: observability-kubelet-metrics
+  labels:
+    app.kubernetes.io/name: victoria-metrics
+rules:
+  - apiGroups: [""]
+    resources: ["nodes/metrics"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: observability-kubelet-metrics
+  labels:
+    app.kubernetes.io/name: victoria-metrics
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: observability-kubelet-metrics
+subjects:
+  - kind: ServiceAccount
+    name: victoria-metrics
+    namespace: observability
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: victoria-metrics-discovery
+  namespace: agent-platform
+  labels:
+    app.kubernetes.io/name: victoria-metrics
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: victoria-metrics-discovery
+  namespace: agent-platform
+  labels:
+    app.kubernetes.io/name: victoria-metrics
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: victoria-metrics-discovery
+subjects:
+  - kind: ServiceAccount
+    name: victoria-metrics
+    namespace: observability
