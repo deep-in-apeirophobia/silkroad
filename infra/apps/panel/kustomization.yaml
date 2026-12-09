@@ -11,7 +11,7 @@ resources:
   # PANEL_SESSION_KEY, PANEL_TAILNET_DOMAIN, optionally PANEL_PUBLIC_ADDR),
   # SOPS-encrypted by the owner like gateway-env. See panel-env.example.yaml.
   # Uncomment once the file exists; the pod does not start without it.
-  # - panel-env.enc.yaml
+  - panel-env.enc.yaml
 labels:
   - pairs:
       app.kubernetes.io/part-of: agent-platform
@@ -21,4 +21,4 @@ images:
   # digest with `digest:`.
   - name: panel
     newName: ghcr.io/deep-in-apeirophobia/silkroad-panel
-    newTag: REPLACE_ME_COMMIT_SHA
+    newTag: 216ee851157aacac23ba33315cdb22224cfe3656

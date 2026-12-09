@@ -12,12 +12,14 @@ spec:
     whenDeleted: Delete
   template:
     spec:
-      # User namespace: uid 1000 in the container is an unprivileged, unmapped
-      # uid on the node, so a container escape lands as nobody. Needs k3s with
-      # containerd 2 and a kernel with idmapped mounts (Ubuntu 24.04 has
-      # both). If the pod fails to start with an idmap/mount error, remove
-      # this line and record it in infra/README.md.
-      hostUsers: false
+      # No user namespace on france01. `hostUsers: false` (uid 1000 in the
+      # container is an unprivileged, unmapped uid on the node, so a container
+      # escape lands as nobody) needs a kernel with idmapped mounts for
+      # overlayfs. Ubuntu 22.04's 5.15 kernel has none: a test pod failed with
+      # `snapshotter "overlayfs" doesn't support idmap mounts on this host`
+      # (2026-12-09). Add `hostUsers: false` here again once the node runs
+      # kernel 5.19 or newer (the 22.04 HWE kernel, or Ubuntu 24.04). See
+      # infra/README.md, "This deployment: france01".
       containers:
         - name: t3
           env:

@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: panel-env
+    namespace: agent-platform
+type: Opaque
+stringData:
+    PANEL_TAILNET_DOMAIN: ENC[AES256_GCM,data:z7QqheT0mh3hhtfEI9hMdPc=,iv:1rYAW2sblPWobZS6bK8NzbfSO9GAvgwLZ3W+iG5l83w=,tag:1lqZuLCNUkgxyMZDdj1+MQ==,type:str]
+    PANEL_PUBLIC_ADDR: ""
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBEaHZqSDc4OHlGWitqU0Nr
+            QjhPWkZ0OTZOdGNHditWencxRXMwYmdMeWdRCkdKalphbkhBV0JHR2FwekdZS0RJ
+            bWNxVG13VTN1UjBmWGUrdDdORVJ1RjAKLS0tIFJTV3cwZXMwWUJnRVEyL0N6TjhS
+            Q2JidlhJUDNldDVHM25UdG5OM2xtWWcK6ZWylckz7ncWpwwHzqjBDzdruLJQMs5J
+            2iPKRfGjczpgN2dpk8m/zMXycp/SBvWExCtwoVJTwevqw78RbaLnIw==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1ntqk2s76xcdde8tnnpu46rycg5sml4jy2etrulns380z00wmsglqk40ydf
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-09T16:43:17Z"
+    mac: ENC[AES256_GCM,data:veX1ftikRNtHoD0MHpE8AGNoBGSil1Dnr7bt+cf7z3QVeGJS8mJFki1WI2IWvJFCBjgI9oK2TPmm1vSdymFTNe5144C5k4tByF3zUZb2pQeqlfthzvoRHuxTHtLexPNVrgfqh5muQwDSq9638zVWsieP0irBOFRYgh8qWRfiV9M=,iv:LBMlG6K9C7iWa9Ky9mhIBY1MrNkUPVDRn7HFEFLcaJg=,tag:5vrvfEnvADKk+o6lkg7kng==,type:str]
+    version: 3.13.3

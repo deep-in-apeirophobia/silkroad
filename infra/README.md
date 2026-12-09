@@ -21,6 +21,7 @@ infra/
     k3s-config.yaml                  -> /etc/rancher/k3s/config.yaml
     kubelet-config.yaml              -> /etc/rancher/k3s/kubelet-config.yaml (swap)
     zram-generator.conf              -> /etc/systemd/zram-generator.conf
+    zram-generator-legacy.conf       the same for systemd-zram-generator < 1.0 (Ubuntu 22.04)
     99-zram.conf                     -> /etc/sysctl.d/99-zram.conf
   clusters/main/                     Flux path for this cluster
     infrastructure.yaml              Kustomizations infra-controllers, infra-configs
@@ -275,7 +276,8 @@ threat of hostile content in `cluster-untrusted`):
 - *Shared kernel.* A kernel exploit from the container reaches the node and
   everything on it. Mitigations: seccomp/AppArmor defaults, no capabilities,
   and `hostUsers: false` for the untrusted pod (a user namespace; if the pod
-  cannot start with it, removing it is the fallback). There is no gVisor or
+  cannot start with it, removing it is the fallback, and on france01 it is
+  removed: see "This deployment: france01"). There is no gVisor or
   Kata runtime; that would be the next step.
 - *kube-router accepts all traffic from the node to local pods* (it is how
   probes pass the default deny). Any process on the node, and any
@@ -744,6 +746,92 @@ gateway won't start without them.
 | VictoriaLogs | `docker.io/victoriametrics/victoria-logs:v1.55.0@sha256:7bec543b…` | step 5; latest release on 2026-12-08; tested with this image |
 | Fluent Bit | `docker.io/fluent/fluent-bit:5.2.1@sha256:8db4e4fc…` | step 5; latest release on 2026-12-08 (5.1.4+ needed: earlier versions did not cap the `cri` multiline buffer); tested with this image |
 | kube-state-metrics | `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0@sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b` | step 5; latest release on 2026-12-08; digest as pulled by the test cluster on 2026-12-09 |
+
+## This deployment: france01
+
+The cluster in `clusters/main` is the owner's server `france01`
+(185.216.26.125), and it is not the empty Ubuntu 24.04 VPS the runbook
+assumes. It runs Ubuntu 22.04 (kernel 5.15) and a k3s cluster that is two
+years old, with Traefik on public 80/443, cert-manager, `portfolio`
+(atrin.dev) and `default/hello-world-nginx`. Outside k3s it runs `danted`,
+`dnstt-server` and the nftables table `inet host_guard`
+(`/etc/host-guard.nft`). The platform was installed next to all of that on
+2026-12-09. What differs from the runbook:
+
+| Runbook | On france01 | Why |
+|---|---|---|
+| Step 5, a new VPS with only TCP 22 open | The existing server. `host_guard` accepts TCP 22, 80, 443 and 6443 from anywhere and was not changed | The owner's firewall and public sites stay as they are. 6443 is open to the internet, against step 5's advice |
+| Step 6 on an empty Ubuntu 24.04 | `node-bootstrap.sh` extended: Ubuntu 22.04, `linux-modules-extra` before `systemd-zram-generator`, `zram-generator-legacy.conf`, apt retries, no service restarts by needrestart | 22.04 ships zram-generator 0.3.2, which has no `zram-size`, and its install script fails without the zram module |
+| Step 6, one k3s start | Upgrade v1.36.5 to v1.36.7 and two k3s restarts. The script backs up the datastore first and follows the k3s procedure for secrets encryption on an existing cluster (`secrets-encrypt enable`, restart, `rotate-keys`, restart) | The cluster had 37 unencrypted Secrets. Pods kept running; Traefik was replaced once by the chart upgrade |
+| k3s from the `stable` channel | `v1.36.7+k3s1`, the newest v1.36 patch. `stable` is v1.37.3 | This repo was validated and tested on 1.36 |
+| Step 9, `flux bootstrap github` with a personal access token | `clusters/main/flux-system/` is committed by pull request (`flux install --version=v2.10.1 --export`, plus a GitRepository over HTTPS without a Secret) and applied with `kubectl apply -k` | The repository is public, so Flux needs no credential, and nothing pushes to `main` directly |
+| `hostUsers: false` on `cluster-untrusted` | Removed | Kernel 5.15 has no idmapped mounts for overlayfs; the pod cannot start with it. See below |
+| `services-platform` applies as soon as its placeholders are set | `suspend: true` in `clusters/main/services.yaml` | Its HelmChartConfig `kube-system/traefik` would replace the owner's (see below). `observability-services` waits on it |
+| The panel waits for owner values | `panel-env` sets `PANEL_PUBLIC_ADDR: ""`, so only the tailnet listener runs | Without the Secret the panel pod cannot start, `apps` (`wait: true`) never becomes Ready, and `agents` and `observability` wait on `apps` |
+
+**User namespace.** Without `hostUsers: false`, uid 1000 in the
+`cluster-untrusted` container is uid 1000 on the node. A container escape
+then lands as that uid, not as an unmapped one. The other fences are
+unchanged. To get it back, boot a kernel 5.19 or newer (on 22.04:
+`apt install linux-generic-hwe-22.04` and a reboot; the zram module then
+comes with the kernel's own `linux-modules-extra`), run a test pod with
+`hostUsers: false`, and restore the line in
+`agents/cluster-untrusted/environment.yaml`.
+
+**Traefik.** k3s applies `/var/lib/rancher/k3s/server/manifests/traefik-config.yaml`
+on the node as HelmChartConfig `kube-system/traefik`. It pins the Traefik
+image to 3.7.16 and sets the `web` and `websecure` ports. Step 4's
+`services/traefik-tailnet.yaml` defines the same object with only the
+`tailnet` port. Applied by Flux, it would remove the pin, and k3s would
+write its own version back at every start. Before step 14, put the `tailnet`
+port into the file on the node, remove the HelmChartConfig from
+`services/traefik-tailnet.yaml`, and take `suspend: true` out of
+`clusters/main/services.yaml`.
+
+**Memory.** Allocatable after the reserves is 7.0 GiB (7346492Ki). The
+existing pods use about 310 MiB (portfolio 170 MiB, cert-manager 55 MiB,
+Traefik 26 MiB, the rest small) and request 140 MiB. Requests with the
+platform, both agent environments and observability come to about 3.9 GiB
+without step 4, so it fits. Limits are overcommitted, as the budget above
+already says. One thing is new here: `portfolio`, `hello-world-nginx`,
+cert-manager and Traefik set no requests, so they are BestEffort pods. Under
+node memory pressure the kubelet evicts BestEffort pods before
+`cluster-untrusted`, and they cannot use the zram swap. Give them memory
+requests (in the portfolio chart and in `traefik-config.yaml`) if the agent
+environments are going to run near their limits.
+
+**After a kernel update.** The node installs kernels unattended through
+`linux-image-virtual`, which does not pull in `linux-modules-extra`. After
+a reboot into a new kernel the zram module is missing and the node runs
+without swap (the kubelet still starts: `failSwapOn: false`). Install
+`linux-modules-extra-$(uname -r)` and
+`systemctl restart systemd-zram-setup@zram0 && systemctl start dev-zram0.swap`,
+or install `linux-image-generic` once so the package follows the kernel.
+
+**Roll back the node changes.** Backups are on the node in
+`/root/agent-platform-backup-2026-12-09` (online copy of the datastore,
+token, credentials, unit file, the v1.36.5 binary, every resource as YAML,
+taken before any change) and `/root/agent-platform-backup-2026-12-09T163516Z`
+(cold copy of `/var/lib/rancher/k3s/server` taken by the script after
+`secrets-encrypt enable`, before the upgrade). To go back to the state before
+the bootstrap:
+
+```sh
+systemctl stop k3s
+B=/root/agent-platform-backup-2026-12-09
+cp $B/host/k3s-v1.36.5+k3s1 /usr/local/bin/k3s
+rm /etc/rancher/k3s/config.yaml /etc/rancher/k3s/kubelet-config.yaml
+rm -rf /var/lib/rancher/k3s/server/db /var/lib/rancher/k3s/server/cred/encryption-*
+mkdir -p /var/lib/rancher/k3s/server/db && cp $B/datastore/state.db /var/lib/rancher/k3s/server/db/
+systemctl start k3s
+# zram and sysctls, independent of k3s:
+swapoff /dev/zram0; rm /etc/systemd/zram-generator.conf /etc/sysctl.d/99-zram.conf
+sysctl -w vm.swappiness=60 vm.page-cluster=3
+```
+
+That datastore is from before Flux and the platform existed, so their
+objects disappear with it; delete their volumes under
+`/var/lib/rancher/k3s/storage` by hand.
 
 ## Runbook: empty VPS to gateway, pages and agent environments on the tailnet
 
