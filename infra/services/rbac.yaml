@@ -123,7 +123,9 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["deployments"]
-    # patch: the restart after a secret change (kubectl rollout restart).
+    # patch: the restart after a secret change (kubectl rollout restart); the
+    # admission policy agent-platform-gateway-deployments refuses any other
+    # change.
     verbs: ["get", "list", "watch", "patch"]
   - apiGroups: [""]
     resources: ["pods", "events"]

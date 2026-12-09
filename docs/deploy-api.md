@@ -255,8 +255,9 @@ identity can also be created with `kind: viewer`.
 
 In namespace `services` only: read HelmReleases, Deployments, Pods, Pod logs
 and Events; get, create, update, patch and delete Secrets named `svc-*` of
-type `Opaque` (no list or watch: read them by name); patch Deployments (the
-restart after a secret change); get and delete PersistentVolumeClaims
+type `Opaque` (no list or watch: read them by name); patch Deployments (only
+the restart annotation after a secret change; an admission policy refuses any
+other change); get and delete PersistentVolumeClaims
 (`?purge=true` deletes `<name>-data`). Nothing cluster-wide beyond the
 TokenReview it already has.
 

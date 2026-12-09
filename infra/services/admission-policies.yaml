@@ -194,3 +194,62 @@ spec:
     namespaceSelector:
       matchLabels:
         kubernetes.io/metadata.name: services
+---
+# 4. Deployments updated by the gateway in services: only the restart after a
+#    secret change (kubectl.kubernetes.io/restartedAt on the pod template,
+#    gateway/internal/kube/client.go RestartDeployment). RBAC cannot limit
+#    what a patch changes. Without this policy the gateway could set the pod
+#    template's serviceAccountName to platform.agent-service-installer and
+#    mount its token, or run an image outside AP_IMAGE_ALLOW, bypassing the
+#    HelmRelease policy above. The gateway may not create or delete
+#    Deployments (rbac.yaml); a strategic-merge patch is an UPDATE here.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-platform-gateway-deployments
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        resources: ["deployments"]
+        operations: ["UPDATE"]
+  matchConditions:
+    - name: is-gateway
+      expression: "request.userInfo.username == 'system:serviceaccount:agent-platform:gateway'"
+  variables:
+    - name: oldMeta
+      expression: "oldObject.spec.template.metadata"
+    - name: newMeta
+      expression: "object.spec.template.metadata"
+  validations:
+    - expression: "object.spec.template.spec == oldObject.spec.template.spec"
+      message: "the gateway may not change a Deployment's pod spec"
+    - expression: "object.spec.replicas == oldObject.spec.replicas"
+      message: "the gateway may not change a Deployment's replicas"
+    - expression: >-
+        has(variables.newMeta.labels) == has(variables.oldMeta.labels)
+        && (!has(variables.newMeta.labels) || variables.newMeta.labels == variables.oldMeta.labels)
+      message: "the gateway may not change a Deployment's pod labels"
+    - expression: >-
+        (!has(variables.newMeta.annotations)
+          || variables.newMeta.annotations.all(k, k == 'kubectl.kubernetes.io/restartedAt'
+               || (has(variables.oldMeta.annotations) && k in variables.oldMeta.annotations
+                   && variables.oldMeta.annotations[k] == variables.newMeta.annotations[k])))
+        && (!has(variables.oldMeta.annotations)
+          || variables.oldMeta.annotations.all(k, k == 'kubectl.kubernetes.io/restartedAt'
+               || (has(variables.newMeta.annotations) && k in variables.newMeta.annotations)))
+      message: "the gateway may change only the pod annotation kubectl.kubernetes.io/restartedAt"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-platform-gateway-deployments
+spec:
+  policyName: agent-platform-gateway-deployments
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: services

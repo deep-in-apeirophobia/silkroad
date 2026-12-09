@@ -478,7 +478,7 @@ s4_check "the chart comes from this repository (HelmChart agent-service), the Re
 # shellcheck disable=SC2016  # $names are jq variables
 s4_check "admission policies fail closed and deny, in namespace services" '
   ([.[] | select(.kind == "ValidatingAdmissionPolicy")] | map(.metadata.name) | sort) as $p
-  | (if $p != ["agent-platform-gateway-secrets","agent-platform-installer-secrets","agent-platform-services-helmreleases"] then "policies \($p)" else empty end),
+  | (if $p != ["agent-platform-gateway-deployments","agent-platform-gateway-secrets","agent-platform-installer-secrets","agent-platform-services-helmreleases"] then "policies \($p)" else empty end),
     (.[] | select(.kind == "ValidatingAdmissionPolicy" and .spec.failurePolicy != "Fail") | "\(.metadata.name) failurePolicy"),
     ([.[] | select(.kind == "ValidatingAdmissionPolicyBinding"
        and .spec.validationActions == ["Deny"]
@@ -491,6 +491,17 @@ s4_check "the HelmRelease policy names the installer, the chart and the gateway 
     (if ($e | contains("system:serviceaccount:services:platform.agent-service-installer")) | not then "installer username" else empty end),
     (if ($e | contains("system:serviceaccount:agent-platform:gateway")) | not then "gateway username" else empty end),
     (if ($e | contains("chartRef.name == '"'"'agent-service'"'"'")) | not then "chart name" else empty end)' "$S"
+# shellcheck disable=SC2016  # $names are jq variables
+s4_check "the gateway may update Deployments only to restart them" '
+  [.[] | select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "agent-platform-gateway-deployments")] as $p
+  | if ($p | length) != 1 then "policy missing" else $p[0].spec
+    | (if .matchConstraints.resourceRules != [{"apiGroups": ["apps"], "apiVersions": ["v1"], "resources": ["deployments"], "operations": ["UPDATE"]}] then "resourceRules \(.matchConstraints.resourceRules)" else empty end),
+      (if ([.matchConditions[]?.expression] | join(" ") | contains("system:serviceaccount:agent-platform:gateway")) | not then "does not name the gateway" else empty end),
+      (if any(.validations[]; .expression | contains("object.spec.template.spec == oldObject.spec.template.spec")) | not then "pod spec is not pinned" else empty end),
+      (if any(.validations[]; .expression | contains("kubectl.kubernetes.io/restartedAt")) | not then "restart annotation not named" else empty end)
+    end' "$S"
+if grep -q '"kubectl.kubernetes.io/restartedAt"' "$REPO/gateway/internal/kube/client.go"; then echo "ok  the gateway restarts with the annotation the policy allows"
+else echo "FAIL  gateway/internal/kube/client.go no longer sets kubectl.kubernetes.io/restartedAt (admission-policies.yaml allows only that)"; fail=1; fi
 s4_check "Postgres: pinned by digest, at most 256Mi, reachable only from the gateway and services pods with the database label" '
   ([.[] | select(.kind == "StatefulSet" and .metadata.name == "postgres") | .spec.template.spec.containers[0]]
    | if length != 1 or (.[0].image | test("@sha256:[0-9a-f]{64}$") | not) or .[0].resources.limits.memory != "256Mi"
