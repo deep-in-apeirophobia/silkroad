@@ -1,0 +1,147 @@
+# The shared Postgres for agent services (docs/deploy-api.md, "Databases"):
+# one plain StatefulSet, one replica, data on a local-path volume. No
+# replication, no offsite backup (DESIGN.md defers it).
+#
+# The gateway creates one role and one database per service through
+# AP_POSTGRES_ADMIN_URL. Admin password: Secret postgres-admin (SOPS).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/name: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  revisionHistoryLimit: 3
+  # Keep the volume whatever happens to the StatefulSet.
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Postgres stops on SIGINT (fast shutdown); Kubernetes sends SIGTERM
+      # (smart shutdown, waits for clients). The preStop hook asks for a fast
+      # shutdown first.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        # The alpine image's postgres user.
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          # PostgreSQL 19 (current major on 2026-12-08), alpine 3.25; index
+          # digest from Docker Hub. A new major needs pg_upgrade or a dump
+          # and restore: never change the major by editing this tag alone.
+          image: docker.io/library/postgres:19.0-alpine3.25@sha256:ccbaa9d38cdd48ded82d58c008539b7548dc854a5691aa1807f07f64d4104f54
+          imagePullPolicy: IfNotPresent
+          # Sized for about 250 MB (DESIGN.md budget, infra/README.md): small
+          # shared buffers, few connections. huge_pages off: containers have
+          # none reserved.
+          args:
+            - postgres
+            - -c
+            - shared_buffers=32MB
+            - -c
+            - max_connections=40
+            - -c
+            - work_mem=2MB
+            - -c
+            - maintenance_work_mem=16MB
+            - -c
+            - effective_cache_size=96MB
+            - -c
+            - wal_buffers=1MB
+            - -c
+            - max_wal_size=256MB
+            - -c
+            - min_wal_size=64MB
+            - -c
+            - huge_pages=off
+            - -c
+            - password_encryption=scram-sha-256
+          env:
+            # The image's default for 18+, stated so the volume layout is
+            # explicit: /var/lib/postgresql/<major>/docker.
+            - name: PGDATA
+              value: /var/lib/postgresql/19/docker
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-admin
+                  key: POSTGRES_PASSWORD
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "pg_ctl -D \"$PGDATA\" -m fast -w -t 50 stop"]
+          resources:
+            requests:
+              cpu: 20m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            # Unix socket directory.
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: run
+          emptyDir:
+            sizeLimit: 1Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/name: postgres
+      spec:
+        storageClassName: local-path
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 10Gi

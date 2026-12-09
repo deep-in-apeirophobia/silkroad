@@ -872,6 +872,327 @@ in place it stays not Ready, and nothing else is affected.
 `kubectl -n agents-untrusted delete pod t3-0`; the StatefulSet recreates it
 on a new volume.
 
+## Step 4: agent services
+
+<!-- Step 4 block: self-contained; other steps' sections are unchanged. -->
+
+Implements [../docs/deploy-api.md](../docs/deploy-api.md): `ap deploy` makes
+the gateway commit `services/<name>.yaml` (a HelmRelease of the
+`agent-service` chart) to a separate **services repository**; Flux applies it
+into namespace `services`.
+
+### Layout
+
+```
+infra/
+  charts/agent-service/              the chart; values.schema.json is the gateway contract
+    test-values/{valid,invalid}/     value sets validate.sh renders or must see refused
+  services/                          applied by Flux Kustomization services-platform
+    namespace.yaml                   namespace services (Pod Security restricted)
+    quota.yaml                       ResourceQuota (1Gi limits) and LimitRange
+    network-policies.yaml            default deny, DNS, internet minus internal ranges
+    rbac.yaml                        reconciler, release installer, gateway: Roles in services
+    admission-policies.yaml          ValidatingAdmissionPolicies: HelmRelease shape, Secret writes
+    flux.yaml                        HelmChart agent-service, GitRepository + Kustomization
+                                     "services", Receiver
+    traefik-tailnet.yaml             Traefik entry point "tailnet", Service, Ingress "svc"
+    postgres/                        Postgres StatefulSet, Service, NetworkPolicy (agent-platform)
+    *.example.yaml                   templates: services-repo-auth, services-receiver-token, ghcr-pull
+  clusters/main/services.yaml        Kustomization services-platform (depends on infra-configs)
+  apps/gateway/                      + step 4 env, gateway-services.example.yaml
+  scripts/test-confinement.sh        RBAC and admission tests against a throwaway API server
+```
+
+### What runs where
+
+| Object | Namespace | Notes |
+|---|---|---|
+| Kustomization `services-platform` | `flux-system` | applies `infra/services` from this repository; health check: Postgres |
+| HelmChart `agent-service` | `flux-system` | builds `infra/charts/agent-service` from this repository (`ChartVersion`: bump the chart version to roll out a change) |
+| GitRepository, Kustomization, Receiver `services` | `flux-system` | the services repository, only `services/*.yaml`, applied as `services-reconciler` |
+| one HelmRelease per service | `services` | installed as `platform.agent-service-installer` |
+| per service: SA, Deployment, Service, NetworkPolicy, IngressRoute, Middleware, optional PVC `<name>-data` | `services` | from the chart |
+| Secrets `svc-<name>` | `services` | written by the gateway only |
+| `postgres` StatefulSet, Service :5432 | `agent-platform` | PostgreSQL 19, PVC `data-postgres-0` (local-path, 10Gi) |
+| Ingress `svc-tailnet`, Service `traefik-tailnet` | `kube-system` | `https://svc.<tailnet>.ts.net` → Traefik entry point `tailnet` (:8100) |
+| Tailnet proxy for `svc` | `tailscale` | ProxyClass `default` |
+
+### The chart
+
+`values.schema.json` is the spec of the contract plus `name`, with
+`additionalProperties: false` everywhere: an unknown key, a camelCase
+spelling, a wrong type or an out-of-range value fails the install with a
+message naming the field. `sleep` is accepted and stored, and does nothing
+until Sablier arrives in step 5.
+
+Per service it renders: ServiceAccount `<name>` (no RBAC, no API token),
+Deployment (one replica; uid 65532, read-only root, no capabilities, seccomp,
+64Mi `/tmp`, projected gateway token; memory limit 64Mi `small` / 256Mi
+`medium`; `Recreate` with a volume, otherwise a rolling update that needs
+room for one more pod under the quota), Service (ClusterIP, port = `port`),
+optional PVC (kept on removal, size fixed at creation), IngressRoute on the
+`tailnet` entry point for `/<name>` and `/<name>/...` with the prefix
+stripped, and a NetworkPolicy (ingress from Traefik and other services, and
+from namespace `observability` with `metrics`; egress to other services, the
+gateway, and Postgres with `database`). Secrets are injected only from
+`svc-<name>`, only the keys the spec lists (`DATABASE_URL` too with
+`database`). The pod template carries a hash of those keys, so a secret change
+restarts the pod when the gateway forces an upgrade (contract, "Secrets").
+
+Every value enters a manifest quoted (`toJson`/`quote`) or after a regex
+check, and the chart refuses a release whose name differs from `values.name`
+or that is not in namespace `services`.
+
+### Confinement: how a hostile services repository is contained
+
+Threat: anyone who can write the services repository (a compromised gateway,
+or its leaked token) writes arbitrary files there. Each escape and what
+closes it (all tested by `scripts/test-confinement.sh` against a real API
+server; the structure is also checked offline by `validate.sh`):
+
+| Escape attempt | Closed by |
+|---|---|
+| A non-HelmRelease object (Deployment, ConfigMap, Secret, Role, Kustomization, GitRepository, HelmRepository) | RBAC: `services-reconciler` may manage only `helmreleases` in `services` |
+| Any object in another namespace, or cluster-scoped (Namespace, ClusterRoleBinding) | RBAC, and `targetNamespace: services` on the Kustomization |
+| A `kustomization.yaml`, generators, remote bases | the GitRepository's `ignore` keeps only `services/*.yaml` in the artifact |
+| SOPS decryption or variable substitution | not configured on Kustomization `services` (validate.sh fails if added) |
+| HelmRelease with another chart (`spec.chart`, another HelmRepository, OCIRepository, another HelmChart, another namespace) | admission policy: `chartRef` must be HelmChart `flux-system/agent-service`, built from this repository |
+| No or another `serviceAccountName` (helm-controller would act as cluster-admin) | admission policy: must be `platform.agent-service-installer` |
+| `targetNamespace`, `storageNamespace`, `releaseName`, `kubeConfig` | admission policy forbids them |
+| `valuesFrom` another service's `svc-<name>` or `platform.ghcr-pull` | admission policy forbids `valuesFrom` |
+| `postRenderers`, `commonMetadata` (patch in objects, add the `agent-platform/database` label) | admission policy forbids them |
+| `disableSchemaValidation` (smuggle values past the schema) | admission policy forbids it; the templates repeat the name/port/size checks |
+| Taking over platform objects in `services` (Helm 4 takes ownership by default) | admission policy requires `disableTakeOwnership: true`; platform objects are named `platform.<x>`, which no release can render |
+| `values.name` of another service (its ServiceAccount, its Secret) | admission policy: `values.name == metadata.name`; the chart: release name == `values.name` |
+| An image from anywhere | admission policy: image under the allowed prefixes (same list as `AP_IMAGE_ALLOW`) |
+| A chart object of another kind, namespace, or cluster-scoped | RBAC of `platform.agent-service-installer`: only the chart's kinds, in `services` |
+| The installer writing Secrets other than Helm's records | admission policy `agent-platform-installer-secrets` |
+| Host access, privileged pods | Pod Security `restricted` on `services` |
+| NodePort/LoadBalancer, more than 1Gi, more than 5Gi per volume | ResourceQuota (`services.nodeports: 0`, `services.loadbalancers: 0`), LimitRange |
+| Reaching the platform from a service pod | namespace default deny; egress only to other services, DNS, the gateway, Postgres (with `database`) and the internet minus internal ranges and the node |
+| A new HelmRelease field in a Flux upgrade | validate.sh compares the pinned Flux CRD's fields with the list the policy reviewed |
+
+The gateway's own rights in `services`: read HelmReleases, Deployments,
+Pods, logs and Events; get, create, update, patch, delete Secrets; get and
+delete PVCs. RBAC cannot match Secret names by prefix, so the admission policy
+`agent-platform-gateway-secrets` refuses any gateway write to a Secret not
+named `svc-<name>` or not of type `Opaque` (a `service-account-token` Secret
+would mint a token for any account in `services`).
+
+**Not closed** (accepted, or for later):
+
+- *The gateway can read every Secret in `services` by name* (admission does
+  not see reads): `platform.ghcr-pull` (read-only registry token) and Helm's
+  release records (the values, which hold no secrets). It has no list/watch.
+- *Inside `services`, the repository is trusted.* A hostile file can change or
+  delete any service, run any image under the allowed prefixes (tags are
+  mutable; contract "known limit"), set any `env`, use up the 1Gi quota, and
+  turn on `database` for a service (which still gets only its own
+  credentials). That is what writing the repository means.
+- *Services trust each other's network.* Any service can call any other on
+  its port, and the gateway (including its `/metrics`). Services authenticate
+  callers themselves.
+- *Internet on every port* from services, as for the agent environments.
+- *One Postgres for all.* A service can use up its 40 connections or its
+  memory; isolation between databases depends on the gateway revoking
+  `CONNECT` from `PUBLIC` on each new database (`pg_hba` allows every role to
+  try every database).
+- *helm-controller and kustomize-controller are cluster-admin* and parse
+  untrusted YAML; a parser bug in them is outside these rules. The admission
+  policy needs the API server's built-in ValidatingAdmissionPolicy (GA since
+  1.30; k3s 1.36 has it on).
+- *Traefik's `tailnet` entry point* is reachable from any pod that may open
+  connections to the Traefik pod (platform pods and services; the agent
+  environments' egress refuses it). Anyone on the tailnet reaches every
+  service: being on the tailnet is the authentication.
+- *Generic Receiver*: anyone in the cluster who learns the webhook URL can
+  trigger a sync. Harmless.
+- *Tested on Kubernetes 1.37.2 (nixpkgs), not on k3s 1.36*; Helm's release
+  Secret type was checked with Helm 4.3.1, helm-controller v1.7.2 uses Helm
+  4 too. Spot checks for the cluster are in step 14.
+
+### Private access and the public interface
+
+`https://svc.<tailnet>.ts.net/<name>/` reaches Traefik through one tailnet
+proxy (Ingress `svc-tailnet` in `kube-system`, backend Service
+`traefik-tailnet`), then the service's IngressRoute. The entry point
+`tailnet` (container port 8100) is added with a k3s `HelmChartConfig`: not
+on the LoadBalancer Service, no hostPort, so it never appears on the node's
+public IP. Traefik's `web`/`websecure` (ports 80/443 via ServiceLB) stay as
+k3s ships them, closed by the provider firewall; no service route is bound
+to them, so services stay private even after step 5 opens 80/443 for
+Cloudflare. validate.sh renders the pinned Traefik chart with these values
+and fails if the entry point is exposed or the Service selector misses the
+pod.
+
+### Memory budget (step 4)
+
+| Component | Request | Limit |
+|---|---|---|
+| Postgres | 128Mi | 256Mi (`shared_buffers` 32MB, 40 connections) |
+| tailnet proxy `svc` (ProxyClass `default`) | 32Mi | 128Mi |
+| agent services (sum, ResourceQuota) | up to 1Gi | 1Gi |
+| Traefik | k3s default | unset (unchanged) |
+
+The whole node with step 4 (replaces the step 3 table above):
+
+| Share | Request | Limit | DESIGN.md |
+|---|---|---|---|
+| k3s server, system, eviction threshold (reserved) | 1152Mi | — | ~2 GB platform, together with the row below |
+| platform pods, incl. 5 tailnet proxies and Postgres | ~1.0 GiB | ~1.7 GiB without Flux's 4 × 1Gi | |
+| deployed services | ≤ 1Gi | 1Gi (quota) | 1 GB |
+| `cluster-main` | 2Gi | 3584Mi | 3.5 GB |
+| `cluster-untrusted` | 768Mi | 1536Mi | 1.5 GB |
+
+The platform's share is now above the ~2 GB line when limits are counted
+(about 2.8 GiB with the reserved memory) and close to it by requests (about
+2.1 GiB). Requests still fit the 6.8 GiB allocatable (about 4.7 GiB with 1Gi
+of services). If memory is tight, lower Flux's 1Gi limits first (Day-2
+notes) before Postgres's.
+
+### Pinned versions (step 4)
+
+| Component | Pin | Status |
+|---|---|---|
+| PostgreSQL | `docker.io/library/postgres:19.0-alpine3.25@sha256:ccbaa9d3…` | 19 is the current major (Docker Hub, 2026-12-08); index digest from Docker Hub; uid 70 and `PGDATA` checked in the image's Dockerfile. **Not run**: the image could not be pulled here, so the read-only root filesystem, uid 70 and the memory settings are untested; check `kubectl -n agent-platform logs postgres-0` on first start |
+| Flux HelmRelease/HelmChart/Receiver APIs | `helm.toolkit.fluxcd.io/v2`, `source.toolkit.fluxcd.io/v1`, `notification.toolkit.fluxcd.io/v1` | checked against the Flux v2.10.1 install manifest (helm-controller v1.7.2) |
+| Traefik chart | 40.1.0 (k3s v1.36.7+k3s1 ships `traefik-40.1.8+up40.1.0`, Traefik 3.7) | checked against k3s's `manifests/traefik.yaml` at that tag; rendered upstream 40.1.0 |
+| Helm | chart `apiVersion: v2`, schema draft-07 | rendered with Helm 4.3.1 |
+
+### 14. Runbook: agent services
+
+Needs steps 1–12 (the gateway answers on the tailnet). Until the items below
+are done, `services-platform` stays not Ready and nothing else is affected.
+
+1. **OWNER** Create the services repository on GitHub, for example
+   `<owner>/silkroad-services`, default branch `main`, with one file
+   `services/.gitkeep`. Private or public: it holds images and plain env
+   values, never secrets. Give nobody else write access. Branch protection
+   that requires pull requests would block the gateway (it commits to `main`
+   directly).
+2. **OWNER** Tokens (GitHub → Settings → Developer settings), each with an
+   expiry you will notice:
+   - *Gateway write token*: fine-grained, resource owner `<owner>`,
+     "Only select repositories" = the services repository, permission
+     **Contents: Read and write** (Metadata read is added automatically). →
+     `AP_SERVICES_REPO_TOKEN`.
+   - *Flux read token*: fine-grained, same single repository, **Contents:
+     Read-only**. → `services-repo-auth` (skip if the repository is public,
+     and remove `secretRef` from `services/flux.yaml`).
+   - *GitHub read token for protected services*: fine-grained, the
+     repositories whose images may be protected (or all of `<owner>`'s),
+     **Contents: Read-only**. → `AP_GITHUB_TOKEN`.
+   - *Registry read token*, only if service images are private: a classic
+     token with only `read:packages` (GHCR does not take fine-grained tokens
+     for pulls; check GitHub's current docs), ideally from a machine account.
+     → `platform.ghcr-pull`.
+3. **OWNER** Placeholders:
+   - `services/flux.yaml`: the services repository URL.
+   - `services/admission-policies.yaml`: the allowed image prefixes, e.g.
+     `'ghcr.io/<owner>/'`, the same as `AP_IMAGE_ALLOW`. Until then every
+     deploy is refused.
+   - `services/network-policies.yaml`: the node's public IPv4 address, as in
+     step 13.
+4. **OWNER** Secrets. From `infra/services` (sops finds `.sops.yaml` from the
+   current directory):
+
+   ```sh
+   cd infra/services
+   sops edit services-repo-auth.enc.yaml     # paste the template, password = Flux read token
+   # Receiver token and the gateway's webhook URL, without writing the token to disk:
+   token="$(openssl rand -hex 32)"
+   printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: services-receiver-token\n  namespace: flux-system\ntype: Opaque\nstringData:\n  token: "%s"\n' "$token" \
+     | sops encrypt --filename-override services-receiver-token.enc.yaml \
+         --input-type yaml --output-type yaml /dev/stdin > services-receiver-token.enc.yaml
+   echo "http://webhook-receiver.flux-system.svc.cluster.local/hook/$(printf '%s' "${token}servicesflux-system" | sha256sum | cut -d' ' -f1)"
+   unset token                                # the line above is AP_FLUX_RECEIVER_URL
+   # Registry pull secret (private images only): the command in ghcr-pull.example.yaml.
+   cd postgres
+   # Postgres password and admin URL: the command in postgres-admin.example.yaml.
+   cd ../../apps/gateway
+   sops edit gateway-services.enc.yaml       # paste gateway-services.example.yaml, fill every value
+   cd -
+   ```
+
+   `AP_SERVICES_BASE_URL` is `https://svc.<tailnet DNS name>`. Uncomment the
+   matching lines in `services/kustomization.yaml`,
+   `services/postgres/kustomization.yaml` and `apps/gateway/kustomization.yaml`.
+5. Validate, commit, push:
+
+   ```sh
+   nix shell nixpkgs#kubeconform nixpkgs#shellcheck nixpkgs#kustomize nixpkgs#actionlint \
+     nixpkgs#kubernetes nixpkgs#etcd --command bash infra/scripts/validate.sh
+   git add infra && git commit -m "infra: services, owner values" && git push
+   ```
+
+6. Watch it reconcile, and restart the gateway so it reads `gateway-services`:
+
+   ```sh
+   flux get kustomizations services-platform services --watch
+   flux get sources git services && flux get sources chart -n flux-system agent-service
+   kubectl -n agent-platform get statefulset,pod,pvc -l app.kubernetes.io/name=postgres
+   kubectl -n agent-platform logs postgres-0 | tail     # "database system is ready to accept connections"
+   kubectl -n kube-system get ingress svc-tailnet
+   kubectl -n agent-platform rollout restart deploy/gateway
+   ```
+
+   The Receiver's path must match the URL you put into the gateway:
+   `kubectl -n flux-system get receiver services -o jsonpath='{.status.webhookPath}'`.
+7. Check that Traefik picked up the entry point and did not publish it:
+
+   ```sh
+   kubectl -n kube-system get deploy traefik -o jsonpath='{.spec.template.spec.containers[0].args}' | tr ',' '\n' | grep tailnet
+   kubectl -n kube-system get svc traefik -o jsonpath='{.spec.ports[*].port}'   # 80 443 only
+   ```
+
+8. Deploy something and check the boundaries (with an image of yours that
+   serves HTTP on 8080):
+
+   ```sh
+   ap deploy hello --image ghcr.io/<owner>/<repo>:<sha> --port 8080
+   curl -fsS https://svc.<tailnet>.ts.net/hello/                    # answers, from the tailnet
+   curl -m 5 -H 'Host: svc.<tailnet>.ts.net' http://<vps-ip>/hello/ # fails (firewall), and 404 from Traefik if 80 is ever opened
+   kubectl run nettest --rm -it --restart=Never --image=curlimages/curl -- \
+     curl -m 5 http://hello.services.svc.cluster.local:8080/        # times out (default namespace is not a service)
+   kubectl --as system:serviceaccount:flux-system:services-reconciler create configmap x -n services   # forbidden
+   kubectl --as system:serviceaccount:agent-platform:gateway create secret generic x -n services       # denied by policy
+   ap db create hello && ap status hello                            # ready, DATABASE_URL injected
+   ap service rm hello
+   ```
+
+### Day-2 (step 4)
+
+- **Change the chart:** edit, bump `version` in `charts/agent-service/Chart.yaml`,
+  validate, push. Every release upgrades on its next interval.
+- **Rotate the Postgres password:** `ALTER ROLE postgres PASSWORD '...'`
+  (`kubectl -n agent-platform exec -it postgres-0 -- psql -U postgres`), then
+  regenerate `postgres-admin.enc.yaml` with the same password and restart the
+  gateway. The variable alone does nothing on an initialised volume.
+- **Postgres major upgrade:** dump and restore (`pg_dumpall`) into a new
+  StatefulSet or volume; do not change the major in the image tag alone.
+- **A service is stuck on "exceeded quota":** the sum of limits in
+  `services` is at 1Gi; `kubectl -n services describe resourcequota`. A
+  rolling update needs one more pod's limit of room.
+- **Flux upgrade:** if validate.sh reports unreviewed HelmRelease fields,
+  decide for each whether the policy must forbid or constrain it, then add it
+  to the annotation in `services/admission-policies.yaml`.
+
+### Offline validation (step 4)
+
+`validate.sh` lints the chart, renders it with every file in
+`test-values/valid` (kubeconform, then jq invariants: object kinds and names,
+security context, secrets only from `svc-<name>`, routes only on `tailnet`,
+network rules matching `database`/`metrics`), and requires every file in
+`test-values/invalid` (unknown keys, YAML injection in `name` and `image`,
+wrong types, out-of-range ports and volumes, reserved names, objects where
+strings belong) to be refused. It checks the confinement rules in
+`infra/services` (RBAC exactly as above, the Kustomization's fields, the
+GitRepository filter, the policies and bindings, Postgres's image pin, limit
+and NetworkPolicy, the internet rule identical to the agents'), compares the
+pinned Flux CRD's HelmRelease fields with the policy's reviewed list, renders
+the pinned Traefik chart with the HelmChartConfig, and, when `kube-apiserver`
+and `etcd` are on the PATH, runs `scripts/test-confinement.sh`.
+
 ## Day-2 notes
 
 - **Change a secret:** `cd` into its directory, `sops edit <file>.enc.yaml`,

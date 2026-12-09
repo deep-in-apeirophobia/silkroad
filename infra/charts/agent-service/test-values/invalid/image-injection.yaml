@@ -1,0 +1,4 @@
+# Image with an injected newline.
+name: thing
+image: "ghcr.io/o/r:t\nhostNetwork: true"
+port: 8080

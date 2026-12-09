@@ -1,0 +1,16 @@
+# internal_url: http://<name>.services.svc.cluster.local:<port>
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "svc.name" . | quote }}
+  labels:
+    {{- include "svc.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "svc.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ include "svc.port" . }}
+      targetPort: http
+      protocol: TCP

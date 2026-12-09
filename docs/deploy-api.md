@@ -34,6 +34,40 @@ releases install with a ServiceAccount confined to the `services` namespace.
 So a compromised gateway, or a hostile file in the services repository, can
 change agent services but cannot touch the platform.
 
+### The HelmRelease file
+
+`services/<name>.yaml` is exactly this, with the spec as `values` plus
+`name`. An admission policy in the cluster refuses any other shape (another
+chart or source, `valuesFrom`, `postRenderers`, `targetNamespace`,
+`releaseName`, a different `serviceAccountName`, `values.name` different from
+`metadata.name`, an image outside the allowed prefixes, and more; see
+`infra/services/admission-policies.yaml`). `interval` (at least `1m`),
+`timeout`, `install.remediation`, `upgrade.remediation`, `rollback`,
+`uninstall`, `driftDetection`, `suspend` and `maxHistory` may be added.
+
+```yaml
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: thing
+  namespace: services
+spec:
+  interval: 10m
+  serviceAccountName: platform.agent-service-installer
+  chartRef:
+    kind: HelmChart
+    name: agent-service
+    namespace: flux-system
+  install:
+    disableTakeOwnership: true
+  upgrade:
+    disableTakeOwnership: true
+  values:
+    name: thing
+    image: ghcr.io/owner/repo-thing:0123456789abcdef0123456789abcdef01234567
+    port: 8080
+```
+
 The gateway talks to the repository through an interface. The first
 implementation is the GitHub Contents API (create, update, delete one file per
 call), configured with `AP_SERVICES_REPO` (`owner/name`),
@@ -172,9 +206,9 @@ Set only by the owner, referenced by name, never readable by agents.
   setting or deleting it as a secret is `400 invalid_request`.
 
 The gateway stores them in one Kubernetes Secret per service,
-`svc-<name>`, in namespace `services`. They are never written to Git or to
-SQLite, and never logged. The chart injects only the keys the spec names.
-Changing a secret restarts the service: the gateway patches the
+`svc-<name>`, type `Opaque`, in namespace `services`. They are never written
+to Git or to SQLite, and never logged. The chart injects only the keys the
+spec names. Changing a secret restarts the service: the gateway patches the
 Deployment's pod template as `kubectl rollout restart` does.
 
 ## Databases
@@ -220,9 +254,11 @@ identity can also be created with `kind: viewer`.
 ## What the gateway may do in the cluster
 
 In namespace `services` only: read HelmReleases, Deployments, Pods, Pod logs
-and Events; create, update and delete Secrets named `svc-*`; patch
-Deployments (the restart after a secret change); delete
-PersistentVolumeClaims (`?purge=true`). Nothing cluster-wide beyond the
+and Events; get, create, update, patch and delete Secrets named `svc-*` of
+type `Opaque` (no list or watch: read them by name); patch Deployments (only
+the restart annotation after a secret change; an admission policy refuses any
+other change); get and delete PersistentVolumeClaims
+(`?purge=true` deletes `<name>-data`). Nothing cluster-wide beyond the
 TokenReview it already has.
 
 ## Gateway configuration
@@ -236,28 +272,11 @@ interval), `AP_IMAGE_ALLOW`, `AP_SERVICES_BASE_URL`
 
 ## The release file
 
-`services/<name>.yaml` is exactly one document, built by the gateway from
-typed values (no field an agent sends can add keys or leave `values`):
-
-```yaml
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: <name>
-  namespace: services
-  labels: {agent-platform/service: <name>, app.kubernetes.io/managed-by: agent-platform-gateway}
-spec:
-  releaseName: <name>
-  interval: 10m
-  timeout: 5m
-  serviceAccountName: services-installer   # in namespace services, confined to it
-  chart:
-    spec:
-      chart: ./infra/charts/agent-service
-      reconcileStrategy: Revision
-      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-  values: {name: <name>, image: ..., port: ..., ...}   # the normalized spec
-```
+`services/<name>.yaml` is exactly one document in the shape shown under "The
+HelmRelease file" above, built by the gateway from typed values (no field an
+agent sends can add keys or leave `values`). The gateway also sets `timeout:
+5m` and the labels `agent-platform/service: <name>` and
+`app.kubernetes.io/managed-by: agent-platform-gateway`.
 
 `values` always carries `name`, `image`, `port`, `size`, `env` (`{}` when
 empty), `secrets` (`[]` when empty, sorted), `database`, `sleep` and
@@ -274,8 +293,19 @@ chart renders: ServiceAccount (no RBAC, token not auto-mounted, projected
 gateway token as in `infra/examples`), Deployment (Pod Security `restricted`,
 read-only root filesystem, `/tmp` emptyDir), Service, optional PVC, the
 Traefik route with prefix stripping, the scrape marking, and a NetworkPolicy
-(ingress from Traefik and from other `services` pods; egress to the internet,
-DNS, the gateway, and Postgres only when `database` is true).
+(ingress from Traefik, from other `services` pods, and from namespace
+`observability` when `metrics` is true; egress to other `services` pods, the
+gateway, and Postgres only when `database` is true; DNS and the internet come
+from namespace-wide policies in `infra/services`, because the node's address
+is an owner setting).
+
+Value formats: `volume` is `<n>Gi` or `<n>Mi`, at most `5Gi`; `secrets`
+entries follow the `env` key pattern; optional fields may be left out, and
+`volume` and `health_path` may also be `""` (meaning none). The volume's size
+is fixed when it is first created. Services run as uid/gid 65532 whatever the
+image says, with a read-only root filesystem: they may write only `/tmp`
+(64 MiB) and `/data`. Traefik passes the stripped prefix in
+`X-Forwarded-Prefix`.
 
 Namespace `services` has a ResourceQuota of 1Gi total memory limits, in line
 with the budget in `DESIGN.md`. A deploy that would exceed it fails with a

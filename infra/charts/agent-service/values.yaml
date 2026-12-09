@@ -1,0 +1,14 @@
+# Defaults for the optional fields of the deploy spec. `name`, `image` and
+# `port` have no default: values.schema.json requires them. The schema is the
+# contract with the gateway (docs/deploy-api.md); keep this file in step.
+size: small
+env: {}
+secrets: []
+# "" means no volume.
+volume: ""
+database: false
+# Accepted and stored; no effect until Sablier arrives in step 5.
+sleep: false
+metrics: false
+# "" means a TCP check on `port`.
+health_path: ""

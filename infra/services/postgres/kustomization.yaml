@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agent-platform
+resources:
+  - statefulset.yaml
+  - service.yaml
+  - network-policy.yaml
+  # Superuser password and the gateway's admin URL, SOPS-encrypted by the
+  # owner (infra/README.md, step 14). Uncomment once the file exists.
+  # - postgres-admin.enc.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: agent-platform

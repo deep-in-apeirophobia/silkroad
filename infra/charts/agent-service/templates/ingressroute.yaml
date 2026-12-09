@@ -1,0 +1,35 @@
+# https://svc.<tailnet>.ts.net/<name>/ -> this Service, with /<name> stripped
+# (Traefik adds X-Forwarded-Prefix: /<name>). Bound to entry point "tailnet"
+# only: it listens on the Traefik pod and is reachable only through the
+# tailnet proxy for hostname "svc" (infra/services/traefik-tailnet.yaml), never
+# on the node's public address. No Host match: the entry point is the boundary.
+{{- $name := include "svc.name" . }}
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: {{ $name | quote }}
+  labels:
+    {{- include "svc.labels" . | nindent 4 }}
+spec:
+  entryPoints:
+    - tailnet
+  routes:
+    - kind: Rule
+      match: {{ printf "Path(`/%s`) || PathPrefix(`/%s/`)" $name $name | quote }}
+      middlewares:
+        - name: {{ printf "%s-strip" $name }}
+      services:
+        - kind: Service
+          name: {{ $name | quote }}
+          port: {{ include "svc.port" . }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ printf "%s-strip" $name }}
+  labels:
+    {{- include "svc.labels" . | nindent 4 }}
+spec:
+  stripPrefix:
+    prefixes:
+      - {{ printf "/%s" $name | quote }}

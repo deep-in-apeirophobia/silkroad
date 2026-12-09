@@ -1,0 +1,26 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# Pull credential for private GHCR images of agent services. Every pod of the
+# agent-service chart lists it in imagePullSecrets; while it does not exist,
+# public images still pull (the kubelet only warns). A classic GitHub token
+# with only read:packages (fine-grained tokens cannot read GHCR packages),
+# ideally from a machine account. Create it without writing plaintext:
+#
+#   cd infra/services
+#   kubectl create secret docker-registry platform.ghcr-pull -n services \
+#     --docker-server=ghcr.io --docker-username=<github user> \
+#     --docker-password="$GHCR_READ_TOKEN" --dry-run=client -o yaml \
+#     | sops encrypt --filename-override ghcr-pull.enc.yaml \
+#         --input-type yaml --output-type yaml /dev/stdin > ghcr-pull.enc.yaml
+#
+# then uncomment "- ghcr-pull.enc.yaml" in kustomization.yaml. Pods cannot
+# read it (they have no API token); the gateway can get it by name (see
+# rbac.yaml), so keep the token read-only.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: platform.ghcr-pull
+  namespace: services
+type: kubernetes.io/dockerconfigjson
+stringData:
+  .dockerconfigjson: '{"auths":{"ghcr.io":{"auth":"REPLACE_ME_BASE64_USER_COLON_TOKEN"}}}'

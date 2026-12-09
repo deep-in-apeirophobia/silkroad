@@ -1,0 +1,19 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# Token of Receiver flux-system/services. The webhook path is derived from it:
+#   /hook/<sha256 of token + "services" + "flux-system">
+# and the full in-cluster URL goes into the gateway's AP_FLUX_RECEIVER_URL
+# (infra/README.md, step 14). Generate and encrypt without writing plaintext:
+#
+#   cd infra/services
+#   printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: services-receiver-token\n  namespace: flux-system\ntype: Opaque\nstringData:\n  token: "%s"\n' "$(openssl rand -hex 32)" \
+#     | sops encrypt --filename-override services-receiver-token.enc.yaml \
+#         --input-type yaml --output-type yaml /dev/stdin > services-receiver-token.enc.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: services-receiver-token
+  namespace: flux-system
+type: Opaque
+stringData:
+  token: "REPLACE_ME"

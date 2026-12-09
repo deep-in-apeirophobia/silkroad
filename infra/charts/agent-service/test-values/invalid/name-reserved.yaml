@@ -1,0 +1,4 @@
+# Reserved word.
+name: postgres
+image: ghcr.io/o/r:t
+port: 8080

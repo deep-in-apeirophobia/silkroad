@@ -1,0 +1,24 @@
+# Step 4: agent services (docs/deploy-api.md). Applied by the Flux
+# Kustomization services-platform (clusters/main/services.yaml), separate from
+# apps and agents so a problem here never holds back the platform.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # Namespace services: Pod Security restricted, quota, limits, network.
+  - namespace.yaml
+  - quota.yaml
+  - network-policies.yaml
+  # Who may do what in services, and what RBAC cannot express.
+  - rbac.yaml
+  - admission-policies.yaml
+  # The services repository, the chart, the webhook.
+  - flux.yaml
+  # https://svc.<tailnet>.ts.net/<name>/ through Traefik.
+  - traefik-tailnet.yaml
+  # The shared Postgres, in agent-platform.
+  - postgres
+  # Owner-created, SOPS-encrypted (infra/README.md, step 14). Uncomment each
+  # once the file exists.
+  # - services-repo-auth.enc.yaml
+  # - services-receiver-token.enc.yaml
+  # - ghcr-pull.enc.yaml

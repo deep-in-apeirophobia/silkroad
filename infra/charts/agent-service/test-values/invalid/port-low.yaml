@@ -1,0 +1,4 @@
+# Privileged port.
+name: thing
+image: ghcr.io/o/r:t
+port: 80

@@ -461,7 +461,7 @@ func TestDeployHostileInputs(t *testing.T) {
 	hrSpec := docs[0]["spec"].(map[string]any)
 	if len(docs) != 1 || hrSpec["serviceAccountName"] != service.InstallerAccount ||
 		docs[0]["metadata"].(map[string]any)["namespace"] != "services" ||
-		hrSpec["chart"].(map[string]any)["spec"].(map[string]any)["chart"] != service.ChartPath {
+		hrSpec["chartRef"].(map[string]any)["name"] != service.ChartRefName {
 		t.Fatalf("file:\n%s", b)
 	}
 	// A secret name that tries to reach another service's Secret is not a

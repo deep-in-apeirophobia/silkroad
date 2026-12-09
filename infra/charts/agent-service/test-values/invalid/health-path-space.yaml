@@ -1,0 +1,5 @@
+# Health path with a space.
+name: thing
+image: ghcr.io/o/r:t
+port: 8080
+health_path: "/x y"

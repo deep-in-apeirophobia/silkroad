@@ -1,0 +1,6 @@
+# Env value that is not a string (an object to smuggle valueFrom).
+name: thing
+image: ghcr.io/o/r:t
+port: 8080
+env:
+  TOKEN: {valueFrom: {secretKeyRef: {name: platform.ghcr-pull, key: .dockerconfigjson}}}

@@ -13,11 +13,10 @@ import (
 const (
 	ReleaseAPIVersion  = "helm.toolkit.fluxcd.io/v2"
 	ReleaseKind        = "HelmRelease"
-	ChartPath          = "./infra/charts/agent-service"
-	ChartSourceKind    = "GitRepository"
-	ChartSourceName    = "flux-system"
-	ChartSourceNS      = "flux-system"
-	InstallerAccount   = "services-installer"
+	ChartRefKind       = "HelmChart"
+	ChartRefName       = "agent-service"
+	ChartRefNS         = "flux-system"
+	InstallerAccount   = "platform.agent-service-installer"
 	releaseInterval    = "10m"
 	releaseTimeout     = "5m"
 	managedByLabel     = "app.kubernetes.io/managed-by"
@@ -48,28 +47,30 @@ type releaseMetadata struct {
 	Labels    map[string]string `yaml:"labels"`
 }
 
+// The shape the cluster's admission policy accepts
+// (infra/services/admission-policies.yaml): the shared chart by reference,
+// the confined installer account, and no adoption of existing objects.
 type releaseSpec struct {
-	ReleaseName        string       `yaml:"releaseName"`
-	Interval           string       `yaml:"interval"`
-	Timeout            string       `yaml:"timeout"`
-	ServiceAccountName string       `yaml:"serviceAccountName"`
-	Chart              releaseChart `yaml:"chart"`
-	Values             Values       `yaml:"values"`
+	Interval           string        `yaml:"interval"`
+	Timeout            string        `yaml:"timeout"`
+	ServiceAccountName string        `yaml:"serviceAccountName"`
+	ChartRef           chartRef      `yaml:"chartRef"`
+	Install            releaseAction `yaml:"install"`
+	Upgrade            releaseAction `yaml:"upgrade"`
+	Values             Values        `yaml:"values"`
 }
 
-type releaseChart struct {
-	Spec struct {
-		Chart             string    `yaml:"chart"`
-		ReconcileStrategy string    `yaml:"reconcileStrategy"`
-		SourceRef         sourceRef `yaml:"sourceRef"`
-	} `yaml:"spec"`
-}
-
-type sourceRef struct {
+type chartRef struct {
 	Kind      string `yaml:"kind"`
 	Name      string `yaml:"name"`
 	Namespace string `yaml:"namespace"`
 }
+
+type releaseAction struct {
+	DisableTakeOwnership bool `yaml:"disableTakeOwnership"`
+}
+
+var fixedChartRef = chartRef{Kind: ChartRefKind, Name: ChartRefName, Namespace: ChartRefNS}
 
 // RenderRelease returns services/<name>.yaml for a validated, normalized
 // spec. name must satisfy ValidName.
@@ -86,16 +87,15 @@ func RenderRelease(name string, spec Spec) ([]byte, error) {
 			Labels:    map[string]string{managedByLabel: managedByValue, serviceLabel: name},
 		},
 		Spec: releaseSpec{
-			ReleaseName:        name,
 			Interval:           releaseInterval,
 			Timeout:            releaseTimeout,
 			ServiceAccountName: InstallerAccount,
+			ChartRef:           fixedChartRef,
+			Install:            releaseAction{DisableTakeOwnership: true},
+			Upgrade:            releaseAction{DisableTakeOwnership: true},
 			Values:             Values{Name: name, Spec: spec.Normalize()},
 		},
 	}
-	hr.Spec.Chart.Spec.Chart = ChartPath
-	hr.Spec.Chart.Spec.ReconcileStrategy = "Revision"
-	hr.Spec.Chart.Spec.SourceRef = sourceRef{Kind: ChartSourceKind, Name: ChartSourceName, Namespace: ChartSourceNS}
 
 	var buf bytes.Buffer
 	buf.WriteString("# " + releaseFileComment)
@@ -125,12 +125,11 @@ func ParseRelease(name string, data []byte) (Spec, error) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return Spec{}, fmt.Errorf("%w: more than one document", ErrNotRelease)
 	}
-	c := hr.Spec.Chart.Spec
 	switch {
 	case hr.APIVersion != ReleaseAPIVersion, hr.Kind != ReleaseKind,
 		hr.Metadata.Name != name, hr.Metadata.Namespace != Namespace,
 		hr.Spec.Values.Name != name, hr.Spec.ServiceAccountName != InstallerAccount,
-		c.Chart != ChartPath, c.SourceRef != (sourceRef{Kind: ChartSourceKind, Name: ChartSourceName, Namespace: ChartSourceNS}):
+		hr.Spec.ChartRef != fixedChartRef:
 		return Spec{}, ErrNotRelease
 	}
 	return hr.Spec.Values.Spec.Normalize(), nil

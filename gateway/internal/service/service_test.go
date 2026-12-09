@@ -209,12 +209,12 @@ func checkReleaseShape(t *testing.T, name string, data []byte, spec Spec) {
 	}
 	d := docs[0]
 	want := map[string][]string{
-		"":                          {"apiVersion", "kind", "metadata", "spec"},
-		"metadata":                  {"labels", "name", "namespace"},
-		"spec":                      {"chart", "interval", "releaseName", "serviceAccountName", "timeout", "values"},
-		"spec/chart":                {"spec"},
-		"spec/chart/spec":           {"chart", "reconcileStrategy", "sourceRef"},
-		"spec/chart/spec/sourceRef": {"kind", "name", "namespace"},
+		"":              {"apiVersion", "kind", "metadata", "spec"},
+		"metadata":      {"labels", "name", "namespace"},
+		"spec":          {"chartRef", "install", "interval", "serviceAccountName", "timeout", "upgrade", "values"},
+		"spec/chartRef": {"kind", "name", "namespace"},
+		"spec/install":  {"disableTakeOwnership"},
+		"spec/upgrade":  {"disableTakeOwnership"},
 	}
 	for path, ks := range want {
 		var node any = d
@@ -226,17 +226,17 @@ func checkReleaseShape(t *testing.T, name string, data []byte, spec Spec) {
 		}
 	}
 	fixed := map[string]any{
-		"apiVersion":                          ReleaseAPIVersion,
-		"kind":                                ReleaseKind,
-		"metadata/name":                       name,
-		"metadata/namespace":                  Namespace,
-		"spec/releaseName":                    name,
-		"spec/serviceAccountName":             InstallerAccount,
-		"spec/chart/spec/chart":               ChartPath,
-		"spec/chart/spec/sourceRef/kind":      ChartSourceKind,
-		"spec/chart/spec/sourceRef/name":      ChartSourceName,
-		"spec/chart/spec/sourceRef/namespace": ChartSourceNS,
-		"spec/values/name":                    name,
+		"apiVersion":                        ReleaseAPIVersion,
+		"kind":                              ReleaseKind,
+		"metadata/name":                     name,
+		"metadata/namespace":                Namespace,
+		"spec/serviceAccountName":           InstallerAccount,
+		"spec/chartRef/kind":                ChartRefKind,
+		"spec/chartRef/name":                ChartRefName,
+		"spec/chartRef/namespace":           ChartRefNS,
+		"spec/install/disableTakeOwnership": true,
+		"spec/upgrade/disableTakeOwnership": true,
+		"spec/values/name":                  name,
 	}
 	for path, v := range fixed {
 		if got := dig(d, strings.Split(path, "/")...); got != v {
@@ -356,7 +356,8 @@ func TestParseReleaseRefusesOtherFiles(t *testing.T) {
 		func(s string) string {
 			return strings.Replace(s, "serviceAccountName: "+InstallerAccount, "serviceAccountName: admin", 1)
 		},
-		func(s string) string { return strings.Replace(s, ChartPath, "./infra/charts/evil", 1) },
+		func(s string) string { return strings.Replace(s, "name: "+ChartRefName, "name: evil", 1) },
+		func(s string) string { return strings.Replace(s, "kind: "+ChartRefKind, "kind: GitRepository", 1) },
 		func(s string) string { return s + "---\napiVersion: v1\nkind: Secret\n" },
 		func(s string) string { return strings.Replace(s, "values:", "postRenderers: []\n  values:", 1) },
 	} {

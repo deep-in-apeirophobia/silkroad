@@ -1,0 +1,15 @@
+# Namespace for agent services (docs/deploy-api.md). Every object the platform
+# puts here is named "platform.<x>": a dot cannot appear in a service name, so
+# no release of the agent-service chart can render an object that collides
+# with one of these (validate.sh checks the convention).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: services
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest

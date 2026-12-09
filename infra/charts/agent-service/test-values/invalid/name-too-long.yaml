@@ -1,0 +1,4 @@
+# 41 characters.
+name: a1234567890123456789012345678901234567890
+image: ghcr.io/o/r:t
+port: 8080
