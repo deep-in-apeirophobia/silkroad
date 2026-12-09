@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"agent-platform/gateway/internal/auth"
@@ -42,19 +43,22 @@ type Config struct {
 	// SweepInterval is how often expired pages are deleted. Default
 	// DefaultSweepInterval.
 	SweepInterval time.Duration
+	// Services configures the service deployment API (docs/deploy-api.md).
+	Services ServicesConfig
 	// Now and SendTimeout are overridable for tests.
 	Now         func() time.Time
 	SendTimeout time.Duration
 }
 
 type Server struct {
-	cfg     Config
-	st      *store.Store
-	log     *slog.Logger
-	now     func() time.Time
-	mux     *http.ServeMux
-	wake    chan struct{}
-	metrics *metrics.Registry
+	cfg       Config
+	st        *store.Store
+	log       *slog.Logger
+	now       func() time.Time
+	mux       *http.ServeMux
+	routeList []Route
+	wake      chan struct{}
+	metrics   *metrics.Registry
 
 	mHTTP          *metrics.CounterVec
 	mAuthFail      *metrics.CounterVec
@@ -72,6 +76,18 @@ type Server struct {
 	mArtifactOps   *metrics.CounterVec
 	mArtifactBytes *metrics.CounterVec
 	mStorageErrors *metrics.CounterVec
+
+	svc             ServicesConfig
+	serviceLocks    keyedLocks
+	bg              sync.WaitGroup
+	mDeploys        *metrics.CounterVec
+	mServiceDeletes *metrics.CounterVec
+	mRepoErrors     *metrics.CounterVec
+	mSecretChanges  *metrics.CounterVec
+	mDatabaseOps    *metrics.CounterVec
+	mFluxPokes      *metrics.CounterVec
+	mKubeErrors     *metrics.CounterVec
+	mCommitChecks   *metrics.CounterVec
 }
 
 func New(cfg Config) *Server {
@@ -130,37 +146,107 @@ func New(cfg Config) *Server {
 		n, err := s.st.CountPages(ctx)
 		return float64(n), err
 	})
+	s.svc = cfg.Services
+	s.mDeploys = m.Counter("ap_gateway_service_deploys_total",
+		"Service deploy requests by result (ok, invalid, forbidden, protected, grant_required, unavailable, error).", "result")
+	s.mServiceDeletes = m.Counter("ap_gateway_service_deletes_total", "Services deleted, by whether they were purged.", "purge")
+	s.mRepoErrors = m.Counter("ap_gateway_services_repo_errors_total", "Services repository failures by operation.", "op")
+	s.mSecretChanges = m.Counter("ap_gateway_service_secret_changes_total", "Service secrets set or deleted.", "op")
+	s.mDatabaseOps = m.Counter("ap_gateway_service_database_ops_total", "Service database operations by operation and result.", "op", "result")
+	s.mFluxPokes = m.Counter("ap_gateway_flux_receiver_pokes_total", "Flux receiver webhook calls by result.", "result")
+	s.mKubeErrors = m.Counter("ap_gateway_kube_errors_total", "Kubernetes API failures by operation.", "op")
+	s.mCommitChecks = m.Counter("ap_gateway_commit_checks_total",
+		"Protected-service commit checks by result (on_default_branch, refused, error).", "result")
+	m.GaugeFunc("ap_gateway_services", "Services with an owner on record (deployed, or deleted without purge).", func() (float64, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		v, err := s.st.ListServices(ctx)
+		return float64(len(v)), err
+	})
 	s.routes()
 	return s
 }
 
+// access says who may call a route.
+type access int
+
+const (
+	// public routes need no token.
+	public access = iota
+	// anyone authenticated; handlers apply ownership. Viewers are refused
+	// every method but GET and HEAD by the middleware.
+	authenticated
+	// readers are admin and viewer identities (GET routes only).
+	readers
+	// adminOnly routes need the owner's admin key.
+	adminOnly
+)
+
+// Route is one registered endpoint; Routes lists them for tests.
+type Route struct {
+	Method, Pattern string
+	Access          access
+}
+
+func (s *Server) handle(method, path string, a access, h http.HandlerFunc) {
+	switch a {
+	case authenticated:
+		h = s.authed(h)
+	case readers:
+		if method != http.MethodGet && method != http.MethodHead {
+			panic("readers access is for GET and HEAD routes")
+		}
+		h = s.reader(h)
+	case adminOnly:
+		h = s.admin(h)
+	}
+	s.routeList = append(s.routeList, Route{Method: method, Pattern: path, Access: a})
+	s.mux.HandleFunc(method+" "+path, h)
+}
+
+// Routes returns every registered route.
+func (s *Server) Routes() []Route { return append([]Route(nil), s.routeList...) }
+
 func (s *Server) routes() {
-	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
-	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
+	s.handle("GET", "/healthz", public, s.handleHealthz)
+	s.handle("GET", "/metrics", public, s.handleMetrics)
 
-	s.mux.HandleFunc("POST /v1/messages", s.authed(s.handleSendMessage))
-	s.mux.HandleFunc("GET /v1/messages/{id}", s.authed(s.handleGetMessage))
-	s.mux.HandleFunc("GET /v1/whoami", s.authed(s.handleWhoami))
+	s.handle("POST", "/v1/messages", authenticated, s.handleSendMessage)
+	s.handle("GET", "/v1/messages", authenticated, s.handleListMessages)
+	s.handle("GET", "/v1/messages/{id}", authenticated, s.handleGetMessage)
+	s.handle("GET", "/v1/whoami", authenticated, s.handleWhoami)
 
-	s.mux.HandleFunc("POST /v1/identities", s.admin(s.handleCreateIdentity))
-	s.mux.HandleFunc("GET /v1/identities", s.admin(s.handleListIdentities))
-	s.mux.HandleFunc("DELETE /v1/identities/{name}", s.admin(s.handleDeleteIdentity))
-	s.mux.HandleFunc("POST /v1/grants", s.admin(s.handleAddGrant))
-	s.mux.HandleFunc("DELETE /v1/grants", s.admin(s.handleDeleteGrant))
-	s.mux.HandleFunc("GET /v1/grants", s.admin(s.handleListGrants))
+	s.handle("POST", "/v1/identities", adminOnly, s.handleCreateIdentity)
+	s.handle("GET", "/v1/identities", readers, s.handleListIdentities)
+	s.handle("DELETE", "/v1/identities/{name}", adminOnly, s.handleDeleteIdentity)
+	s.handle("POST", "/v1/grants", adminOnly, s.handleAddGrant)
+	s.handle("DELETE", "/v1/grants", adminOnly, s.handleDeleteGrant)
+	s.handle("GET", "/v1/grants", readers, s.handleListGrants)
 
-	s.mux.HandleFunc("PUT /v1/pages/{name}", s.authed(s.handlePublishPage))
-	s.mux.HandleFunc("GET /v1/pages", s.authed(s.handleListPages))
-	s.mux.HandleFunc("GET /v1/pages/{name}", s.authed(s.handleGetPage))
-	s.mux.HandleFunc("DELETE /v1/pages/{name}", s.authed(s.handleDeletePage))
-	s.mux.HandleFunc("POST /v1/pages/{name}/pin", s.authed(s.handlePinPage))
-	s.mux.HandleFunc("DELETE /v1/pages/{name}/pin", s.authed(s.handleUnpinPage))
+	s.handle("PUT", "/v1/pages/{name}", authenticated, s.handlePublishPage)
+	s.handle("GET", "/v1/pages", authenticated, s.handleListPages)
+	s.handle("GET", "/v1/pages/{name}", authenticated, s.handleGetPage)
+	s.handle("DELETE", "/v1/pages/{name}", authenticated, s.handleDeletePage)
+	s.handle("POST", "/v1/pages/{name}/pin", authenticated, s.handlePinPage)
+	s.handle("DELETE", "/v1/pages/{name}/pin", authenticated, s.handleUnpinPage)
 
-	s.mux.HandleFunc("GET /v1/artifacts", s.authed(s.handleListArtifacts))
-	s.mux.HandleFunc("PUT /v1/artifacts/{key...}", s.authed(s.handlePutArtifact))
-	s.mux.HandleFunc("GET /v1/artifacts/{key...}", s.authed(s.handleGetArtifact))
-	s.mux.HandleFunc("HEAD /v1/artifacts/{key...}", s.authed(s.handleHeadArtifact))
-	s.mux.HandleFunc("DELETE /v1/artifacts/{key...}", s.authed(s.handleDeleteArtifact))
+	s.handle("GET", "/v1/artifacts", authenticated, s.handleListArtifacts)
+	s.handle("PUT", "/v1/artifacts/{key...}", authenticated, s.handlePutArtifact)
+	s.handle("GET", "/v1/artifacts/{key...}", authenticated, s.handleGetArtifact)
+	s.handle("HEAD", "/v1/artifacts/{key...}", authenticated, s.handleHeadArtifact)
+	s.handle("DELETE", "/v1/artifacts/{key...}", authenticated, s.handleDeleteArtifact)
+
+	s.handle("GET", "/v1/services", authenticated, s.handleListServices)
+	s.handle("PUT", "/v1/services/{name}", authenticated, s.handlePutService)
+	s.handle("GET", "/v1/services/{name}", authenticated, s.handleGetService)
+	s.handle("DELETE", "/v1/services/{name}", authenticated, s.handleDeleteService)
+	s.handle("GET", "/v1/services/{name}/logs", authenticated, s.handleServiceLogs)
+	s.handle("POST", "/v1/services/{name}/protect", adminOnly, s.handleProtect)
+	s.handle("DELETE", "/v1/services/{name}/protect", adminOnly, s.handleUnprotect)
+	s.handle("PUT", "/v1/services/{name}/repo", adminOnly, s.handleSetServiceRepo)
+	s.handle("GET", "/v1/services/{name}/secrets", authenticated, s.handleListSecrets)
+	s.handle("PUT", "/v1/services/{name}/secrets/{key}", adminOnly, s.handleSetSecret)
+	s.handle("DELETE", "/v1/services/{name}/secrets/{key}", adminOnly, s.handleDeleteSecret)
 
 	s.mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint", "")
@@ -221,8 +307,25 @@ func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusServiceUnavailable, "unavailable", "could not verify credentials right now; retry later", "")
 			return
 		}
+		// Viewers read and never write, whatever the route; the routes
+		// themselves decide what a viewer may read.
+		if id.IsViewer() && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeError(w, http.StatusForbidden, "forbidden", "viewer identities are read-only", "")
+			return
+		}
 		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
 	}
+}
+
+// reader allows admin and viewer identities.
+func (s *Server) reader(next http.HandlerFunc) http.HandlerFunc {
+	return s.authed(func(w http.ResponseWriter, r *http.Request) {
+		if !identityFrom(r.Context()).CanReadAll() {
+			writeError(w, http.StatusForbidden, "forbidden", "this endpoint needs the owner's admin key or a viewer identity", "")
+			return
+		}
+		next(w, r)
+	})
 }
 
 func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {

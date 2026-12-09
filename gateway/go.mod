@@ -2,7 +2,11 @@ module agent-platform/gateway
 
 go 1.26.0
 
-require modernc.org/sqlite v1.64.0
+require (
+	github.com/lib/pq v1.12.3
+	go.yaml.in/yaml/v3 v3.0.6
+	modernc.org/sqlite v1.64.0
+)
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect
