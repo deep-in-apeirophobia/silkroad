@@ -1,0 +1,66 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "The contract between the gateway and this chart: the deploy spec of docs/deploy-api.md plus `name`, with the same field names. Nothing else is accepted. Helm validates against this file on every install and upgrade; the admission policy in infra/services/admission-policies.yaml forbids turning that off.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "image", "port"],
+  "properties": {
+    "name": {
+      "description": "Service name. Also the HelmRelease, ServiceAccount, Deployment and Service name and the tailnet path prefix. Must end with a letter or digit (a Kubernetes Service name).",
+      "type": "string",
+      "pattern": "^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$",
+      "not": {"enum": ["healthz", "metrics", "postgres", "kustomization"]}
+    },
+    "image": {
+      "description": "Image reference. The gateway enforces AP_IMAGE_ALLOW; the admission policy repeats that check. This pattern only refuses what is not an image reference.",
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^[a-z0-9]+([.-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535
+    },
+    "size": {
+      "description": "small: 64Mi memory limit; medium: 256Mi. One replica always.",
+      "type": "string",
+      "enum": ["small", "medium"]
+    },
+    "env": {
+      "description": "Plain environment variables. Not for secrets.",
+      "type": "object",
+      "propertyNames": {"pattern": "^[A-Z][A-Z0-9_]*$"},
+      "additionalProperties": {"type": "string"}
+    },
+    "secrets": {
+      "description": "Keys of Secret svc-<name> to inject as environment variables of the same name.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}
+    },
+    "volume": {
+      "description": "Size of the volume mounted at /data: <n>Gi or <n>Mi, at most 5Gi. Empty means none. Fixed at creation (local-path does not resize or enforce it).",
+      "type": "string",
+      "pattern": "^$|^([1-5]Gi|([1-9][0-9]{0,2}|[1-4][0-9]{3}|50[0-9]{2}|51[01][0-9]|5120)Mi)$"
+    },
+    "database": {
+      "description": "Inject DATABASE_URL from Secret svc-<name> and allow egress to Postgres.",
+      "type": "boolean"
+    },
+    "sleep": {
+      "description": "Scale to zero when idle. Accepted and stored in step 4; it has no effect until Sablier arrives in step 5.",
+      "type": "boolean"
+    },
+    "metrics": {
+      "description": "Label the pod agent-platform/scrape=true so /metrics on the port named http is scraped.",
+      "type": "boolean"
+    },
+    "health_path": {
+      "description": "HTTP path for readiness and liveness. Empty means a TCP check on port.",
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^$|^/[!-~]*$"
+    }
+  }
+}

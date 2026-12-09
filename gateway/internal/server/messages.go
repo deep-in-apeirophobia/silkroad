@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -346,7 +347,7 @@ func (s *Server) notifyOwner(ctx context.Context, identity, command, subject, bo
 func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	id := identityFrom(r.Context())
 	m, err := s.st.GetMessage(r.Context(), r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) || (err == nil && !id.IsAdmin() && m.Identity != id.Name) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && !id.CanReadAll() && m.Identity != id.Name) {
 		writeError(w, http.StatusNotFound, "not_found", "no such message", "")
 		return
 	}
@@ -355,6 +356,70 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, messageView{ID: m.ID, Status: m.Status, Error: m.Error, CreatedAt: rfc3339(m.CreatedAt)})
+}
+
+// Message listing for the panel: recent messages, bodies truncated.
+const (
+	defaultMessageList = 50
+	maxMessageList     = 200
+	listedBodyBytes    = 512
+)
+
+type messageListView struct {
+	ID        string `json:"id"`
+	Identity  string `json:"identity"`
+	Channel   string `json:"channel"`
+	To        string `json:"to"`
+	Subject   string `json:"subject,omitempty"`
+	Body      string `json:"body"`
+	Truncated bool   `json:"body_truncated,omitempty"`
+	ThreadURL string `json:"thread_url,omitempty"`
+	Status    string `json:"status"`
+	Error     string `json:"error,omitempty"`
+	CreatedAt string `json:"created_at"`
+}
+
+// truncateUTF8 cuts s to at most n bytes without splitting a rune.
+func truncateUTF8(s string, n int) (string, bool) {
+	if len(s) <= n {
+		return s, false
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n], true
+}
+
+func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
+	id := identityFrom(r.Context())
+	limit := defaultMessageList
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > maxMessageList {
+			writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("limit must be from 1 to %d", maxMessageList), "")
+			return
+		}
+		limit = n
+	}
+	who := id.Name
+	if id.CanReadAll() {
+		who = ""
+	}
+	msgs, err := s.st.ListMessages(r.Context(), who, limit)
+	if err != nil {
+		s.internalError(w, "list messages", err)
+		return
+	}
+	views := make([]messageListView, 0, len(msgs))
+	for _, m := range msgs {
+		body, cut := truncateUTF8(m.Body, listedBodyBytes)
+		views = append(views, messageListView{
+			ID: m.ID, Identity: m.Identity, Channel: m.Channel, To: m.Recipient, Subject: m.Subject,
+			Body: body, Truncated: cut, ThreadURL: m.ThreadURL, Status: m.Status, Error: m.Error,
+			CreatedAt: rfc3339(m.CreatedAt),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"messages": views})
 }
 
 type grantView struct {

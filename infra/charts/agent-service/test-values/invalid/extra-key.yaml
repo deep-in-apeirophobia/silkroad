@@ -1,0 +1,5 @@
+# Unknown key: anything outside the contract fails.
+name: thing
+image: ghcr.io/o/r:t
+port: 8080
+hostNetwork: true

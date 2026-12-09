@@ -1,21 +1,23 @@
-# ASSUMED VALUES. Everything in this file comes from a line of
-# docs/agent-env.md marked **assumed**, or from how T3 Code runs headless,
-# which the agent-env image work is confirming. When that work reports,
-# reconcile here; nothing else in infra/ repeats these values:
+# How the agent-env image runs T3 Code, as verified by the image work
+# (docs/agent-env.md, "Container contract"; agent-env/README.md). These were
+# assumptions in the first draft; they are facts for T3 Code 0.1.15. Re-check
+# them when the image moves to a new T3 version. Nothing else in infra/
+# repeats these values:
 #
-#   - the port (3773, also passed as T3_PORT). The Service, the Ingress, the
-#     NetworkPolicy and the probes all use the port NAME "http", not the number.
-#   - the health check (GET /healthz on that port). If the image documents a
-#     different endpoint, or none, change the three probes (a tcpSocket probe
-#     on port http is the fallback).
-#   - how the server starts: the image's default entrypoint runs the T3 server
-#     headless on 0.0.0.0:$T3_PORT. If it needs a command or flags, add
-#     `command:`/`args:` to the container below.
-#   - linking: nothing is configured for it. If pairing needs an environment
-#     variable or a Secret, add it to the container below.
-#   - the tailnet clients reach T3 over HTTPS (and WebSocket) through the
-#     Tailscale Ingress on 443 (base/tailnet-ingress.yaml). If the T3 client
-#     needs a raw TCP port instead, see the note in that file.
+#   - the port: 3773, T3's default, passed to the image as T3_PORT. The
+#     Service, the Ingress, the NetworkPolicy and the probes all use the port
+#     NAME "http", not the number.
+#   - the health check: GET /.well-known/t3/environment, which returns the
+#     environment descriptor as JSON without authentication. There is no
+#     /healthz: T3 answers every unknown path with 200 and the web app's HTML,
+#     so a probe on any other path would pass even if the server were broken.
+#   - how the server starts: the image's entrypoint runs `t3 serve` on
+#     0.0.0.0:$T3_PORT. No command or args are needed.
+#   - pairing (how the owner's devices connect) needs no configuration here:
+#     the owner runs `t3 pair` in the pod with kubectl exec (infra/README.md,
+#     step 13). Pairing state lives in the SQLite database under /data.
+#   - the tailnet clients reach T3 over HTTPS and WebSocket through the
+#     Tailscale Ingress on 443 (base/tailnet-ingress.yaml).
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -32,24 +34,27 @@ spec:
           env:
             - name: T3_PORT
               value: "3773"
-          # Generous start-up allowance: first start on an empty /data may
-          # set up the agent home.
+          # The server answers within about 5 s on a new volume (database
+          # migrations included) and 2 s on a used one (measured under
+          # Docker). Image pull time (about 490 MB compressed) is not counted:
+          # probes start once the container has started. 24 x 5 s = 2 minutes
+          # leaves room for a slower, busier node.
           startupProbe:
             httpGet:
-              path: /healthz
+              path: /.well-known/t3/environment
               port: http
             periodSeconds: 5
             timeoutSeconds: 2
-            failureThreshold: 60
+            failureThreshold: 24
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /.well-known/t3/environment
               port: http
             periodSeconds: 10
             timeoutSeconds: 2
           livenessProbe:
             httpGet:
-              path: /healthz
+              path: /.well-known/t3/environment
               port: http
             periodSeconds: 20
             timeoutSeconds: 5

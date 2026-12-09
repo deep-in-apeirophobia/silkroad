@@ -57,9 +57,12 @@ spec:
               value: http://gateway.agent-platform.svc.cluster.local:8080
             - name: INTERVAL
               value: "60"
-            # Longer than the kubelet's 5-minute maximum back-off.
+            # Four times the kubelet's 5-minute maximum back-off, so two
+            # restarts always fall inside it.
             - name: WINDOW
-              value: 10m
+              value: 20m
+            - name: MIN_RESTARTS
+              value: "2"
             - name: NAMESPACES
               value: agent-platform|services
           # Observability budget (infra/README.md). Measured: 6 MiB peak.

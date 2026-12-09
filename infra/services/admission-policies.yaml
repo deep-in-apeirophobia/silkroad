@@ -1,0 +1,255 @@
+# Admission policies for namespace services: the confinement rules RBAC cannot
+# express. ValidatingAdmissionPolicy is built into Kubernetes (GA in 1.30); no
+# controller runs for it. Every policy fails closed (failurePolicy: Fail).
+#
+# 1. HelmRelease objects in services, from anyone (the services repository
+#    through Flux, or a person with kubectl). The services repository is
+#    untrusted: a file there may say anything. RBAC already limits it to
+#    HelmRelease objects in services; this policy limits what such a
+#    HelmRelease can make helm-controller (which is cluster-admin) do. Only
+#    the shape in docs/deploy-api.md ("The HelmRelease file") is accepted:
+#
+#    - the chart is HelmChart flux-system/agent-service, built from this
+#      repository; no other chart, source or HelmRepository;
+#    - it installs as platform.agent-service-installer (a namespace-confined
+#      account); without serviceAccountName helm-controller would act as
+#      itself;
+#    - no targetNamespace, storageNamespace, releaseName, kubeConfig: the
+#      release is named after the object and lives in services;
+#    - no valuesFrom (would copy another Secret, e.g. a different service's
+#      svc-<name> or platform.ghcr-pull, into values), no postRenderers (would
+#      patch arbitrary objects into the release), no commonMetadata (would add
+#      labels such as agent-platform/database to any object);
+#    - schema validation stays on, so values.schema.json is enforced, and
+#      Helm never takes over objects it did not create;
+#    - values.name equals the object's name, so a release cannot render
+#      another service's ServiceAccount or read its svc-<name> Secret;
+#    - the image starts with an allowed prefix (the same list as the
+#      gateway's AP_IMAGE_ALLOW), so a file written around the gateway cannot
+#      run an arbitrary image.
+#
+#    The annotation agent-platform/helmrelease-spec-fields-reviewed lists every
+#    field of HelmRelease v2 .spec that was considered here. validate.sh fails
+#    when the pinned Flux version's CRD has a field not on that list, so a new
+#    Flux field is reviewed before it can be used. Unknown fields are pruned
+#    by the API server, so a field missing from the CRD cannot be smuggled in.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-platform-services-helmreleases
+  annotations:
+    agent-platform/helmrelease-spec-fields-reviewed: >-
+      chart,chartRef,commonMetadata,dependsOn,driftDetection,healthCheckExprs,install,interval,kubeConfig,maxHistory,persistentClient,postRenderStrategy,postRenderers,releaseName,rollback,serviceAccountName,storageNamespace,suspend,targetNamespace,test,timeout,uninstall,upgrade,values,valuesFrom,waitStrategy
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    # Requests in any served version are converted to v2 for evaluation.
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["helm.toolkit.fluxcd.io"]
+        apiVersions: ["v2"]
+        resources: ["helmreleases"]
+        operations: ["CREATE", "UPDATE"]
+  matchConditions:
+    # An object already being deleted may still have its finalizer removed.
+    - name: not-being-deleted
+      expression: "!has(object.metadata.deletionTimestamp)"
+  validations:
+    - expression: >-
+        object.metadata.name.matches('^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$')
+        && !(object.metadata.name in ['healthz', 'metrics', 'postgres', 'kustomization'])
+      message: "the name must be a service name (docs/deploy-api.md)"
+    - expression: >-
+        !has(object.spec.chart) && has(object.spec.chartRef)
+        && object.spec.chartRef.kind == 'HelmChart'
+        && object.spec.chartRef.name == 'agent-service'
+        && has(object.spec.chartRef.namespace) && object.spec.chartRef.namespace == 'flux-system'
+        && (!has(object.spec.chartRef.apiVersion) || object.spec.chartRef.apiVersion == 'source.toolkit.fluxcd.io/v1')
+      message: "spec.chartRef must be HelmChart flux-system/agent-service, and spec.chart must not be set"
+    - expression: >-
+        has(object.spec.serviceAccountName)
+        && object.spec.serviceAccountName == 'platform.agent-service-installer'
+      message: "spec.serviceAccountName must be platform.agent-service-installer"
+    - expression: >-
+        !has(object.spec.kubeConfig) && !has(object.spec.targetNamespace)
+        && !has(object.spec.storageNamespace) && !has(object.spec.releaseName)
+        && !has(object.spec.valuesFrom) && !has(object.spec.postRenderers)
+        && !has(object.spec.postRenderStrategy) && !has(object.spec.commonMetadata)
+        && !has(object.spec.dependsOn) && !has(object.spec.healthCheckExprs)
+        && !has(object.spec.test) && !has(object.spec.persistentClient)
+        && !has(object.spec.waitStrategy)
+      message: >-
+        spec may set only chartRef, values, serviceAccountName, interval, timeout,
+        install, upgrade, rollback, uninstall, driftDetection, suspend and maxHistory
+    - expression: >-
+        has(object.spec.install) && has(object.spec.install.disableTakeOwnership)
+        && object.spec.install.disableTakeOwnership == true
+        && !(has(object.spec.install.disableSchemaValidation) && object.spec.install.disableSchemaValidation)
+        && !(has(object.spec.install.disableOpenAPIValidation) && object.spec.install.disableOpenAPIValidation)
+      message: "spec.install must set disableTakeOwnership: true and must not disable schema or OpenAPI validation"
+    - expression: >-
+        has(object.spec.upgrade) && has(object.spec.upgrade.disableTakeOwnership)
+        && object.spec.upgrade.disableTakeOwnership == true
+        && !(has(object.spec.upgrade.disableSchemaValidation) && object.spec.upgrade.disableSchemaValidation)
+        && !(has(object.spec.upgrade.disableOpenAPIValidation) && object.spec.upgrade.disableOpenAPIValidation)
+      message: "spec.upgrade must set disableTakeOwnership: true and must not disable schema or OpenAPI validation"
+    - expression: "duration(object.spec.interval) >= duration('1m')"
+      message: "spec.interval must be at least 1m"
+    - expression: >-
+        has(object.spec.values) && has(object.spec.values.name)
+        && type(object.spec.values.name) == string
+        && object.spec.values.name == object.metadata.name
+      message: "spec.values.name must equal metadata.name"
+    # OWNER: the same prefixes as the gateway's AP_IMAGE_ALLOW. Until the
+    # placeholder is replaced, every deploy is refused (fail closed).
+    - expression: >-
+        has(object.spec.values.image) && type(object.spec.values.image) == string
+        && ['ghcr.io/REPLACE_ME_GITHUB_OWNER/'].exists(p, object.spec.values.image.startsWith(p))
+      message: "spec.values.image is not under an allowed prefix (AP_IMAGE_ALLOW, infra/services/admission-policies.yaml)"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-platform-services-helmreleases
+spec:
+  policyName: agent-platform-services-helmreleases
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: services
+---
+# 2. Secrets written by the gateway in services: only svc-<service name>, and
+#    only type Opaque. RBAC cannot restrict Secret names by prefix (see
+#    rbac.yaml). Reads are not admission requests and stay unrestricted.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-platform-gateway-secrets
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        resources: ["secrets"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+  matchConditions:
+    - name: is-gateway
+      expression: "request.userInfo.username == 'system:serviceaccount:agent-platform:gateway'"
+  validations:
+    - expression: >-
+        (request.operation == 'DELETE' ? oldObject : object).metadata.name
+        .matches('^svc-[a-z]([a-z0-9-]{0,38}[a-z0-9])?$')
+      message: "the gateway may write only Secrets named svc-<service name>"
+    - expression: >-
+        (request.operation == 'DELETE' || !has(object.type) || object.type == 'Opaque')
+        && (request.operation == 'CREATE' || !has(oldObject.type) || oldObject.type == 'Opaque')
+      message: "the gateway may write only Secrets of type Opaque"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-platform-gateway-secrets
+spec:
+  policyName: agent-platform-gateway-secrets
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: services
+---
+# 3. Secrets written by the release installer: only Helm's release records.
+#    The chart renders no Secret, so this only matters if something other
+#    than the chart ever reaches the installer account.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-platform-installer-secrets
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        resources: ["secrets"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+  matchConditions:
+    - name: is-installer
+      expression: "request.userInfo.username == 'system:serviceaccount:services:platform.agent-service-installer'"
+  validations:
+    - expression: >-
+        (request.operation == 'DELETE' ? oldObject : object).metadata.name.startsWith('sh.helm.release.v1.')
+        && (request.operation == 'DELETE' ? oldObject : object).type == 'helm.sh/release.v1'
+      message: "the installer may write only Helm release records (type helm.sh/release.v1)"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-platform-installer-secrets
+spec:
+  policyName: agent-platform-installer-secrets
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: services
+---
+# 4. Deployments updated by the gateway in services: only the restart after a
+#    secret change (kubectl.kubernetes.io/restartedAt on the pod template,
+#    gateway/internal/kube/client.go RestartDeployment). RBAC cannot limit
+#    what a patch changes. Without this policy the gateway could set the pod
+#    template's serviceAccountName to platform.agent-service-installer and
+#    mount its token, or run an image outside AP_IMAGE_ALLOW, bypassing the
+#    HelmRelease policy above. The gateway may not create or delete
+#    Deployments (rbac.yaml); a strategic-merge patch is an UPDATE here.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-platform-gateway-deployments
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        resources: ["deployments"]
+        operations: ["UPDATE"]
+  matchConditions:
+    - name: is-gateway
+      expression: "request.userInfo.username == 'system:serviceaccount:agent-platform:gateway'"
+  variables:
+    - name: oldMeta
+      expression: "oldObject.spec.template.metadata"
+    - name: newMeta
+      expression: "object.spec.template.metadata"
+  validations:
+    - expression: "object.spec.template.spec == oldObject.spec.template.spec"
+      message: "the gateway may not change a Deployment's pod spec"
+    - expression: "object.spec.replicas == oldObject.spec.replicas"
+      message: "the gateway may not change a Deployment's replicas"
+    - expression: >-
+        has(variables.newMeta.labels) == has(variables.oldMeta.labels)
+        && (!has(variables.newMeta.labels) || variables.newMeta.labels == variables.oldMeta.labels)
+      message: "the gateway may not change a Deployment's pod labels"
+    - expression: >-
+        (!has(variables.newMeta.annotations)
+          || variables.newMeta.annotations.all(k, k == 'kubectl.kubernetes.io/restartedAt'
+               || (has(variables.oldMeta.annotations) && k in variables.oldMeta.annotations
+                   && variables.oldMeta.annotations[k] == variables.newMeta.annotations[k])))
+        && (!has(variables.oldMeta.annotations)
+          || variables.oldMeta.annotations.all(k, k == 'kubectl.kubernetes.io/restartedAt'
+               || (has(variables.newMeta.annotations) && k in variables.newMeta.annotations)))
+      message: "the gateway may change only the pod annotation kubectl.kubernetes.io/restartedAt"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-platform-gateway-deployments
+spec:
+  policyName: agent-platform-gateway-deployments
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: services

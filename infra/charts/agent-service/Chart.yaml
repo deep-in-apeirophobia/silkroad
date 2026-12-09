@@ -1,0 +1,10 @@
+# The shared chart for agent services (docs/deploy-api.md, "Chart values").
+# Flux builds it from this repository through HelmChart flux-system/agent-service
+# (infra/services/flux.yaml) with reconcileStrategy ChartVersion: bump
+# `version` on every change to this directory, or Flux keeps serving the old
+# build.
+apiVersion: v2
+name: agent-service
+description: One agent service in namespace services, configured only by the deploy spec.
+type: application
+version: 0.1.0

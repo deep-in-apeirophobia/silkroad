@@ -1,0 +1,42 @@
+# The 1 GB budget for deployed services (DESIGN.md), as the sum of memory
+# limits. A deploy that would exceed it leaves the Deployment with a
+# FailedCreate "exceeded quota" event, which the gateway reports as `message`.
+# A rolling update (services without a volume) needs room for one more pod's
+# limit while the old pod is still running.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: platform.quota
+  namespace: services
+spec:
+  hard:
+    limits.memory: 1Gi
+    requests.memory: 1Gi
+    # Never published outside the cluster: only ClusterIP Services.
+    services.nodeports: "0"
+    services.loadbalancers: "0"
+    # Requested sizes only; local-path does not enforce them. Volumes of
+    # removed services are kept until purged and still count.
+    persistentvolumeclaims: "20"
+    requests.storage: 50Gi
+---
+# Every container gets a memory limit even if something other than the chart
+# creates a pod, and nothing gets more than the chart's "medium".
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: platform.limits
+  namespace: services
+spec:
+  limits:
+    - type: Container
+      default:
+        memory: 64Mi
+      defaultRequest:
+        cpu: 10m
+        memory: 32Mi
+      max:
+        memory: 256Mi
+    - type: PersistentVolumeClaim
+      max:
+        storage: 5Gi

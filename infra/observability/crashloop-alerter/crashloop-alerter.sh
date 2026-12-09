@@ -3,12 +3,17 @@
 # (docs/panel-observability.md, "Alerts").
 #
 # Every INTERVAL seconds it asks VictoriaMetrics which containers in
-# agent-platform and services were in CrashLoopBackOff at any point in the
-# last WINDOW (kube-state-metrics). A container that appears is a new
-# incident: one POST /v1/messages. It stays open, with no further messages,
-# while it keeps appearing; it closes when it has not crash-looped for WINDOW.
-# WINDOW is longer than the kubelet's longest back-off (5 minutes), so a
-# container restarting slowly does not open a new incident each time.
+# agent-platform and services crash-looped in the last WINDOW
+# (kube-state-metrics): they restarted at least MIN_RESTARTS times, or were
+# seen waiting in CrashLoopBackOff. Both are needed. Measured on k3s v1.36:
+# during the back-off the kubelet reports the container as terminated
+# (reason Error) almost all of the time and as waiting/CrashLoopBackOff only
+# briefly, so a scrape rarely sees the waiting reason. A container that
+# appears is a new incident: one POST /v1/messages. It stays open, with no
+# further messages, while it keeps appearing; it closes when it no longer
+# does. WINDOW is four times the kubelet's longest back-off (5 minutes), so
+# a container at the longest back-off still restarts MIN_RESTARTS times
+# inside it and does not open a new incident each time.
 #
 # Open incidents are kept in $STATE_DIR/open, an emptyDir, so a crash of this
 # container does not repeat messages. If the pod itself is replaced (a config
@@ -29,13 +34,14 @@ GATEWAY_URL="${GATEWAY_URL:-http://gateway.agent-platform.svc.cluster.local:8080
 TOKEN_FILE="${TOKEN_FILE:-/var/run/secrets/agent-platform/token}"
 STATE_DIR="${STATE_DIR:-/state}"
 INTERVAL="${INTERVAL:-60}"
-WINDOW="${WINDOW:-10m}"
+WINDOW="${WINDOW:-20m}"
+MIN_RESTARTS="${MIN_RESTARTS:-2}"
 NAMESPACES="${NAMESPACES:-agent-platform|services}"
 # At most this many messages per round; the rest wait for the next round.
 MAX_SENDS="${MAX_SENDS:-5}"
 
 OPEN="$STATE_DIR/open"
-QUERY="max by (namespace, pod, container) (max_over_time(kube_pod_container_status_waiting_reason{reason=\"CrashLoopBackOff\", namespace=~\"$NAMESPACES\"}[$WINDOW]))"
+QUERY="max by (namespace, pod, container) (max_over_time(kube_pod_container_status_waiting_reason{reason=\"CrashLoopBackOff\", namespace=~\"$NAMESPACES\"}[$WINDOW]) or (increase(kube_pod_container_status_restarts_total{namespace=~\"$NAMESPACES\"}[$WINDOW]) >= $MIN_RESTARTS))"
 NAME_RE='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
 
 log() { echo "crashloop-alerter: $*"; }
@@ -70,7 +76,7 @@ send() {
     svc=$(echo "$pod" | sed -n 's/^\(.*\)-[a-z0-9]*-[a-z0-9]*$/\1/p')
     [ -n "$svc" ] && hint="ap logs $svc --previous (or $hint)"
   fi
-  printf '{"subject":"Crash loop: %s/%s","body":"Pod %s/%s, container %s, is crash-looping (CrashLoopBackOff since about %s). No more messages for it until it has been stable for %s.\\n\\nLast output: %s","idempotency_key":"crashloop/%s/%s"}' \
+  printf '{"subject":"Crash loop: %s/%s","body":"Pod %s/%s, container %s, is crash-looping (restarting repeatedly since about %s). No more messages for it until it has been stable for %s.\\n\\nLast output: %s","idempotency_key":"crashloop/%s/%s"}' \
     "$ns" "$pod" "$ns" "$pod" "$container" "$when" "$WINDOW" "$hint" "$key" "$since" \
     > "$STATE_DIR/message.json"
   # The token goes in through stdin, not the command line.
@@ -130,7 +136,7 @@ round() {
   mv "$STATE_DIR/next.sent" "$OPEN"
 }
 
-log "checking every ${INTERVAL}s for CrashLoopBackOff in namespaces $NAMESPACES"
+log "checking every ${INTERVAL}s for crash loops in namespaces $NAMESPACES"
 while :; do
   round
   sleep "$INTERVAL"

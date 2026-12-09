@@ -44,14 +44,16 @@ const artifactKeyRule = "key must be 1-512 bytes of segments of A-Z, a-z, 0-9, '
 	"with no empty, '.' or '..' segment"
 
 // artifactNamespace resolves whose artifacts the request acts on: the
-// caller's own, or with ?identity= (admin only) another's.
+// caller's own, or with ?identity= another's: admin for any call, viewer
+// for reads.
 func (s *Server) artifactNamespace(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := identityFrom(r.Context())
 	other := r.URL.Query().Get("identity")
 	if other == "" || other == id.Name {
 		return id.Name, true
 	}
-	if !id.IsAdmin() {
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if !id.IsAdmin() && !(read && id.IsViewer()) {
 		writeError(w, http.StatusForbidden, "forbidden", "only the owner's admin key may act on another identity's artifacts", "")
 		return "", false
 	}

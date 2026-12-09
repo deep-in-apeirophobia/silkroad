@@ -1,0 +1,4 @@
+# Only the required fields.
+name: thing
+image: ghcr.io/owner/repo-thing:0123456789abcdef0123456789abcdef01234567
+port: 8080

@@ -9,7 +9,8 @@ Every request sends `Authorization: Bearer <token>`. The gateway tries, in
 order:
 
 1. API key: tokens start with `ap_`. Stored hashed. Each key maps to one
-   identity (`name`, `kind`: `agent` | `admin` | `ci`).
+   identity (`name`, `kind`: `agent` | `admin` | `ci` | `viewer`; `viewer`
+   is defined in `docs/deploy-api.md`).
 2. Kubernetes ServiceAccount token: verified with the TokenReview API, audience
    `agent-platform-gateway`. Identity name is `sa:<namespace>:<serviceaccount>`,
    kind `agent`.
@@ -82,6 +83,15 @@ Send a message.
 `{"id", "status": "queued" | "sent" | "failed", "error"?, "created_at"}`.
 Callers see only their own messages; admin sees all.
 
+## GET /v1/messages
+
+`?limit=` (1 to 200, default 50). `{"messages": [{"id", "identity",
+"channel", "to", "subject"?, "body", "body_truncated"?, "thread_url"?,
+"status", "error"?, "created_at"}]}`, newest first, `body` cut to 512 bytes.
+Callers see their own; `admin` and `viewer` see all, including the
+gateway's own notices (identity `gateway`). Added for the panel
+(`docs/panel-observability.md`).
+
 ## GET /v1/whoami
 
 `{"name", "kind", "grants": [{"channel", "to"}]}`.
@@ -93,14 +103,14 @@ Callers see only their own messages; admin sees all.
 - `DELETE /v1/identities/{name}` revokes (and drops its grants): `204`.
   `sa:` identities can't be revoked here (`400`): delete the ServiceAccount, or
   remove its grants with `DELETE /v1/grants`.
-- `GET /v1/identities` returns `{"identities": [{"name", "kind",
+- `GET /v1/identities` (also `viewer`) returns `{"identities": [{"name", "kind",
   "created_at"}]}`.
 - `POST /v1/grants` `{"identity", "channel", "to"}` returns `201` with the
   grant. `to` is `<channel>:<address>` (a bare address is accepted and
   prefixed); `channel` may be omitted when `to` is prefixed. `identity` may be
   `sa:<namespace>:<serviceaccount>`.
 - `DELETE /v1/grants` same body: `204`.
-- `GET /v1/grants?identity=` returns `{"grants": [{"identity", "channel",
+- `GET /v1/grants?identity=` (also `viewer`) returns `{"grants": [{"identity", "channel",
   "to"}]}`; without `identity`, all grants.
 
 ## Health

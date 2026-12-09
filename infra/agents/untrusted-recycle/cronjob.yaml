@@ -2,9 +2,11 @@
 # t3-0 and PVC data-t3-0 are gone, scale back to 1 (recycle.sh). Any running
 # agent task is killed.
 #
-# It is not known yet whether the T3 link survives this (docs/agent-env.md).
-# If it does not, set suspend: true until the image work says how to keep it;
-# infra/README.md, "Weekly recreation of cluster-untrusted".
+# This unpairs every device: pairings live in T3's database on the deleted
+# volume, and the new server has new signing keys and a new environment ID.
+# That is intended (the recreation exists to delete that state). After each
+# run the owner re-pairs (infra/README.md, "Weekly recreation of
+# cluster-untrusted" and step 13).
 #
 # Run it now:
 #   kubectl -n agent-platform create job --from=cronjob/untrusted-recycle untrusted-recycle-manual

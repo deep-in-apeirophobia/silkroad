@@ -1,0 +1,34 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# Step 4 settings of the gateway (docs/deploy-api.md, "Gateway
+# configuration"), kept apart from gateway-env so the step 1-3 gateway runs
+# unchanged until this exists (the Deployment marks it optional). Set in
+# deployment.yaml instead: AP_SERVICES_REPO_BRANCH (main),
+# AP_VIEWER_IDENTITIES, and AP_POSTGRES_ADMIN_URL (from Secret
+# postgres-admin). Create the real one with
+#
+#   cd infra/apps/gateway && sops edit gateway-services.enc.yaml
+#
+# then uncomment "- gateway-services.enc.yaml" in kustomization.yaml and
+# restart the gateway. infra/README.md, step 14, says where each value comes
+# from.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gateway-services
+  namespace: agent-platform
+type: Opaque
+stringData:
+  # owner/name of the services repository.
+  AP_SERVICES_REPO: "REPLACE_ME_OWNER/REPLACE_ME_SERVICES_REPO"
+  # Fine-grained token: that repository only, Contents read and write.
+  AP_SERVICES_REPO_TOKEN: "REPLACE_ME"
+  # http://webhook-receiver.flux-system.svc.cluster.local/hook/<digest>
+  AP_FLUX_RECEIVER_URL: "http://webhook-receiver.flux-system.svc.cluster.local/hook/REPLACE_ME_DIGEST"
+  # Comma-separated image prefixes. Keep in step with the list in
+  # infra/services/admission-policies.yaml, which refuses everything else.
+  AP_IMAGE_ALLOW: "ghcr.io/REPLACE_ME_GITHUB_OWNER/"
+  AP_SERVICES_BASE_URL: "https://svc.REPLACE_ME_TAILNET.ts.net"
+  # Read-only token for the protected-image check: fine-grained, Contents
+  # read on the service repositories (or all repositories of the owner).
+  AP_GITHUB_TOKEN: "REPLACE_ME"

@@ -1,8 +1,12 @@
 package main
 
 import (
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
+
+	"agent-platform/gateway/internal/kube"
 )
 
 func TestStorageConfig(t *testing.T) {
@@ -40,6 +44,60 @@ func TestStorageConfig(t *testing.T) {
 		mutate(&c)
 		if _, err := storageConfig(c); err == nil || !strings.Contains(err.Error(), strings.TrimSpace(want)) {
 			t.Errorf("%s: err = %v", want, err)
+		}
+	}
+}
+
+func TestServicesConfig(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// No repository: no service API, and that is not an error.
+	got, err := servicesConfig(config{}, nil, log)
+	if err != nil || got.Repo != nil {
+		t.Fatalf("no repo: %+v %v", got, err)
+	}
+	full := config{
+		servicesRepo: "owner/services", servicesBranch: "main", servicesToken: "ghp_x",
+		fluxReceiverURL: "http://notification-controller.flux-system.svc/hook/abc", imageAllow: "ghcr.io/owner/",
+		servicesBaseURL: "https://svc.tail1234.ts.net", postgresAdminURL: "postgres://admin:pw@postgres:5432/postgres",
+	}
+	got, err = servicesConfig(full, kube.NewFake(), log)
+	if err != nil || got.Repo == nil || got.Receiver == nil || got.Databases == nil || got.Commits == nil ||
+		got.Cluster == nil || len(got.ImageAllow) != 1 || got.BaseURL == "" {
+		t.Fatalf("full: %+v %v", got, err)
+	}
+	// Optional parts left out switch off only themselves.
+	min := config{servicesRepo: "owner/services", servicesBranch: "main", servicesToken: "ghp_x"}
+	got, err = servicesConfig(min, nil, log)
+	if err != nil || got.Repo == nil || got.Receiver != nil || got.Databases != nil || got.Cluster != nil || len(got.ImageAllow) != 0 {
+		t.Fatalf("minimal: %+v %v", got, err)
+	}
+	bad := map[string]func(c *config){
+		"AP_SERVICES_REPO ":       func(c *config) { c.servicesRepo = "just-a-name" },
+		"AP_SERVICES_REPO_BRANCH": func(c *config) { c.servicesBranch = "a b" },
+		"AP_SERVICES_REPO_TOKEN":  func(c *config) { c.servicesToken = "" },
+		"AP_FLUX_RECEIVER_URL":    func(c *config) { c.fluxReceiverURL = "notification-controller/hook" },
+		"AP_IMAGE_ALLOW":          func(c *config) { c.imageAllow = "ghcr.io" },
+		"AP_SERVICES_BASE_URL":    func(c *config) { c.servicesBaseURL = "svc.example" },
+		"AP_POSTGRES_ADMIN_URL":   func(c *config) { c.postgresAdminURL = "mysql://admin:secretpw@db/x" },
+	}
+	for want, mutate := range bad {
+		c := full
+		mutate(&c)
+		_, err := servicesConfig(c, nil, log)
+		if err == nil || !strings.Contains(err.Error(), strings.TrimSpace(want)) || strings.Contains(err.Error(), "secretpw") {
+			t.Errorf("%s: err = %v", want, err)
+		}
+	}
+}
+
+func TestParseViewers(t *testing.T) {
+	got, err := parseViewers(" sa:agent-platform:panel, dashboard ,")
+	if err != nil || strings.Join(got, ",") != "sa:agent-platform:panel,dashboard" {
+		t.Fatal(got, err)
+	}
+	for _, v := range []string{"admin", "sa:x", "Panel", "a b"} {
+		if _, err := parseViewers(v); err == nil {
+			t.Errorf("parseViewers(%q) accepted", v)
 		}
 	}
 }

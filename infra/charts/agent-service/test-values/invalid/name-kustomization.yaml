@@ -1,0 +1,4 @@
+# Reserved: services/kustomization.yaml is never applied.
+name: kustomization
+image: ghcr.io/owner/repo-thing:v1
+port: 8080

@@ -1,0 +1,74 @@
+# Namespace-wide NetworkPolicies for services, enforced by k3s's embedded
+# kube-router controller. Each release of the agent-service chart adds its own
+# policy on top (ingress from Traefik and other services, scraping when
+# `metrics`, egress to other services, the gateway, and Postgres when
+# `database`). Policies are additive: a pod may do what any policy selecting
+# it allows.
+#
+# The internet rule is the same as the agent environments'
+# (agents/base/network-policies.yaml; validate.sh checks the two lists match):
+# no internal ranges, no cloud metadata, no tailnet, not the node itself.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform.default-deny
+  namespace: services
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform.egress-dns
+  namespace: services
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# CIDRs: see the comment in agents/base/network-policies.yaml. The node's
+# public address is an OWNER value here too; the placeholder is not a valid
+# CIDR, so the API server rejects this policy and Flux applies nothing in
+# services-platform until it is set (fail closed).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform.egress-internet
+  namespace: services
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.168.0.0/16
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+              # OWNER: the node's public IPv4 address, e.g. 203.0.113.7/32.
+              - REPLACE_ME_NODE_PUBLIC_IP/32

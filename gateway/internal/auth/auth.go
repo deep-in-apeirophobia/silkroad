@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,9 @@ const (
 	KindAgent = "agent"
 	KindAdmin = "admin"
 	KindCI    = "ci"
+	// KindViewer may call every GET (and HEAD) endpoint and see what admin
+	// sees, and nothing else (docs/deploy-api.md, "Viewer identities").
+	KindViewer = "viewer"
 )
 
 // BootstrapAdminName is the identity behind AP_ADMIN_KEY_HASH.
@@ -44,9 +48,16 @@ type Identity struct {
 
 func (i Identity) IsAdmin() bool { return i.Kind == KindAdmin }
 
+// IsViewer reports a read-only identity.
+func (i Identity) IsViewer() bool { return i.Kind == KindViewer }
+
+// CanReadAll reports whether the identity sees everything on reads:
+// admin and viewer. Only admin may write beyond its own resources.
+func (i Identity) CanReadAll() bool { return i.Kind == KindAdmin || i.Kind == KindViewer }
+
 // ValidKind reports whether kind may be assigned to an API-key identity.
 func ValidKind(kind string) bool {
-	return kind == KindAgent || kind == KindAdmin || kind == KindCI
+	return kind == KindAgent || kind == KindAdmin || kind == KindCI || kind == KindViewer
 }
 
 // NewKey returns a fresh API key: "ap_" followed by 32 random bytes in hex.
@@ -84,6 +95,7 @@ type Authenticator struct {
 	store         *store.Store
 	bootstrapHash string        // hex SHA-256; empty disables the bootstrap admin
 	reviewer      TokenReviewer // nil disables ServiceAccount auth
+	viewers       map[string]bool
 	now           func() time.Time
 
 	mu    sync.Mutex
@@ -109,6 +121,28 @@ func NewAuthenticator(st *store.Store, bootstrapHash string, reviewer TokenRevie
 	}
 }
 
+// SetViewers makes the named identities viewers (AP_VIEWER_IDENTITIES),
+// whatever kind they would otherwise have. The bootstrap admin cannot be
+// made a viewer. Call it before serving.
+func (a *Authenticator) SetViewers(names []string) {
+	a.viewers = map[string]bool{}
+	for _, n := range names {
+		if n != "" && n != BootstrapAdminName {
+			a.viewers[n] = true
+		}
+	}
+}
+
+// Viewers returns the names configured with SetViewers, sorted.
+func (a *Authenticator) Viewers() []string {
+	out := make([]string, 0, len(a.viewers))
+	for n := range a.viewers {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // BootstrapEnabled reports whether AP_ADMIN_KEY_HASH is set.
 func (a *Authenticator) BootstrapEnabled() bool { return a.bootstrapHash != "" }
 
@@ -118,6 +152,14 @@ func (a *Authenticator) SAEnabled() bool { return a.reviewer != nil }
 // Authenticate resolves token. Errors other than ErrUnauthenticated are
 // internal failures (database or TokenReview unavailable).
 func (a *Authenticator) Authenticate(ctx context.Context, token string) (Identity, error) {
+	id, err := a.authenticate(ctx, token)
+	if err == nil && a.viewers[id.Name] {
+		id.Kind = KindViewer
+	}
+	return id, err
+}
+
+func (a *Authenticator) authenticate(ctx context.Context, token string) (Identity, error) {
 	if token == "" {
 		return Identity{}, ErrUnauthenticated
 	}

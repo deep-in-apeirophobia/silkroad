@@ -1,0 +1,176 @@
+{{- $name := include "svc.name" . }}
+{{- $port := include "svc.port" . }}
+{{- $mem := include "svc.memory" . | fromJson }}
+{{- $secretKeys := include "svc.secretKeys" . | fromJsonArray }}
+{{- $secretName := printf "svc-%s" $name }}
+{{- /*
+Restart on a secret change: the pod template carries a hash of the keys it
+reads from svc-<name>. Helm resolves it at install/upgrade time (lookup; empty
+offline), so an upgrade after a secret change also rolls the pods. The gateway
+does not wait for an upgrade: after writing the Secret it restarts the
+Deployment directly (docs/deploy-api.md, "Secrets").
+*/}}
+{{- $secretData := dict }}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace $secretName }}
+{{- $data := dig "data" dict $secret }}
+{{- range $k := $secretKeys }}
+{{- $_ := set $secretData $k (dig $k "" $data) }}
+{{- end }}
+{{- $healthPath := .Values.health_path | default "" }}
+{{- if and $healthPath (not (regexMatch "^/[!-~]*$" $healthPath)) }}
+{{- fail (printf "health_path %q must start with / and contain only printable ASCII" $healthPath) }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name | quote }}
+  labels:
+    {{- include "svc.labels" . | nindent 4 }}
+spec:
+  # One replica always (docs/deploy-api.md).
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    {{- if .Values.volume }}
+    # A ReadWriteOnce volume (SQLite) has one writer: stop the old pod first.
+    type: Recreate
+    {{- else }}
+    # Start the new pod before stopping the old one. Needs room for one more
+    # pod's memory limit under the namespace quota.
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    {{- end }}
+  selector:
+    matchLabels:
+      {{- include "svc.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "svc.labels" . | nindent 8 }}
+        {{- if .Values.metrics }}
+        # Scraped at /metrics on the port named http (docs/panel-observability.md).
+        agent-platform/scrape: "true"
+        {{- end }}
+        {{- if .Values.database }}
+        # Admitted by NetworkPolicy postgres-ingress in agent-platform.
+        agent-platform/database: "true"
+        {{- end }}
+      annotations:
+        agent-platform/secrets-checksum: {{ $secretData | toJson | sha256sum | quote }}
+    spec:
+      serviceAccountName: {{ $name | quote }}
+      # No Kubernetes API token: only the gateway token below.
+      automountServiceAccountToken: false
+      # No *_SERVICE_HOST variables describing the other services.
+      enableServiceLinks: false
+      # Private GHCR images. A missing Secret is only a warning, so public
+      # images work without it.
+      imagePullSecrets:
+        - name: platform.ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        # Services run as uid/gid 65532 (distroless "nonroot") whatever the
+        # image says (docs/deploy-api.md, "Chart values").
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: {{ $port }}
+              protocol: TCP
+          env:
+            {{- range $k := keys (.Values.env | default dict) | sortAlpha }}
+            {{- if not (regexMatch "^[A-Z][A-Z0-9_]*$" $k) }}{{ fail (printf "env key %q does not match ^[A-Z][A-Z0-9_]*$" $k) }}{{ end }}
+            {{- /* A secret of the same name wins; a variable is listed once. */}}
+            {{- if not (has $k $secretKeys) }}
+            - name: {{ $k | quote }}
+              value: {{ index $.Values.env $k | toString | toJson }}
+            {{- end }}
+            {{- end }}
+            {{- range $k := $secretKeys }}
+            - name: {{ $k | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ $k | quote }}
+            {{- end }}
+          {{- if $healthPath }}
+          readinessProbe:
+            httpGet:
+              path: {{ $healthPath | toJson }}
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: {{ $healthPath | toJson }}
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          {{- else }}
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          {{- end }}
+          # Memory only: the 1Gi quota in namespace services counts limits.
+          # No CPU limit, as for the platform pods.
+          resources:
+            requests:
+              cpu: 10m
+              memory: {{ $mem.request }}
+            limits:
+              memory: {{ $mem.limit }}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: agent-platform-token
+              mountPath: /var/run/secrets/agent-platform
+              readOnly: true
+            {{- if .Values.volume }}
+            - name: data
+              mountPath: /data
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        # Audience-bound token for the gateway (infra/examples/gateway-client-pod.yaml);
+        # the Kubernetes API rejects it.
+        - name: agent-platform-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: agent-platform-gateway
+                  expirationSeconds: 3600
+                  path: token
+        {{- if .Values.volume }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ printf "%s-data" $name }}
+        {{- end }}

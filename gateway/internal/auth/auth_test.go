@@ -181,3 +181,41 @@ func TestKubeTokenReviewer(t *testing.T) {
 		t.Errorf("server error should be an internal error, got %v", err)
 	}
 }
+
+func TestViewerIdentities(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+	adminKey, _ := NewKey()
+	r := &fakeReviewer{sa: ServiceAccount{Namespace: "agent-platform", Name: "panel"}}
+	a := NewAuthenticator(st, HashKey(adminKey), r)
+	a.SetViewers([]string{"sa:agent-platform:panel", "admin", "dashboard", ""})
+
+	id, err := a.Authenticate(ctx, "panel-token")
+	if err != nil || id != (Identity{Name: "sa:agent-platform:panel", Kind: KindViewer}) || !id.CanReadAll() || id.IsAdmin() {
+		t.Fatalf("panel: %+v %v", id, err)
+	}
+	// The bootstrap admin stays admin even if listed.
+	id, err = a.Authenticate(ctx, adminKey)
+	if err != nil || id.Kind != KindAdmin {
+		t.Fatalf("admin: %+v %v", id, err)
+	}
+	// A listed API-key identity is a viewer whatever kind it was created with.
+	key, _ := NewKey()
+	st.CreateIdentity(ctx, "dashboard", KindAdmin, HashKey(key), time.Now())
+	id, err = a.Authenticate(ctx, key)
+	if err != nil || id.Kind != KindViewer {
+		t.Fatalf("listed admin key: %+v %v", id, err)
+	}
+	// Other ServiceAccounts are agents.
+	r.sa = ServiceAccount{Namespace: "agents-main", Name: "agent"}
+	id, err = a.Authenticate(ctx, "agent-token")
+	if err != nil || id.Kind != KindAgent || id.CanReadAll() {
+		t.Fatalf("agent: %+v %v", id, err)
+	}
+	if got := strings.Join(a.Viewers(), ","); got != "dashboard,sa:agent-platform:panel" {
+		t.Fatal(got)
+	}
+	if !ValidKind(KindViewer) {
+		t.Fatal("viewer is not a valid kind")
+	}
+}

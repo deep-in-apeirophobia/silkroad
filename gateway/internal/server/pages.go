@@ -148,12 +148,13 @@ func extendDeadlines(w http.ResponseWriter) {
 	_ = rc.SetWriteDeadline(deadline)
 }
 
-// visiblePage loads a page the caller may see: its own, or any for admin.
+// visiblePage loads a page the caller may see: its own, or any for admin
+// and viewer.
 // Expired pages count as gone even before the sweep deletes them.
 func (s *Server) visiblePage(w http.ResponseWriter, r *http.Request, name string) (store.Page, bool) {
 	id := identityFrom(r.Context())
 	p, err := s.st.GetPage(r.Context(), name)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && ((!id.IsAdmin() && p.Owner != id.Name) || p.Expired(s.now()))) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && ((!id.CanReadAll() && p.Owner != id.Name) || p.Expired(s.now()))) {
 		writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("no page %q", name), "")
 		return store.Page{}, false
 	}
@@ -330,7 +331,7 @@ func (s *Server) handleListPages(w http.ResponseWriter, r *http.Request) {
 	}
 	id := identityFrom(r.Context())
 	owner := id.Name
-	if id.IsAdmin() {
+	if id.CanReadAll() {
 		owner = ""
 	}
 	pages, err := s.st.ListPages(r.Context(), owner)

@@ -1,0 +1,24 @@
+{{define "usage"}}{{if .Known}}<span class="{{if .Hot}}bad{{end}}">{{.Text}}{{if .Pct}} <small>{{.Pct}}%</small>{{end}}</span>{{else}}<span class="muted">{{.Text}}</span>{{end}}{{end}}
+{{define "stamp"}}{{if .Abs}}<time title="{{.Abs}}">{{.Rel}}</time>{{else}}{{.Rel}}{{end}}{{end}}
+{{define "link"}}{{if .Href}}<a href="{{.Href}}" rel="noopener noreferrer">{{.Text}}</a>{{else if .Text}}<span class="muted">{{.Text}}</span>{{else}}—{{end}}{{end}}
+{{define "content"}}
+<nav><a href="/#services">← services</a></nav>
+<section><h1>{{.Name}}</h1>
+{{if .Err}}<p class="unavail">unavailable: {{.Err}}</p>{{end}}
+{{with .Row}}
+<p class="kv"><span class="{{.StatusClass}}">{{.Status}}</span> <span>memory {{template "usage" .Mem}}</span> <span>restarts {{.Restarts}}</span>{{if .Req}} <span>req {{.Req}}</span> <span>5xx {{.Errs}}</span>{{end}}</p>
+{{if .Message}}<p class="sub">{{.Message}}</p>{{end}}
+<p>{{template "link" .Link}}</p>
+{{end}}
+{{if .MetricsErr}}<p class="unavail">metrics unavailable: {{.MetricsErr}}</p>{{end}}
+{{if .Fields}}<dl class="fields">{{range .Fields}}<dt>{{.Key}}</dt><dd>{{.Value}}</dd>{{end}}</dl>{{end}}
+{{if .Pods}}<div class="scroll"><table><thead><tr><th>pod</th><th>memory</th><th class="num">restarts</th></tr></thead>
+<tbody>{{range .Pods}}<tr><td>{{.Pod}}</td><td>{{template "usage" .Mem}}</td><td class="num">{{.Restarts}}</td></tr>{{end}}</tbody></table></div>{{end}}
+</section>
+<section><h2>Log tail</h2>
+{{if .LogsErr}}<p class="unavail">unavailable: {{.LogsErr}}</p>{{else}}
+<p class="muted">from {{.LogsFrom}}</p>
+{{if .Logs}}<pre class="logs">{{range .Logs}}{{if .Time.Rel}}<span class="muted">{{template "stamp" .Time}}</span> {{end}}{{.Msg}}
+{{end}}</pre>{{else}}<p class="muted">no log lines</p>{{end}}{{end}}
+</section>
+{{end}}

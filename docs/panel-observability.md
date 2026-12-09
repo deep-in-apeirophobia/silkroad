@@ -116,6 +116,47 @@ Data sources: the gateway's `GET` endpoints, called with the panel's
 ServiceAccount token as a `viewer` identity (`docs/deploy-api.md`), and the
 two stores above. The panel has no database and no Kubernetes API access.
 
+### Gateway endpoint the panel needs: `GET /v1/messages`
+
+Recent messages have no list endpoint in `docs/gateway-api.md`. The gateway
+adds one, for `admin` and `viewer` identities only (others get `403
+forbidden`):
+
+`GET /v1/messages?limit=<n>` (default 50, at most 200), newest first:
+`{"messages": [{"id", "identity", "channel", "to", "subject"?, "body",
+"body_truncated", "status", "error"?, "created_at"}]}`. `identity` is the
+sender, `channel` the channel actually used, `to` as sent (`owner`,
+`telegram:<id>`, `email:<address>`). `body` is cut to at most 1000 bytes on
+a UTF-8 boundary, with `body_truncated: true` when cut. Until a gateway has
+it, the panel shows the messages section as unavailable.
+
+### What the panel queries
+
+So the infra side knows which series must exist (all optional; a missing
+one shows as unavailable or `—`):
+
+- Memory per pod: `container_memory_working_set_bytes` and
+  `container_spec_memory_limit_bytes` (kubelet cAdvisor), by `namespace` and
+  `pod`, for `services`, `agents-main`, `agents-untrusted`,
+  `agent-platform` and `observability`.
+- Restarts: `kube_pod_container_status_restarts_total` (kube-state-metrics).
+  Without it, restarts show as `—`.
+- Node: `node_memory_MemTotal_bytes`, `node_memory_MemAvailable_bytes`,
+  `node_filesystem_size_bytes`/`node_filesystem_avail_bytes` with
+  `mountpoint="/"` (node exporter) if present, otherwise the cAdvisor root
+  cgroup (`id="/"`): `container_memory_working_set_bytes`,
+  `machine_memory_bytes`, `container_fs_usage_bytes`,
+  `container_fs_limit_bytes`.
+- Request and error rate of a service with `metrics: true`: the service
+  exports `http_requests_total` with a `code` label holding the HTTP status;
+  the panel shows `rate(...[5m])` and the share with `code=~"5.."`. The
+  skill should tell agents this.
+- Service pods are matched to services by name (`<service>-<hash>-<id>`, the
+  chart's Deployment is named after the service).
+- Log tail: LogsQL `namespace:="services" service:="<name>"` over the last
+  day, 100 lines. If the logs store is unavailable, the panel falls back to
+  `GET /v1/services/{name}/logs`.
+
 Everything the panel displays that originated from an agent or a service
 (names, messages, log lines) is untrusted and is HTML-escaped. Links it
 renders go only to the tailnet hostnames it is configured with.
@@ -135,9 +176,28 @@ renders go only to the tailnet hostnames it is configured with.
 ### Configuration
 
 `PANEL_GATEWAY_URL` (default the in-cluster gateway), `PANEL_METRICS_URL`,
-`PANEL_LOGS_URL`, `PANEL_TAILNET_ADDR` (default `:8080`), `PANEL_PUBLIC_ADDR`
+`PANEL_LOGS_URL` (default the in-cluster stores above),
+`PANEL_TAILNET_ADDR` (default `:8080`), `PANEL_PUBLIC_ADDR`
 (default `:8081`; empty disables it), `PANEL_PUBLIC_URL`,
 `PANEL_ALLOWED_DID`, `PANEL_SESSION_KEY`.
+
+Also:
+
+- `PANEL_TAILNET_DOMAIN` (e.g. `tail1234.ts.net`): links go only to
+  `https://svc.<domain>/` and `https://pages.<domain>/`, and the tailnet
+  listener accepts the Host `panel.<domain>` (plus in-cluster names and IP
+  literals; anything else is refused, against DNS rebinding). Empty: no
+  links.
+- `PANEL_GATEWAY_TOKEN_FILE` (default
+  `/var/run/secrets/agent-platform/token`, the projected token): re-read on
+  every call.
+- `PANEL_PUBLIC_URL` is an `https` origin without port or path; the OAuth
+  client metadata document (the `client_id`) is served at
+  `<PANEL_PUBLIC_URL>/oauth-client-metadata.json` and the redirect URI is
+  `<PANEL_PUBLIC_URL>/oauth/callback`. For local testing only,
+  `http://127.0.0.1:<port>` uses the atproto loopback client instead.
+- `PANEL_SESSION_KEY`: at least 32 bytes. Session cookies are keyed by it
+  and by `PANEL_ALLOWED_DID`, so changing either ends every session.
 
 In the cluster: Deployment and Service `panel` in namespace `agent-platform`,
 ServiceAccount `panel` with the projected gateway token, a memory limit of

@@ -1,0 +1,78 @@
+{{define "usage"}}{{if .Known}}<span class="{{if .Hot}}bad{{end}}">{{.Text}}{{if .Pct}} <small>{{.Pct}}%</small>{{end}}</span>{{else}}<span class="muted">{{.Text}}</span>{{end}}{{end}}
+{{define "stamp"}}{{if .Abs}}<time title="{{.Abs}}">{{.Rel}}</time>{{else}}{{.Rel}}{{end}}{{end}}
+{{define "link"}}{{if .Href}}<a href="{{.Href}}" rel="noopener noreferrer">{{.Text}}</a>{{else if .Text}}<span class="muted">{{.Text}}</span>{{else}}—{{end}}{{end}}
+{{define "unavailable"}}<p class="unavail">unavailable: {{.}}</p>{{end}}
+{{define "pods"}}{{if .Err}}{{template "unavailable" .Err}}{{else if not .Rows}}<p class="muted">no pods</p>{{else}}
+<div class="scroll"><table>
+<thead><tr><th>pod</th><th>memory</th><th class="num">restarts</th></tr></thead>
+<tbody>{{range .Rows}}<tr><td><span class="muted">{{.Namespace}}/</span>{{.Pod}}</td><td>{{template "usage" .Mem}}</td><td class="num">{{.Restarts}}</td></tr>{{end}}</tbody>
+</table></div>{{end}}{{end}}
+{{define "content"}}
+<nav><a href="#node">node</a> <a href="#services">services</a> <a href="#agents">agents</a> <a href="#platform">platform</a> <a href="#pages">pages</a> <a href="#identities">identities</a> <a href="#messages">messages</a></nav>
+
+<section id="node"><h2>Node</h2>
+{{with .Node}}{{if .Err}}{{template "unavailable" .Err}}{{else}}<p class="kv"><span>memory {{template "usage" .Mem}}</span> <span>disk {{template "usage" .Disk}}</span></p>{{end}}{{end}}
+</section>
+
+<section id="services"><h2>Services</h2>
+{{with .Services}}{{if .Err}}{{template "unavailable" .Err}}{{else}}
+<p class="muted">{{.Summary}}</p>
+{{if .MetricsErr}}<p class="unavail">metrics unavailable: {{.MetricsErr}}</p>{{end}}
+{{if .Rows}}<div class="scroll"><table class="stack">
+<thead><tr><th>name</th><th>status</th><th>memory</th><th class="num">restarts</th><th class="num">req</th><th class="num">5xx</th><th class="w">owner</th><th>link</th></tr></thead>
+<tbody>{{range .Rows}}<tr>
+<td class="full name">{{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}{{if .Protected}} <span class="tag">protected</span>{{end}}{{if .Public}} <span class="tag">public</span>{{end}}{{if .Sleep}} <span class="tag">sleep</span>{{end}}</td>
+<td class="full"><span class="{{.StatusClass}}">{{.Status}}</span>{{if .Message}}<div class="sub">{{.Message}}</div>{{end}}</td>
+<td data-l="mem">{{template "usage" .Mem}}</td>
+<td class="num" data-l="restarts">{{.Restarts}}</td>
+<td class="num" data-l="req">{{if .Req}}{{.Req}}{{else}}<span class="muted">—</span>{{end}}</td>
+<td class="num" data-l="5xx">{{if .Errs}}{{.Errs}}{{else}}<span class="muted">—</span>{{end}}</td>
+<td class="w">{{.Owner}}</td>
+<td class="full">{{template "link" .Link}}</td>
+</tr>{{end}}</tbody>
+</table></div>{{else}}<p class="muted">no services</p>{{end}}
+{{end}}{{end}}
+</section>
+
+<section id="agents"><h2>Agent environments</h2>{{template "pods" .Agents}}</section>
+<section id="platform"><h2>Platform</h2>{{template "pods" .Platform}}</section>
+
+<section id="pages"><h2>Pages</h2>
+{{with .Pages}}{{if .Err}}{{template "unavailable" .Err}}{{else if not .Rows}}<p class="muted">no pages</p>{{else}}
+<div class="scroll"><table>
+<thead><tr><th>name</th><th class="num">size</th><th>expires</th><th class="w">owner</th><th>link</th></tr></thead>
+<tbody>{{range .Rows}}<tr>
+<td>{{.Name}}</td>
+<td class="num">{{.Size}}<div class="sub">{{.Files}} files</div></td>
+<td>{{if .Pinned}}<span class="tag">pinned</span>{{else}}<span class="{{if .Soon}}warn{{end}}">{{template "stamp" .Expires}}</span>{{end}}</td>
+<td class="w">{{.Owner}}</td>
+<td>{{template "link" .Link}}</td>
+</tr>{{end}}</tbody>
+</table></div>{{end}}{{end}}
+</section>
+
+<section id="identities"><h2>Identities and grants</h2>
+{{with .Identities}}{{if .Err}}{{template "unavailable" .Err}}{{else if not .Rows}}<p class="muted">no identities</p>{{else}}
+<div class="scroll"><table>
+<thead><tr><th>identity</th><th>kind</th><th>grants</th></tr></thead>
+<tbody>{{range .Rows}}<tr>
+<td>{{.Name}}</td>
+<td>{{.Kind}}</td>
+<td>{{range .Grants}}<div>{{.Channel}} → {{.To}}</div>{{else}}<span class="muted">owner only</span>{{end}}</td>
+</tr>{{end}}</tbody>
+</table></div>{{end}}{{end}}
+</section>
+
+<section id="messages"><h2>Recent messages</h2>
+{{with .Messages}}{{if .Err}}{{template "unavailable" .Err}}{{else if not .Rows}}<p class="muted">no messages</p>{{else}}
+<div class="scroll"><table class="stack">
+<thead><tr><th>time</th><th>from → to</th><th>status</th><th>body</th></tr></thead>
+<tbody>{{range .Rows}}<tr>
+<td>{{template "stamp" .Time}} <span class="{{.StatusClass}} mob">{{.Status}}</span></td>
+<td>{{.Sender}}<div class="sub">{{.Channel}} → {{.To}}</div></td>
+<td class="desk"><span class="{{.StatusClass}}">{{.Status}}</span>{{if .Error}}<div class="sub">{{.Error}}</div>{{end}}</td>
+<td class="full body">{{if .Subject}}<b>{{.Subject}}</b> {{end}}{{.Body}}{{if .Error}}<div class="sub bad mob">{{.Error}}</div>{{end}}</td>
+</tr>{{end}}</tbody>
+</table></div>{{end}}{{end}}
+</section>
+{{end}}

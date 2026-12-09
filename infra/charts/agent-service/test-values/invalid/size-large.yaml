@@ -1,0 +1,5 @@
+# Size outside the enum.
+name: thing
+image: ghcr.io/o/r:t
+port: 8080
+size: large

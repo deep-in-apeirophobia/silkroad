@@ -38,7 +38,7 @@ infra/
   apps/pages/                        Deployment, Service, tailnet Ingress
   agents/base/                       step 3, shared: namespace, SA "agent", StatefulSet t3,
                                      Service, tailnet Ingress, NetworkPolicies,
-                                     t3-runtime.yaml (every ASSUMED value about T3 Code)
+                                     t3-runtime.yaml (port and probes: how the image runs T3)
   agents/cluster-main/               namespace agents-main, environment.yaml, secret templates
   agents/cluster-untrusted/          namespace agents-untrusted, environment.yaml, secret template
   agents/untrusted-recycle/          weekly recreation: CronJob, minimal Role, recycle.sh
@@ -164,10 +164,25 @@ two overlays; the overlays differ only in namespace, `T3_ENV_LABEL`, memory,
 (volume retention `Delete`, `hostUsers: false`, smaller volume).
 
 **Pod.** StatefulSet `t3`, one replica, pod `t3-0`, PVC `data-t3-0`
-(local-path) at `/data`, `HOME=/data/home`, disk-backed `/tmp`. uid/gid 1000,
-non-root, read-only root filesystem, all capabilities dropped, no privilege
-escalation, seccomp and AppArmor `RuntimeDefault`, namespace enforcing Pod
-Security `restricted`. No CPU limit, as for the platform pods.
+(local-path) at `/data`, disk-backed `/tmp`. The image fixes `HOME=/data/home`
+and `T3CODE_HOME=/data/t3`; the manifests do not set them (validate.sh checks).
+uid/gid 1000, non-root, read-only root filesystem, all capabilities dropped,
+no privilege escalation, seccomp and AppArmor `RuntimeDefault`, namespace
+enforcing Pod Security `restricted`. No CPU limit, as for the platform pods.
+
+**`/data` ownership.** The image needs `/data` writable by uid 1000, and
+`fsGroup` does not help: local-path volumes are host directories whose
+ownership the kubelet does not change. They are writable anyway, because
+k3s's local-path provisioner creates each volume directory with mode `0777`
+(its setup script in ConfigMap `kube-system/local-path-config`:
+`mkdir -m 0777 -p "${VOL_DIR}"`, with the parent at `0700` so other node users
+cannot reach it). So there is no init container. A `chown` init container
+could not run here anyway: it needs uid 0 or `CAP_CHOWN`, and Pod Security
+`restricted` forbids both, so it would mean lowering the namespace to
+`baseline` for a root container in the very namespace that holds hostile
+content. If the provisioner's script is ever changed and `/data` is not
+writable, the pod exits with `agent-env: /data is not writable by uid 1000`;
+fix it on the node (step 13, item 7), not with a privileged pod.
 
 **Identity.** ServiceAccount `agent` with `automountServiceAccountToken: false`
 and no RBAC binding (validate.sh fails if any binding in the repo names an
@@ -177,14 +192,21 @@ which the Kubernetes API rejects. The gateway sees `sa:agents-main:agent` and
 `sa:agents-untrusted:agent`, created on first use and allowed to message only
 the owner. No gateway-side setup is needed.
 
-**Assumed values.** Everything docs/agent-env.md marks **assumed** is in
-`agents/base/t3-runtime.yaml` and nowhere else: port 3773 (as `containerPort`
-and `T3_PORT`), `GET /healthz` for the three probes, the image's entrypoint
-starting the server, nothing configured for linking. The Service, Ingress and
-NetworkPolicy refer to the port by name (`http`). One assumption is outside
-that file: the T3 client reaches the server over HTTPS/WebSocket through the
-Tailscale Ingress (`agents/base/tailnet-ingress.yaml`, which says what to do
-if it needs raw TCP).
+**T3 runtime values** (verified by the image work for T3 Code 0.1.15,
+docs/agent-env.md) are in `agents/base/t3-runtime.yaml` and nowhere else: port
+3773 (as `containerPort` and `T3_PORT`) and the three probes on
+`GET /.well-known/t3/environment`, which answers JSON without login. There is
+no `/healthz`: T3 answers every unknown path with `200` and the web app's
+HTML, so only that path proves the server is up (validate.sh checks). The
+image's entrypoint starts `t3 serve`; no command or args are set. Pairing
+needs no configuration. The Service, Ingress and NetworkPolicy refer to the
+port by name (`http`). Clients use HTTP and WebSocket on one origin, through
+the Tailscale Ingress at `https://t3-main.<tailnet>.ts.net` and
+`https://t3-untrusted.<tailnet>.ts.net` (`agents/base/tailnet-ingress.yaml`,
+which also has the raw-TCP fallback if WebSockets fail through it). Startup
+probe: 2 minutes (the server is up in about 5 s on a new volume); image pull
+time is not counted. Worktree cleanup is a T3 setting the image seeds, so
+there is no cleanup job.
 
 **Network** (`agents/base/network-policies.yaml`, the same for both):
 
@@ -231,12 +253,21 @@ anyway (the old volume stays) and the Job fails. It does not retry. Flux may
 set replicas back to 1 if it reconciles in the seconds between the two calls;
 the script tolerates that, but see "Recover" in step 13.
 
+**Every recreation unpairs every device from `cluster-untrusted`.** T3 keeps
+device sessions in its SQLite database under `/data/t3`, signed with keys in
+the same directory, so a new volume means a new server with a new
+environment ID that knows no device. There is no way to keep the pairing
+without keeping the database, and the database holds the threads and state
+the recreation exists to delete. So this is the intended trade: **after each
+Monday run, the owner re-pairs the laptop and the phone** (step 13, item 8,
+with `-n agents-untrusted`), and removes the old `cluster-untrusted` entry on
+each device. `cluster-main` is never recreated and stays paired while each
+device uses it at least once every 30 days.
+
 **Disable it** by setting `suspend: true` in
 `agents/untrusted-recycle/cronjob.yaml` (or removing `- untrusted-recycle` from
-`agents/kustomization.yaml`). Whether the T3 link survives a recreation is
-not known yet (docs/agent-env.md); until the image work says so, expect to
-re-link `cluster-untrusted` after each run, and suspend the schedule if that
-is a nuisance.
+`agents/kustomization.yaml`). That keeps the pairing, and also keeps
+everything hostile content has left on the volume.
 
 **What NetworkPolicy and this pod spec do not close** (review against the
 threat of hostile content in `cluster-untrusted`):
@@ -271,10 +302,45 @@ threat of hostile content in `cluster-untrusted`):
   fill the node's disk until the next weekly wipe. `/tmp` is capped by the
   kubelet. Processes are capped at 4096 per pod (`podPidsLimit` in
   `bootstrap/kubelet-config.yaml`).
-- *The tailnet.* Anyone on the tailnet can drive `t3-untrusted` (being on the
-  tailnet is the authentication). The proxy pods are tagged `tag:k8s`; give
-  that tag no outbound grants in the tailnet policy, so the proxies cannot be
-  used to reach your devices.
+- *The tailnet.* Anyone on the tailnet can reach both T3 servers, but T3
+  requires a paired session for everything except its metadata endpoint
+  (`/.well-known/t3/environment`, the environment descriptor) and the web
+  app's static files. The proxy pods are tagged `tag:k8s`; give that tag no
+  outbound grants in the tailnet policy, so the proxies cannot be used to
+  reach your devices.
+- *Who can take over an environment.* A paired device controls its
+  environment completely (threads, terminals, settings, every file under
+  `/data`). These can get a session:
+  - anyone who can `kubectl exec` into `t3-0`, by running `t3 pair`. That is
+    the pairing path, so exec is the key to each environment. Only the
+    owner's cluster-admin credential has it; validate.sh fails if any Role or
+    ClusterRole in this repo grants `pods/exec`, `pods/attach` or
+    `pods/portforward`, and the recycler's Role is limited to the scale
+    subresource and two `get`s. Keep the kubeconfig as safe as the
+    environments;
+  - anyone who reads the one-time admin pairing token `t3 serve` prints at
+    every start, within its 5 minutes. The entrypoint strips it from the pod
+    log, so `kubectl logs` and a future log shipper (VictoriaLogs) never see
+    it. The redaction matches T3 0.1.15's output (`Token:`, `Pairing URL:`,
+    `App link:` lines and the QR code); after a T3 upgrade, check the first
+    `kubectl logs` for a token before pairing anything;
+  - anyone with root on the node (the database and signing keys are under
+    `/var/lib/rancher/k3s/storage`);
+  - **any process inside the pod.** Agents run as the same uid as the server,
+    so an agent can read the database and signing keys, run `t3 pair` itself,
+    and use the server on `127.0.0.1:3773` (loopback is not subject to
+    NetworkPolicy). In `cluster-untrusted` a prompt injection therefore owns
+    the T3 server as well as the agent, but only that one: its session cannot
+    reach `cluster-main` (no route: the internet rule excludes the tailnet and
+    pod ranges, and `t3-ingress` admits only the proxy), and a pairing code it
+    leaks is useless without tailnet access. The weekly recreation replaces
+    the signing keys, so anything minted there dies within a week. In
+    `cluster-main`, anything an agent changes in T3 persists.
+- *The owner's devices render a hostile environment's output.* Pairing gives
+  the device access to the server, not the reverse, but the laptop and phone
+  apps display what `cluster-untrusted` sends. A client bug is the path from
+  there to the owner's devices. Never set up T3's server-to-server "Linked
+  environments" (Labs) with `cluster-untrusted`.
 - *NetworkPolicy enforcement is only as good as kube-router.* If k3s is ever
   started with `--disable-network-policy` or a CNI that ignores policies,
   `cluster-untrusted` silently reaches the whole cluster. Step 13's checks are
@@ -320,6 +386,16 @@ The whole node, with step 3 (DESIGN.md budget in the last column):
 | observability (step 5, see "Step 5: observability") | 184Mi | 400Mi | ~300–400 MiB, agreed with the owner |
 | `cluster-main` (`agents-main/t3`) | 2Gi | 3584Mi (3.5 GiB) | 3.5 GB |
 | `cluster-untrusted` (`agents-untrusted/t3`) | 768Mi | 1536Mi (1.5 GiB) | 1.5 GB |
+
+Measured for the agent-env image (under Docker, docs/agent-env.md): the T3
+server idles at about 210 MiB, so the two environments add about 420 MiB at
+rest and the node sits around 1.9–2.3 GiB. Each running Claude Code session
+adds its own memory on top; the requests (2Gi, 768Mi) are sized for work, not
+for idle, and the untrusted 1.5 GiB limit leaves room for a few concurrent
+sessions, not many. The image is about 1.13 GB on disk (about 490 MB
+compressed); both environments run the same tag, so the node stores it once.
+It counts against the image filesystem eviction threshold
+(`imagefs.available<10%`); keep at most one old tag around when upgrading.
 
 Limits add up to more than the 6.8 GiB allocatable once Flux's upstream 1Gi
 limits are counted; limits are ceilings, not reservations, and requests (about
@@ -380,9 +456,9 @@ up to exactly 400Mi; `scripts/validate.sh` fails above that.
 | VictoriaLogs `v1.55.0` | The contract's log store; disk capped with `-retention.maxDiskSpaceUsageBytes=20GiB` | 48Mi | 128Mi | 28 MiB peak during a 3000-line burst |
 | vmauth `v1.157.0` (`query-gateway`) | The only way to make the stores read-only for the panel and gateway: one port serves reads and writes, and a NetworkPolicy cannot tell them apart | 16Mi | 32Mi | 9 MiB peak |
 | Fluent Bit `5.2.1` (`log-collector`) | Small (C), no Kubernetes API needed, and it parses nothing unless told to (see below) | 24Mi | 48Mi | 11 MiB peak during the burst |
-| kube-state-metrics `v2.20.0` | Restart counts and `CrashLoopBackOff`, which the kubelet does not expose; `--resources=pods`, five namespaces, nine metrics | 24Mi | 48Mi | not measured (registry.k8s.io unreachable from here) |
+| kube-state-metrics `v2.20.0` | Restart counts and `CrashLoopBackOff`, which the kubelet does not expose; `--resources=pods`, five namespaces, nine metrics | 24Mi | 48Mi | 12 MiB on the test cluster |
 | `crashloop-alerter` (curl `8.23.0` + sh) | One query and one POST a minute need no rule engine | 8Mi | 16Mi | 6 MiB peak |
-| **Total** | | **184Mi** | **400Mi** | **about 90 MiB, plus kube-state-metrics** |
+| **Total** | | **184Mi** | **400Mi** | **about 100 MiB** |
 
 VictoriaMetrics sizes buffers by CPU count: the same container used 92 MiB on
 a 16-CPU machine and 33 MiB pinned to 8 CPUs (the node's). If it ever nears
@@ -489,12 +565,20 @@ skipped and the next line still arrived; `kube-system` was not collected. A
 ### Crash-loop alert
 
 `crashloop-alerter.sh`, once a minute: if kube-state-metrics is up, query
-`max_over_time(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff",
-namespace=~"agent-platform|services"}[10m])`. A container that appears is an
+for containers in `agent-platform` and `services` that, in the last 20
+minutes, restarted at least twice
+(`increase(kube_pod_container_status_restarts_total[20m]) >= 2`) or were seen
+waiting in `CrashLoopBackOff`. The restart count is the term that matters:
+on k3s v1.36 a container in back-off reports `terminated` (reason `Error`)
+almost all of the time and `waiting`/`CrashLoopBackOff` only briefly, so a
+scrape rarely sees the waiting reason. With the waiting reason alone, the
+test cluster never raised the alert. A container that appears is an
 incident: one `POST /v1/messages` to the owner, with an `idempotency_key` of
 the incident, so a retry after a 5xx never sends twice. It stays open
-without further messages while it keeps appearing, and closes after 10
-crash-free minutes (longer than the kubelet's 5-minute maximum back-off).
+without further messages while it keeps appearing, and closes when it no
+longer does. The window is four times the kubelet's 5-minute maximum
+back-off, so a container at the longest back-off still restarts twice
+inside it.
 Open incidents live in an `emptyDir`, so a crash of the alerter does not
 repeat messages.
 
@@ -548,12 +632,45 @@ checked by breaking it on a copy of the repo and seeing validate.sh fail.
 - kube-state-metrics' token can list pods in every namespace (see RBAC).
 - A second node would need node discovery (and `list nodes`) instead of the
   static kubelet target.
-- Untested here: everything that needs a cluster. kube-router enforcing these
-  policies (including the named port `http` in `services`), the kubelet
-  accepting the ServiceAccount token for `nodes/metrics` and its TLS,
-  kube-state-metrics (image not pulled), Pod Security admission of the
-  collector, `/var/log/pods` permissions on k3s, the gateway's TokenReview of
-  the alerter's token. The runbook step below checks each.
+- The alerter's first round after its pod starts can fail to connect
+  (seen three times on the test cluster, before the pod's NetworkPolicy
+  rules were in place). It logs the failure and the next round works, so an
+  alert can be a minute late.
+- vmauth answers its own `/metrics` and `/-/reload` to the panel and the
+  gateway. Reload only re-reads the mounted config.
+- Not tested on a cluster: the Flux Kustomizations themselves (the manifests
+  were applied with `kubectl apply -k`), the Garage scrape, real Telegram
+  delivery, and the alerter's behaviour when its own container restarts.
+
+### Tested on a cluster
+
+On 2026-12-09, on a temporary 8 GB Ubuntu 24.04 node bootstrapped with
+`bootstrap/node-bootstrap.sh` (k3s v1.36.7), with Flux v2.10.1 installed and
+`apps/namespace`, `services`, `agents`, `observability` and
+`observability/services` applied with `kubectl apply -k`:
+
+- All six pods ran with no restarts, and again after a node reboot. Memory
+  after 15 minutes: VictoriaMetrics 48 MiB, VictoriaLogs 19 MiB,
+  kube-state-metrics 12 MiB, Fluent Bit 8 MiB, vmauth 5 MiB, alerter under
+  1 MiB.
+- Scraping: the kubelet jobs (ServiceAccount token, TLS), kube-state-metrics,
+  the gateway and a pod in `services` (named port `http`) were all `up`.
+  Labels `namespace`, `pod` and `service` forged by the pod arrived as
+  `exported_*`. The memory-by-service join returned the service.
+- Fences: a pod labelled `panel` in `agent-platform` reached the query front
+  and nothing else. Write, admin and target paths returned 400. Pods in
+  `services` and `agents-untrusted`, and an unlabelled pod in
+  `agent-platform`, reached neither the front, the stores nor
+  kube-state-metrics.
+- Logs: lines from `services`, `observability` and `agents-untrusted`
+  arrived with the right `namespace`, `pod`, `service` and `stream`. Forged
+  JSON and CRI-prefix lines stayed text in `_msg`. Of a 5000-line burst,
+  `services` stored all 5000 and `agents-untrusted` 541. A 100 kB line was
+  stored truncated.
+- Alert: a crash-looping pod in `services` produced one message, which the
+  real gateway accepted from `sa:observability:crashloop-alerter` (the
+  Telegram host was pointed at localhost). No second message followed in
+  later rounds or after the reboot.
 
 ## Secrets: SOPS with age
 
@@ -610,12 +727,13 @@ gateway won't start without them.
 | curl image (garage-init) | `docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e…` | latest tag on Docker Hub on 2026-12-08; uid 100 / gid 101 checked in the image |
 | gateway image | `ghcr.io/deep-in-apeirophobia/silkroad-gateway:REPLACE_ME_COMMIT_SHA` | name final; tag **placeholder** until CI has pushed from `main` (`apps/gateway/kustomization.yaml`) |
 | pages image | `ghcr.io/deep-in-apeirophobia/silkroad-pages:REPLACE_ME_COMMIT_SHA` | same (`apps/pages/kustomization.yaml`) |
-| agent-env image | `ghcr.io/deep-in-apeirophobia/silkroad-agent-env:REPLACE_ME_COMMIT_SHA` | name **assumed** to follow the same pattern; tag placeholder (`agents/base/kustomization.yaml`) |
+| agent-env image | `ghcr.io/deep-in-apeirophobia/silkroad-agent-env:REPLACE_ME_COMMIT_SHA` | name final: what `.github/workflows/image-agent-env.yml` pushes (`ghcr.io/${GITHUB_REPOSITORY,,}-agent-env`, full-SHA and `latest` tags, on main). Tag **placeholder** until CI has pushed (`agents/base/kustomization.yaml`) |
+| T3 Code, Claude Code, gh (inside agent-env) | `0.1.15`, `2.1.337`, `2.106.0` | pinned with checksums in `agent-env/Dockerfile`. Never move T3 back on an existing volume: its database migrates forward only |
 | GitHub Actions | `actions/checkout` v7.0.1, `actions/setup-go` v7.1.0, `docker/setup-buildx-action` v4.4.1, `docker/login-action` v4.8.0, `docker/metadata-action` v6.2.0, `docker/build-push-action` v7.4.0 | latest releases on 2026-12-08, pinned by commit SHA (resolved with the GitHub API) |
 | VictoriaMetrics, vmauth | `docker.io/victoriametrics/victoria-metrics:v1.157.0@sha256:322a7a92…`, `docker.io/victoriametrics/vmauth:v1.157.0@sha256:f2691155…` | step 5; latest release two weeks old on 2026-12-08 (v1.158.0 is a day old; not used yet). Flags and scrape config checked against the v1.157.0 docs and tested with this image |
 | VictoriaLogs | `docker.io/victoriametrics/victoria-logs:v1.55.0@sha256:7bec543b…` | step 5; latest release on 2026-12-08; tested with this image |
 | Fluent Bit | `docker.io/fluent/fluent-bit:5.2.1@sha256:8db4e4fc…` | step 5; latest release on 2026-12-08 (5.1.4+ needed: earlier versions did not cap the `cri` multiline buffer); tested with this image |
-| kube-state-metrics | `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0` | step 5; latest release on 2026-12-08. **needs digest**: registry.k8s.io was unreachable; see the observability runbook step |
+| kube-state-metrics | `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0@sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b` | step 5; latest release on 2026-12-08; digest as pulled by the test cluster on 2026-12-09 |
 
 ## Runbook: empty VPS to gateway, pages and agent environments on the tailnet
 
@@ -754,7 +872,9 @@ ssh -t <user>@<vps-ip> sudo ./bootstrap/node-bootstrap.sh
 The script prints the node, the effective kubelet swap settings, and the
 allocatable resources. Check:
 
-- `swapon --show` lists `/dev/zram0`;
+- `swapon --show` lists `/dev/zram0` (the script installs
+  `linux-modules-extra-$(uname -r)` when the image lacks the zram module, as
+  cloud images do);
 - `"failSwapOn":false` and `"swapBehavior":"LimitedSwap"` are printed (if
   not, the kubelet ignored the config file; see the note on k3s versions
   below);
@@ -871,13 +991,14 @@ Needs steps 1–12 done (the gateway answers on the tailnet). The `agents`
 Flux Kustomization is already in `clusters/main/`; until the items below are
 in place it stays not Ready, and nothing else is affected.
 
-1. **OWNER** Reconcile with the image work: when `agent-env/` and
-   docs/agent-env.md are final, update `agents/base/t3-runtime.yaml` (port,
-   health check, start command, linking) and, if needed,
-   `agents/base/tailnet-ingress.yaml`. Merge so that CI pushes
-   `ghcr.io/deep-in-apeirophobia/silkroad-agent-env`, make the package public
-   (as in step 2) and set `newTag` in `agents/base/kustomization.yaml` to the
-   full commit SHA.
+1. **OWNER** The image: merge to `main` so that
+   `.github/workflows/image-agent-env.yml` pushes
+   `ghcr.io/deep-in-apeirophobia/silkroad-agent-env:<full SHA>`, make the
+   package public (as in step 2), and set `newTag` in
+   `agents/base/kustomization.yaml` to that full commit SHA. The workflow runs
+   only for commits that touch `agent-env/`, `cli/` or `skill/` (or by hand:
+   `gh workflow run image-agent-env.yml`), so use the SHA of a run that
+   succeeded, not simply the latest commit.
 2. **OWNER** The node's public IPv4 address: in
    `agents/base/network-policies.yaml`, replace
    `REPLACE_ME_NODE_PUBLIC_IP/32` with it, as /32 (`ip -4 addr` on the node;
@@ -924,12 +1045,59 @@ in place it stays not Ready, and nothing else is affected.
    kubectl -n agent-platform get cronjob untrusted-recycle
    ```
 
-   If `agents-untrusted/t3-0` fails to start with an idmap or mount error,
-   remove `hostUsers: false` from `agents/cluster-untrusted/environment.yaml`
-   and note it under "What NetworkPolicy and this pod spec do not close".
-8. **OWNER** Link both environments from the laptop's T3:
-   `https://t3-main.<tailnet>.ts.net` and `https://t3-untrusted.<tailnet>.ts.net`,
-   following the linking steps in docs/agent-env.md.
+   Both `t3-0` pods should be `Running` and `1/1` Ready. Then check the
+   health endpoint, the pod log, and that no pairing token reached the log:
+
+   ```sh
+   for ns in agents-main agents-untrusted; do
+     kubectl -n $ns exec t3-0 -- curl -fsS http://127.0.0.1:3773/.well-known/t3/environment; echo
+     kubectl -n $ns logs t3-0 | grep -E 'startup pairing details hidden|not writable'
+     kubectl -n $ns logs t3-0 | grep -Ec '^(Token|Pairing URL|App link): '   # must print 0
+   done
+   ```
+
+   - If `agents-untrusted/t3-0` fails to start with an idmap or mount error,
+     remove `hostUsers: false` from `agents/cluster-untrusted/environment.yaml`
+     and note it under "What NetworkPolicy and this pod spec do not close".
+   - If the log says `agent-env: /data is not writable by uid 1000`, the
+     local-path provisioner no longer creates volume directories with mode
+     `0777` (see "`/data` ownership" above). Fix the one directory on the
+     node, as root:
+     `sudo chown 1000:1000 /var/lib/rancher/k3s/storage/<pvc dir>` (find it
+     with `kubectl get pv <volume> -o jsonpath='{.spec.hostPath.path}'`),
+     then `kubectl -n <ns> delete pod t3-0`. For `cluster-untrusted` this
+     would recur after every recreation; restore the provisioner's `0777`
+     setup instead.
+8. **OWNER** Pair the laptop and the phone with each environment. T3 calls
+   this pairing; each device pairs separately with a one-time code made
+   inside the pod. For `cluster-main`:
+
+   ```sh
+   kubectl -n agents-main exec t3-0 -- t3 pair --label laptop
+   ```
+
+   Copy the value on the `Token:` line; it is valid for 5 minutes and works
+   once. Ignore the printed pairing URL and QR code: they carry the pod's
+   internal address, which your devices cannot reach. In T3 on the laptop:
+   **Settings → Environments → Add environment**, **Address**
+   `https://t3-main.<tailnet>.ts.net` (no port), **Pairing code** = the token.
+   It appears as `cluster-main`. Then run the same command with
+   `--label phone` and add the environment in the mobile app with the same
+   address and the new code (the phone must be on the tailnet).
+
+   For `cluster-untrusted`, the same with `-n agents-untrusted` and
+   `https://t3-untrusted.<tailnet>.ts.net`. **Repeat this for
+   `cluster-untrusted` after every weekly recreation (Mondays 04:00 UTC)**:
+   the recreation deletes its database, so every device is unpaired and the
+   environment comes back with a new ID; remove the old entry on each device
+   and pair again. `cluster-main` stays paired while each device uses it at
+   least once every 30 days.
+
+   If the environment connects but threads never update, WebSockets are not
+   getting through the tailnet proxy; see `agents/base/tailnet-ingress.yaml`
+   for the fallback. See or revoke paired devices with
+   `kubectl -n <ns> exec t3-0 -- t3 auth session list` and
+   `... t3 auth session revoke <id>`.
 9. Check the fence from inside `cluster-untrusted` (and the same for
    `agents-main`). The image has curl and git; adjust if not:
 
@@ -953,7 +1121,7 @@ in place it stays not Ready, and nothing else is affected.
      curl -m 5 http://t3.agents-untrusted.svc.cluster.local/   # times out
    ```
 
-10. Check the recreation once, by hand, while you can re-link:
+10. Check the recreation once, by hand:
 
     ```sh
     kubectl -n agents-untrusted get pvc data-t3-0 -o jsonpath='{.metadata.uid}{"\n"}'
@@ -963,10 +1131,9 @@ in place it stays not Ready, and nothing else is affected.
     kubectl -n agent-platform delete job untrusted-recycle-manual
     ```
 
-    Then see whether the T3 link survived. If not, either re-link after each
-    Monday run, or set `suspend: true` in
-    `agents/untrusted-recycle/cronjob.yaml` until the image work documents how
-    to keep the link.
+    The laptop and phone now show `cluster-untrusted` as unreachable or
+    unauthorized: that is expected. Re-pair as in item 8 and confirm the old
+    threads are gone.
 
 **Recover** a recreation that left `t3-0` Pending on a terminating volume
 (Flux scaled up in the middle of a run):
@@ -976,24 +1143,14 @@ on a new volume.
 ### Step 5 (first half): observability
 
 Needs steps 1–12 (the gateway answers). The `observability` Flux
-Kustomization is in `clusters/main/`; `observability-services` stays not
-Ready until step 4 has created namespace `services`, and nothing else waits
+Kustomization is in `clusters/main/`; `observability-services` waits for step 4's
+`services-platform`, which creates namespace `services`; nothing else waits
 on it.
 
-1. **OWNER** Pin kube-state-metrics by digest (registry.k8s.io could not be
-   reached when this was written). On the laptop:
-
-   ```sh
-   nix shell nixpkgs#skopeo -c skopeo inspect --format '{{.Digest}}' \
-     docker://registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0
-   ```
-
-   and append `@<digest>` to the image in
-   `observability/kube-state-metrics/deployment.yaml`. Check the other pins
-   in "Pinned versions" are still current.
-2. When step 4 is merged, add its Flux Kustomization (the one that creates
-   namespace `services`) to `dependsOn` of `observability-services` in
-   `clusters/main/observability.yaml`. The panel's pods must be labelled
+1. Check the pins in "Pinned versions" are still current. Every image,
+   kube-state-metrics included, is pinned by digest.
+2. `observability-services` depends on step 4's `services-platform`, which
+   creates namespace `services`. The panel's pods must be labelled
    `app.kubernetes.io/name: panel` (docs/panel-observability.md), or the
    stores refuse them.
 3. Validate, commit, push:
@@ -1090,6 +1247,326 @@ setting `replicas: 0` there (in Git; Flux reverts a `kubectl scale`).
 `scrape.yaml`, copy `observability/services/` for namespace `previews`, add
 the path glob in `fluent-bit.yaml`, and add `previews` to the namespace lists
 in kube-state-metrics, the alerter and `validate.sh`.
+## Step 4: agent services
+
+<!-- Step 4 block: self-contained; other steps' sections are unchanged. -->
+
+Implements [../docs/deploy-api.md](../docs/deploy-api.md): `ap deploy` makes
+the gateway commit `services/<name>.yaml` (a HelmRelease of the
+`agent-service` chart) to a separate **services repository**; Flux applies it
+into namespace `services`.
+
+### Layout
+
+```
+infra/
+  charts/agent-service/              the chart; values.schema.json is the gateway contract
+    test-values/{valid,invalid}/     value sets validate.sh renders or must see refused
+  services/                          applied by Flux Kustomization services-platform
+    namespace.yaml                   namespace services (Pod Security restricted)
+    quota.yaml                       ResourceQuota (1Gi limits) and LimitRange
+    network-policies.yaml            default deny, DNS, internet minus internal ranges
+    rbac.yaml                        reconciler, release installer, gateway: Roles in services
+    admission-policies.yaml          ValidatingAdmissionPolicies: HelmRelease shape, Secret writes
+    flux.yaml                        HelmChart agent-service, GitRepository + Kustomization
+                                     "services", Receiver
+    traefik-tailnet.yaml             Traefik entry point "tailnet", Service, Ingress "svc"
+    postgres/                        Postgres StatefulSet, Service, NetworkPolicy (agent-platform)
+    *.example.yaml                   templates: services-repo-auth, services-receiver-token, ghcr-pull
+  clusters/main/services.yaml        Kustomization services-platform (depends on infra-configs)
+  apps/gateway/                      + step 4 env, gateway-services.example.yaml
+  scripts/test-confinement.sh        RBAC and admission tests against a throwaway API server
+```
+
+### What runs where
+
+| Object | Namespace | Notes |
+|---|---|---|
+| Kustomization `services-platform` | `flux-system` | applies `infra/services` from this repository; health check: Postgres |
+| HelmChart `agent-service` | `flux-system` | builds `infra/charts/agent-service` from this repository (`ChartVersion`: bump the chart version to roll out a change) |
+| GitRepository, Kustomization, Receiver `services` | `flux-system` | the services repository, only `services/*.yaml`, applied as `services-reconciler` |
+| one HelmRelease per service | `services` | installed as `platform.agent-service-installer` |
+| per service: SA, Deployment, Service, NetworkPolicy, IngressRoute, Middleware, optional PVC `<name>-data` | `services` | from the chart |
+| Secrets `svc-<name>` | `services` | written by the gateway only |
+| `postgres` StatefulSet, Service :5432 | `agent-platform` | PostgreSQL 19, PVC `data-postgres-0` (local-path, 10Gi) |
+| Ingress `svc-tailnet`, Service `traefik-tailnet` | `kube-system` | `https://svc.<tailnet>.ts.net` → Traefik entry point `tailnet` (:8100) |
+| Tailnet proxy for `svc` | `tailscale` | ProxyClass `default` |
+
+### The chart
+
+`values.schema.json` is the spec of the contract plus `name`, with
+`additionalProperties: false` everywhere: an unknown key, a camelCase
+spelling, a wrong type or an out-of-range value fails the install with a
+message naming the field. `sleep` is accepted and stored, and does nothing
+until Sablier arrives in step 5.
+
+Per service it renders: ServiceAccount `<name>` (no RBAC, no API token),
+Deployment (one replica; uid 65532, read-only root, no capabilities, seccomp,
+64Mi `/tmp`, projected gateway token; memory limit 64Mi `small` / 256Mi
+`medium`; `Recreate` with a volume, otherwise a rolling update that needs
+room for one more pod under the quota), Service (ClusterIP, port = `port`),
+optional PVC (kept on removal, size fixed at creation), IngressRoute on the
+`tailnet` entry point for `/<name>` and `/<name>/...` with the prefix
+stripped, and a NetworkPolicy (ingress from Traefik and other services, and
+from namespace `observability` with `metrics`; egress to other services, the
+gateway, and Postgres with `database`). Secrets are injected only from
+`svc-<name>`, only the keys the spec lists (`DATABASE_URL` too with
+`database`). The pod template carries a hash of those keys, so a secret change
+restarts the pod when the gateway forces an upgrade (contract, "Secrets").
+
+Every value enters a manifest quoted (`toJson`/`quote`) or after a regex
+check, and the chart refuses a release whose name differs from `values.name`
+or that is not in namespace `services`.
+
+### Confinement: how a hostile services repository is contained
+
+Threat: anyone who can write the services repository (a compromised gateway,
+or its leaked token) writes arbitrary files there. Each escape and what
+closes it (all tested by `scripts/test-confinement.sh` against a real API
+server; the structure is also checked offline by `validate.sh`):
+
+| Escape attempt | Closed by |
+|---|---|
+| A non-HelmRelease object (Deployment, ConfigMap, Secret, Role, Kustomization, GitRepository, HelmRepository) | RBAC: `services-reconciler` may manage only `helmreleases` in `services` |
+| Any object in another namespace, or cluster-scoped (Namespace, ClusterRoleBinding) | RBAC, and `targetNamespace: services` on the Kustomization |
+| A `kustomization.yaml`, generators, remote bases | the GitRepository's `ignore` keeps only `services/*.yaml` in the artifact |
+| SOPS decryption or variable substitution | not configured on Kustomization `services` (validate.sh fails if added) |
+| HelmRelease with another chart (`spec.chart`, another HelmRepository, OCIRepository, another HelmChart, another namespace) | admission policy: `chartRef` must be HelmChart `flux-system/agent-service`, built from this repository |
+| No or another `serviceAccountName` (helm-controller would act as cluster-admin) | admission policy: must be `platform.agent-service-installer` |
+| `targetNamespace`, `storageNamespace`, `releaseName`, `kubeConfig` | admission policy forbids them |
+| `valuesFrom` another service's `svc-<name>` or `platform.ghcr-pull` | admission policy forbids `valuesFrom` |
+| `postRenderers`, `commonMetadata` (patch in objects, add the `agent-platform/database` label) | admission policy forbids them |
+| `disableSchemaValidation` (smuggle values past the schema) | admission policy forbids it; the templates repeat the name/port/size checks |
+| Taking over platform objects in `services` (Helm 4 takes ownership by default) | admission policy requires `disableTakeOwnership: true`; platform objects are named `platform.<x>`, which no release can render |
+| `values.name` of another service (its ServiceAccount, its Secret) | admission policy: `values.name == metadata.name`; the chart: release name == `values.name` |
+| An image from anywhere | admission policy: image under the allowed prefixes (same list as `AP_IMAGE_ALLOW`) |
+| A chart object of another kind, namespace, or cluster-scoped | RBAC of `platform.agent-service-installer`: only the chart's kinds, in `services` |
+| The installer writing Secrets other than Helm's records | admission policy `agent-platform-installer-secrets` |
+| Host access, privileged pods | Pod Security `restricted` on `services` |
+| NodePort/LoadBalancer, more than 1Gi, more than 5Gi per volume | ResourceQuota (`services.nodeports: 0`, `services.loadbalancers: 0`), LimitRange |
+| Reaching the platform from a service pod | namespace default deny; egress only to other services, DNS, the gateway, Postgres (with `database`) and the internet minus internal ranges and the node |
+| A new HelmRelease field in a Flux upgrade | validate.sh compares the pinned Flux CRD's fields with the list the policy reviewed |
+
+The gateway's own rights in `services`: read HelmReleases, Deployments,
+Pods, logs and Events; get, create, update, patch, delete Secrets; get and
+delete PVCs. RBAC cannot match Secret names by prefix, so the admission policy
+`agent-platform-gateway-secrets` refuses any gateway write to a Secret not
+named `svc-<name>` or not of type `Opaque` (a `service-account-token` Secret
+would mint a token for any account in `services`).
+
+**Not closed** (accepted, or for later):
+
+- *The gateway can read every Secret in `services` by name* (admission does
+  not see reads): `platform.ghcr-pull` (read-only registry token) and Helm's
+  release records (the values, which hold no secrets). It has no list/watch.
+- *Inside `services`, the repository is trusted.* A hostile file can change or
+  delete any service, run any image under the allowed prefixes (tags are
+  mutable; contract "known limit"), set any `env`, use up the 1Gi quota, and
+  turn on `database` for a service (which still gets only its own
+  credentials). That is what writing the repository means.
+- *Services trust each other's network.* Any service can call any other on
+  its port, and the gateway (including its `/metrics`). Services authenticate
+  callers themselves.
+- *Internet on every port* from services, as for the agent environments.
+- *One Postgres for all.* A service can use up its 40 connections or its
+  memory; isolation between databases depends on the gateway revoking
+  `CONNECT` from `PUBLIC` on each new database (`pg_hba` allows every role to
+  try every database).
+- *helm-controller and kustomize-controller are cluster-admin* and parse
+  untrusted YAML; a parser bug in them is outside these rules. The admission
+  policy needs the API server's built-in ValidatingAdmissionPolicy (GA since
+  1.30; k3s 1.36 has it on).
+- *Traefik's `tailnet` entry point* is reachable from any pod that may open
+  connections to the Traefik pod (platform pods and services; the agent
+  environments' egress refuses it). Anyone on the tailnet reaches every
+  service: being on the tailnet is the authentication.
+- *Generic Receiver*: anyone in the cluster who learns the webhook URL can
+  trigger a sync. Harmless.
+- *Tested on Kubernetes 1.37.2 (nixpkgs), not on k3s 1.36*; Helm's release
+  Secret type was checked with Helm 4.3.1, helm-controller v1.7.2 uses Helm
+  4 too. Spot checks for the cluster are in step 14.
+
+### Private access and the public interface
+
+`https://svc.<tailnet>.ts.net/<name>/` reaches Traefik through one tailnet
+proxy (Ingress `svc-tailnet` in `kube-system`, backend Service
+`traefik-tailnet`), then the service's IngressRoute. The entry point
+`tailnet` (container port 8100) is added with a k3s `HelmChartConfig`: not
+on the LoadBalancer Service, no hostPort, so it never appears on the node's
+public IP. Traefik's `web`/`websecure` (ports 80/443 via ServiceLB) stay as
+k3s ships them, closed by the provider firewall; no service route is bound
+to them, so services stay private even after step 5 opens 80/443 for
+Cloudflare. validate.sh renders the pinned Traefik chart with these values
+and fails if the entry point is exposed or the Service selector misses the
+pod.
+
+### Memory budget (step 4)
+
+| Component | Request | Limit |
+|---|---|---|
+| Postgres | 128Mi | 256Mi (`shared_buffers` 32MB, 40 connections) |
+| tailnet proxy `svc` (ProxyClass `default`) | 32Mi | 128Mi |
+| agent services (sum, ResourceQuota) | up to 1Gi | 1Gi |
+| Traefik | k3s default | unset (unchanged) |
+
+The whole node with step 4 (replaces the step 3 table above):
+
+| Share | Request | Limit | DESIGN.md |
+|---|---|---|---|
+| k3s server, system, eviction threshold (reserved) | 1152Mi | — | ~2 GB platform, together with the row below |
+| platform pods, incl. 5 tailnet proxies and Postgres | ~1.0 GiB | ~1.7 GiB without Flux's 4 × 1Gi | |
+| deployed services | ≤ 1Gi | 1Gi (quota) | 1 GB |
+| `cluster-main` | 2Gi | 3584Mi | 3.5 GB |
+| `cluster-untrusted` | 768Mi | 1536Mi | 1.5 GB |
+
+The platform's share is now above the ~2 GB line when limits are counted
+(about 2.8 GiB with the reserved memory) and close to it by requests (about
+2.1 GiB). Requests still fit the 6.8 GiB allocatable (about 4.7 GiB with 1Gi
+of services). If memory is tight, lower Flux's 1Gi limits first (Day-2
+notes) before Postgres's.
+
+### Pinned versions (step 4)
+
+| Component | Pin | Status |
+|---|---|---|
+| PostgreSQL | `docker.io/library/postgres:19.0-alpine3.25@sha256:ccbaa9d3…` | 19 is the current major (Docker Hub, 2026-12-08); index digest from Docker Hub; uid 70 and `PGDATA` checked in the image's Dockerfile. **Not run**: the image could not be pulled here, so the read-only root filesystem, uid 70 and the memory settings are untested; check `kubectl -n agent-platform logs postgres-0` on first start |
+| Flux HelmRelease/HelmChart/Receiver APIs | `helm.toolkit.fluxcd.io/v2`, `source.toolkit.fluxcd.io/v1`, `notification.toolkit.fluxcd.io/v1` | checked against the Flux v2.10.1 install manifest (helm-controller v1.7.2) |
+| Traefik chart | 40.1.0 (k3s v1.36.7+k3s1 ships `traefik-40.1.8+up40.1.0`, Traefik 3.7) | checked against k3s's `manifests/traefik.yaml` at that tag; rendered upstream 40.1.0 |
+| Helm | chart `apiVersion: v2`, schema draft-07 | rendered with Helm 4.3.1 |
+
+### 14. Runbook: agent services
+
+Needs steps 1–12 (the gateway answers on the tailnet). Until the items below
+are done, `services-platform` stays not Ready and nothing else is affected.
+
+1. **OWNER** Create the services repository on GitHub, for example
+   `<owner>/silkroad-services`, default branch `main`, with one file
+   `services/.gitkeep`. Private or public: it holds images and plain env
+   values, never secrets. Give nobody else write access. Branch protection
+   that requires pull requests would block the gateway (it commits to `main`
+   directly).
+2. **OWNER** Tokens (GitHub → Settings → Developer settings), each with an
+   expiry you will notice:
+   - *Gateway write token*: fine-grained, resource owner `<owner>`,
+     "Only select repositories" = the services repository, permission
+     **Contents: Read and write** (Metadata read is added automatically). →
+     `AP_SERVICES_REPO_TOKEN`.
+   - *Flux read token*: fine-grained, same single repository, **Contents:
+     Read-only**. → `services-repo-auth` (skip if the repository is public,
+     and remove `secretRef` from `services/flux.yaml`).
+   - *GitHub read token for protected services*: fine-grained, the
+     repositories whose images may be protected (or all of `<owner>`'s),
+     **Contents: Read-only**. → `AP_GITHUB_TOKEN`.
+   - *Registry read token*, only if service images are private: a classic
+     token with only `read:packages` (GHCR does not take fine-grained tokens
+     for pulls; check GitHub's current docs), ideally from a machine account.
+     → `platform.ghcr-pull`.
+3. **OWNER** Placeholders:
+   - `services/flux.yaml`: the services repository URL.
+   - `services/admission-policies.yaml`: the allowed image prefixes, e.g.
+     `'ghcr.io/<owner>/'`, the same as `AP_IMAGE_ALLOW`. Until then every
+     deploy is refused.
+   - `services/network-policies.yaml`: the node's public IPv4 address, as in
+     step 13.
+4. **OWNER** Secrets. From `infra/services` (sops finds `.sops.yaml` from the
+   current directory):
+
+   ```sh
+   cd infra/services
+   sops edit services-repo-auth.enc.yaml     # paste the template, password = Flux read token
+   # Receiver token and the gateway's webhook URL, without writing the token to disk:
+   token="$(openssl rand -hex 32)"
+   printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: services-receiver-token\n  namespace: flux-system\ntype: Opaque\nstringData:\n  token: "%s"\n' "$token" \
+     | sops encrypt --filename-override services-receiver-token.enc.yaml \
+         --input-type yaml --output-type yaml /dev/stdin > services-receiver-token.enc.yaml
+   echo "http://webhook-receiver.flux-system.svc.cluster.local/hook/$(printf '%s' "${token}servicesflux-system" | sha256sum | cut -d' ' -f1)"
+   unset token                                # the line above is AP_FLUX_RECEIVER_URL
+   # Registry pull secret (private images only): the command in ghcr-pull.example.yaml.
+   cd postgres
+   # Postgres password and admin URL: the command in postgres-admin.example.yaml.
+   cd ../../apps/gateway
+   sops edit gateway-services.enc.yaml       # paste gateway-services.example.yaml, fill every value
+   cd -
+   ```
+
+   `AP_SERVICES_BASE_URL` is `https://svc.<tailnet DNS name>`. Uncomment the
+   matching lines in `services/kustomization.yaml`,
+   `services/postgres/kustomization.yaml` and `apps/gateway/kustomization.yaml`.
+5. Validate, commit, push:
+
+   ```sh
+   nix shell nixpkgs#kubeconform nixpkgs#shellcheck nixpkgs#kustomize nixpkgs#actionlint \
+     nixpkgs#kubernetes nixpkgs#etcd --command bash infra/scripts/validate.sh
+   git add infra && git commit -m "infra: services, owner values" && git push
+   ```
+
+6. Watch it reconcile, and restart the gateway so it reads `gateway-services`:
+
+   ```sh
+   flux get kustomizations services-platform services --watch
+   flux get sources git services && flux get sources chart -n flux-system agent-service
+   kubectl -n agent-platform get statefulset,pod,pvc -l app.kubernetes.io/name=postgres
+   kubectl -n agent-platform logs postgres-0 | tail     # "database system is ready to accept connections"
+   kubectl -n kube-system get ingress svc-tailnet
+   kubectl -n agent-platform rollout restart deploy/gateway
+   ```
+
+   The Receiver's path must match the URL you put into the gateway:
+   `kubectl -n flux-system get receiver services -o jsonpath='{.status.webhookPath}'`.
+7. Check that Traefik picked up the entry point and did not publish it:
+
+   ```sh
+   kubectl -n kube-system get deploy traefik -o jsonpath='{.spec.template.spec.containers[0].args}' | tr ',' '\n' | grep tailnet
+   kubectl -n kube-system get svc traefik -o jsonpath='{.spec.ports[*].port}'   # 80 443 only
+   ```
+
+8. Deploy something and check the boundaries (with an image of yours that
+   serves HTTP on 8080):
+
+   ```sh
+   ap deploy hello --image ghcr.io/<owner>/<repo>:<sha> --port 8080
+   curl -fsS https://svc.<tailnet>.ts.net/hello/                    # answers, from the tailnet
+   curl -m 5 -H 'Host: svc.<tailnet>.ts.net' http://<vps-ip>/hello/ # fails (firewall), and 404 from Traefik if 80 is ever opened
+   kubectl run nettest --rm -it --restart=Never --image=curlimages/curl -- \
+     curl -m 5 http://hello.services.svc.cluster.local:8080/        # times out (default namespace is not a service)
+   kubectl --as system:serviceaccount:flux-system:services-reconciler create configmap x -n services   # forbidden
+   kubectl --as system:serviceaccount:agent-platform:gateway create secret generic x -n services       # denied by policy
+   ap db create hello && ap status hello                            # ready, DATABASE_URL injected
+   ap service rm hello
+   ```
+
+### Day-2 (step 4)
+
+- **Change the chart:** edit, bump `version` in `charts/agent-service/Chart.yaml`,
+  validate, push. Every release upgrades on its next interval.
+- **Rotate the Postgres password:** `ALTER ROLE postgres PASSWORD '...'`
+  (`kubectl -n agent-platform exec -it postgres-0 -- psql -U postgres`), then
+  regenerate `postgres-admin.enc.yaml` with the same password and restart the
+  gateway. The variable alone does nothing on an initialised volume.
+- **Postgres major upgrade:** dump and restore (`pg_dumpall`) into a new
+  StatefulSet or volume; do not change the major in the image tag alone.
+- **A service is stuck on "exceeded quota":** the sum of limits in
+  `services` is at 1Gi; `kubectl -n services describe resourcequota`. A
+  rolling update needs one more pod's limit of room.
+- **Flux upgrade:** if validate.sh reports unreviewed HelmRelease fields,
+  decide for each whether the policy must forbid or constrain it, then add it
+  to the annotation in `services/admission-policies.yaml`.
+
+### Offline validation (step 4)
+
+`validate.sh` lints the chart, renders it with every file in
+`test-values/valid` (kubeconform, then jq invariants: object kinds and names,
+security context, secrets only from `svc-<name>`, routes only on `tailnet`,
+network rules matching `database`/`metrics`), and requires every file in
+`test-values/invalid` (unknown keys, YAML injection in `name` and `image`,
+wrong types, out-of-range ports and volumes, reserved names, objects where
+strings belong) to be refused. It checks the confinement rules in
+`infra/services` (RBAC exactly as above, the Kustomization's fields, the
+GitRepository filter, the policies and bindings, Postgres's image pin, limit
+and NetworkPolicy, the internet rule identical to the agents'), compares the
+pinned Flux CRD's HelmRelease fields with the policy's reviewed list, renders
+the pinned Traefik chart with the HelmChartConfig, and, when `kube-apiserver`
+and `etcd` are on the PATH, runs `scripts/test-confinement.sh`.
 
 ## Day-2 notes
 
@@ -1122,6 +1599,12 @@ in kube-state-metrics, the alerter and `validate.sh`.
   `bootstrap/kubelet-config.yaml`. On a node bootstrapped before step 3, copy
   the file to `/etc/rancher/k3s/kubelet-config.yaml` and
   `sudo systemctl restart k3s`.
+- **Upgrade T3 Code or Claude Code:** bump the version and checksum in
+  `agent-env/Dockerfile`, merge, and set the new full SHA as `newTag` in
+  `agents/base/kustomization.yaml`. Never set an older T3 than the volume has
+  run: its database migrates forward only. After the pods restart, re-run the
+  checks in step 13, item 7 (health endpoint and no token in the log), since
+  both the probe path and the log redaction depend on T3's behaviour.
 
 ## Offline validation
 
@@ -1139,7 +1622,11 @@ isolation invariants with jq (no RBAC for `agents-*` ServiceAccounts, no API
 token or host access in the agent pods, memory limits as in the contract,
 `GH_TOKEN` in `agents-main` only, default deny and the exact ingress/egress
 rules in both agent namespaces, Garage closed to other namespaces, the
-recycler's Role limited to scaling `t3`), renders the pinned
+recycler's Role limited to scaling `t3`, no Role or ClusterRole granting
+`pods/exec`, `pods/attach` or `pods/portforward`, no init containers and no
+root container in the agent pods, the T3 probes on
+`/.well-known/t3/environment`, and no override of the variables the image
+fixes), renders the pinned
 tailscale-operator chart with the HelmRelease values, checks that every
 `*.enc.yaml` is encrypted, and runs actionlint on `.github/workflows` when
 actionlint is installed. The first run downloads schemas and the chart, so it

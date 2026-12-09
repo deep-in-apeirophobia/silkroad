@@ -1,0 +1,15 @@
+# Hostile-looking but valid: values that would break a template that pasted
+# them in unquoted. They must come out as plain strings and add no objects.
+name: x1234567890123456789012345678901234567-9
+image: ghcr.io/owner/repo:tag
+port: 1024
+env:
+  INJECT: "x\"\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata: {name: pwn}"
+  YAML_FLOW: "{hostNetwork: true}"
+  EXPAND: "$(DATABASE_URL) ${HOME} {{ .Release.Name }}"
+  EMPTY: ""
+  DATABASE_URL: "postgres://not-the-real-one"
+secrets: [DATABASE_URL, A]
+database: true
+volume: 5120Mi
+health_path: "/h?x=1&y=\"'`{{}}"
