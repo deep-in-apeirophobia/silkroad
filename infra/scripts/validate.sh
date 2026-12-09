@@ -441,7 +441,7 @@ s4_check "the gateway Role in services is exactly the contract (docs/deploy-api.
   | if length != 1 or .[0].metadata.namespace != "services" then "Role missing"
     elif .[0].rules != [
       {"apiGroups": ["helm.toolkit.fluxcd.io"], "resources": ["helmreleases"], "verbs": ["get","list","watch"]},
-      {"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["get","list","watch"]},
+      {"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["get","list","watch","patch"]},
       {"apiGroups": [""], "resources": ["pods","events"], "verbs": ["get","list","watch"]},
       {"apiGroups": [""], "resources": ["pods/log"], "verbs": ["get"]},
       {"apiGroups": ["events.k8s.io"], "resources": ["events"], "verbs": ["get","list","watch"]},

@@ -6,9 +6,9 @@
 {{- /*
 Restart on a secret change: the pod template carries a hash of the keys it
 reads from svc-<name>. Helm resolves it at install/upgrade time (lookup; empty
-offline). The gateway triggers the upgrade by rewriting services/<name>.yaml
-with new reconcile.fluxcd.io/requestedAt and forceAt annotations
-(docs/deploy-api.md, "Secrets").
+offline), so an upgrade after a secret change also rolls the pods. The gateway
+does not wait for an upgrade: after writing the Secret it restarts the
+Deployment directly (docs/deploy-api.md, "Secrets").
 */}}
 {{- $secretData := dict }}
 {{- $secret := lookup "v1" "Secret" .Release.Namespace $secretName }}

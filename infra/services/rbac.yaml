@@ -123,7 +123,8 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["deployments"]
-    verbs: ["get", "list", "watch"]
+    # patch: the restart after a secret change (kubectl rollout restart).
+    verbs: ["get", "list", "watch", "patch"]
   - apiGroups: [""]
     resources: ["pods", "events"]
     verbs: ["get", "list", "watch"]
