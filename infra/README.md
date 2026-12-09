@@ -523,8 +523,9 @@ nodes` is needed.
 ### Metrics
 
 `victoria-metrics/scrape.yaml`: kubelet `/metrics/resource` (memory and CPU
-per container, pod and node), kubelet `/metrics/cadvisor` (machine memory and
-the root filesystem only), kube-state-metrics, the gateway and pages on port
+per container, pod and node), kubelet `/metrics/cadvisor` (machine memory,
+the root filesystem, the root cgroup's memory in use and each container's
+memory limit), kube-state-metrics, the gateway and pages on port
 `http` and Garage on `admin` (pod discovery in `agent-platform`), and pods in
 `services` labelled `agent-platform/scrape=true` on the port named `http`.
 Every target is a pod address or the kubelet; nothing goes through a Service

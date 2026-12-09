@@ -422,8 +422,10 @@ else
          | "\($j): static target \(.)"),
         (select($j == "services")
          | select(.honor_labels != false or .sample_limit == null or .series_limit == null
-             or ([.relabel_configs[] | select(.source_labels == ["__meta_kubernetes_pod_container_port_name"]) | .regex] != ["http"]))
-         | "services: honor_labels, limits or port selection changed")'
+             or ([.relabel_configs[] | select(.source_labels == ["__meta_kubernetes_pod_container_port_name"]) | .regex] != ["http"])
+             or ([(.metric_relabel_configs // [])[] | select(.source_labels == ["__name__"] and .action == "drop") | .regex]
+                 != ["(node|machine|container|pod|kube|scrape)_.*|up"]))
+         | "services: honor_labels, limits, port selection or the dropped metric names changed")'
   }
   obs_conf "log content is never parsed (fluent-bit.yaml, shape.lua)" obs_fb_parsing
   obs_conf "logs are collected from exactly the five namespaces" obs_fb_namespaces
