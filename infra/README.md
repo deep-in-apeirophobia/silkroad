@@ -546,7 +546,8 @@ runtime's prefix, `service` from the pod name in `services`, and
 `truncated`. No parser, Kubernetes filter or `Merge_Log` touches the content,
 and `validate.sh` fails if one is added. Lines are cut at 32 KiB (4 KiB in
 `agents-untrusted`) on a UTF-8 boundary; `agents-untrusted` is also throttled
-to 10 lines/s averaged over a minute.
+to 10 lines/s averaged over a minute, and `services` and `agents-main` to 50
+lines/s each for the whole namespace.
 
 Tested with Fluent Bit 5.2.1 and VictoriaLogs v1.55.0 in Docker, on CRI log
 files containing, from "agents-untrusted": a JSON line with forged
@@ -638,6 +639,13 @@ checked by breaking it on a copy of the repo and seeing validate.sh fail.
   alert can be a minute late.
 - vmauth answers its own `/metrics` and `/-/reload` to the panel and the
   gateway. Reload only re-reads the mounted config.
+- `services` and `agents-main` share one log throttle per namespace, so one
+  noisy service can cause another's lines to be dropped. A service that
+  writes 32 KiB lines on purpose can still fill the 20 GiB cap within hours.
+- Changed after the cluster test and not run on a cluster: the cAdvisor
+  series for container memory limits and node memory, the dropped metric
+  name prefixes for services, and the `services` and `agents-main` log
+  throttles.
 - Not tested on a cluster: the Flux Kustomizations themselves (the manifests
   were applied with `kubectl apply -k`), the Garage scrape, real Telegram
   delivery, and the alerter's behaviour when its own container restarts.
@@ -665,7 +673,8 @@ On 2026-12-09, on a temporary 8 GB Ubuntu 24.04 node bootstrapped with
 - Logs: lines from `services`, `observability` and `agents-untrusted`
   arrived with the right `namespace`, `pod`, `service` and `stream`. Forged
   JSON and CRI-prefix lines stayed text in `_msg`. Of a 5000-line burst,
-  `services` stored all 5000 and `agents-untrusted` 541. A 100 kB line was
+  `services` stored all 5000 (before its throttle was added) and
+`agents-untrusted` 541. A 100 kB line was
   stored truncated.
 - Alert: a crash-looping pod in `services` produced one message, which the
   real gateway accepted from `sa:observability:crashloop-alerter` (the

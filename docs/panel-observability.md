@@ -63,7 +63,9 @@ Series the panel can use: `container_memory_working_set_bytes`,
 `pod_memory_working_set_bytes`, `container_cpu_usage_seconds_total`,
 `node_memory_working_set_bytes`, `machine_memory_bytes`,
 `container_fs_usage_bytes` and `container_fs_limit_bytes` (node root
-filesystem), `kube_pod_container_resource_limits`,
+filesystem, `id="/"`), `container_memory_working_set_bytes{id="/"}` (node
+memory in use), `container_spec_memory_limit_bytes` (per container),
+`kube_pod_container_resource_limits`,
 `kube_pod_container_resource_requests`,
 `kube_pod_container_status_restarts_total`,
 `kube_pod_container_status_waiting_reason`,
@@ -71,6 +73,10 @@ filesystem), `kube_pod_container_resource_limits`,
 `kube_pod_container_status_ready`, `kube_pod_status_phase`,
 `kube_pod_labels`, `kube_pod_info`, and whatever the platform pods and the
 services expose.
+
+Series a service exposes under the names `up`, `node_*`, `machine_*`,
+`container_*`, `pod_*`, `kube_*` or `scrape_*` are dropped: the panel and the
+alerter select the node, kubelet and kube-state-metrics series by name.
 
 ## Logs
 
@@ -84,7 +90,9 @@ as written, never parsed), `namespace`, `pod`, `container`, `stream`
 `truncated: "true"` when the line was cut. The log stream is
 `{namespace, pod, container}`, so `{namespace="services", pod="..."}` is a
 stream filter. Lines are cut at 32 KiB, and at 4 KiB in `agents-untrusted`,
-whose logs are also capped at about 10 lines a second.
+whose logs are also capped at about 10 lines a second. `services` and
+`agents-main` are each capped at about 50 lines a second for the whole
+namespace; lines over the cap are dropped.
 
 ## Alerts
 

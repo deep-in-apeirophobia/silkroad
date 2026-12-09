@@ -55,6 +55,22 @@ pipeline:
       rate: 10
       window: 60
       interval: 1s
+    # services and agents-main also run code the platform did not write. Each
+    # namespace as a whole may log 50 lines per second on average over a
+    # minute. That stops a runaway loop from filling the store; a service
+    # that writes 32 KiB lines on purpose can still fill it within hours.
+    # One filter per namespace: a throttle counts everything it matches
+    # together.
+    - name: throttle
+      match: kube.var.log.containers.*_services_*
+      rate: 50
+      window: 60
+      interval: 1s
+    - name: throttle
+      match: kube.var.log.containers.*_agents-main_*
+      rate: 50
+      window: 60
+      interval: 1s
     - name: lua
       match: kube.*
       script: /fluent-bit/etc/shape.lua
