@@ -18,6 +18,8 @@ spec:
                 secretKeyRef:
                   name: agent-github
                   key: GH_TOKEN
+                  # Without the Secret the pod starts with no GitHub access.
+                  optional: true
           # 3.5 GiB of the 8 GB node (DESIGN.md, memory budget). No CPU limit:
           # memory is the scarce resource. The request is what the scheduler
           # reserves and what LimitedSwap scales this pod's swap by.

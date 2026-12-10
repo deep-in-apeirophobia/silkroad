@@ -75,9 +75,13 @@ spec:
           envFrom:
             # The model credential: ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN
             # (see the overlay's agent-model.example.yaml). envFrom so that
-            # either name works without editing this file.
+            # either name works without editing this file. Optional: without
+            # the Secret the T3 server still starts and devices can pair, and
+            # the owner can sign the provider in from T3 (Settings ->
+            # Providers), which is stored under /data/home.
             - secretRef:
                 name: agent-model
+                optional: true
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
