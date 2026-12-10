@@ -126,8 +126,10 @@ cluster-internal only).
   full key string (`gateway hash-key` prints one).
 - `AP_SA_AUTH`: `auto` (default: on when running in a pod) | `on` | `off`.
 - `AP_OWNER_TELEGRAM_CHAT_ID`, `AP_TELEGRAM_BOT_TOKEN`.
-- `AP_OWNER_EMAIL`, `AP_EMAIL_FROM`, `AP_EMAIL_PROVIDER` (`postmark`),
-  `AP_EMAIL_TOKEN`.
+- `AP_OWNER_EMAIL`, `AP_EMAIL_FROM`, `AP_EMAIL_PROVIDER` (`postmark` |
+  `smtp`), `AP_EMAIL_TOKEN` (Postmark server token or SMTP password).
+- With `smtp`: `AP_SMTP_HOST`, `AP_SMTP_PORT` (default `587`),
+  `AP_SMTP_USERNAME` (default: the address in `AP_EMAIL_FROM`).
 - `AP_OWNER_DEFAULT_CHANNEL`: `telegram` | `email`.
 
 Channel providers sit behind an interface so Slack and other email providers

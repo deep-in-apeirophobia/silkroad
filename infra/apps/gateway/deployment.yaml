@@ -44,8 +44,6 @@ spec:
           env:
             - name: AP_DB_PATH
               value: /data/gateway.db
-            - name: AP_EMAIL_PROVIDER
-              value: postmark
             # Step 2: pages and artifacts in Garage (docs/pages-api.md).
             - name: AP_S3_ENDPOINT
               value: http://garage.agent-platform.svc.cluster.local:3900
@@ -86,7 +84,8 @@ spec:
                   optional: true
           envFrom:
             # AP_ADMIN_KEY_HASH, AP_OWNER_TELEGRAM_CHAT_ID, AP_TELEGRAM_BOT_TOKEN,
-            # AP_OWNER_EMAIL, AP_EMAIL_FROM, AP_EMAIL_TOKEN,
+            # AP_OWNER_EMAIL, AP_EMAIL_FROM, AP_EMAIL_TOKEN, AP_EMAIL_PROVIDER
+            # and the AP_SMTP_* settings (provider defaults to postmark),
             # AP_OWNER_DEFAULT_CHANNEL, AP_PAGES_BASE_URL. See
             # gateway-env.example.yaml.
             - secretRef:

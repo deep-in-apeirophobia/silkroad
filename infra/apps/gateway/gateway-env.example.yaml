@@ -9,8 +9,8 @@
 #
 # then uncomment "- gateway-env.enc.yaml" in kustomization.yaml.
 #
-# AP_DB_PATH, AP_EMAIL_PROVIDER and the AP_S3_* settings are set in
-# deployment.yaml, not here; the S3 keys come from Secret garage-credentials.
+# AP_DB_PATH and the AP_S3_* settings are set in deployment.yaml, not here;
+# the S3 keys come from Secret garage-credentials.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -25,7 +25,14 @@ stringData:
   AP_TELEGRAM_BOT_TOKEN: "REPLACE_ME"
   AP_OWNER_EMAIL: "REPLACE_ME"
   AP_EMAIL_FROM: "REPLACE_ME"
+  # Postmark server token (the default provider), or the SMTP password.
   AP_EMAIL_TOKEN: "REPLACE_ME"
+  # For an SMTP submission server instead of Postmark, also set these three.
+  # Port 465 uses implicit TLS; any other port requires STARTTLS. The user
+  # name defaults to the address in AP_EMAIL_FROM (AP_SMTP_USERNAME).
+  # AP_EMAIL_PROVIDER: "smtp"
+  # AP_SMTP_HOST: "smtp.protonmail.ch"
+  # AP_SMTP_PORT: "587"
   # Public base of page URLs: https://pages.<tailnet>.ts.net, where <tailnet>
   # is your tailnet's DNS name (Tailscale admin console, DNS page).
   AP_PAGES_BASE_URL: "https://pages.REPLACE_ME_TAILNET.ts.net"
