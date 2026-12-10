@@ -850,7 +850,8 @@ cd -
   Store the admin key in your password manager; it is never stored anywhere
   else.
 - **OWNER** Get the Telegram bot token from @BotFather and your chat ID, and a
-  Postmark server token with a verified sender for `AP_EMAIL_FROM`.
+  Postmark server token with a verified sender for `AP_EMAIL_FROM`, or an
+  SMTP submission password (`AP_EMAIL_PROVIDER: smtp`, `AP_SMTP_HOST`).
 - Uncomment `- operator-oauth.enc.yaml` in
   `infrastructure/controllers/tailscale-operator/kustomization.yaml`,
   `- gateway-env.enc.yaml` in `apps/gateway/kustomization.yaml` and
