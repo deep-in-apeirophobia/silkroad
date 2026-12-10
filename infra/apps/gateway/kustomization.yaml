@@ -11,7 +11,7 @@ resources:
   - tailnet-ingress.yaml
   # Gateway environment Secret, SOPS-encrypted by the owner (infra/README.md,
   # "Create the encrypted secrets"). Uncomment once the file exists.
-  # - gateway-env.enc.yaml
+  - gateway-env.enc.yaml
   # Step 4 settings (gateway-services.example.yaml). Optional for the
   # Deployment; uncomment once the file exists.
   # - gateway-services.enc.yaml
