@@ -6,4 +6,4 @@ resources:
   - helmrelease.yaml
   # The OAuth client Secret, SOPS-encrypted by the owner (infra/README.md,
   # "Create the encrypted secrets"). Uncomment once the file exists.
-  # - operator-oauth.enc.yaml
+  - operator-oauth.enc.yaml

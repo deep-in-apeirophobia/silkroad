@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: gateway-env
+    namespace: agent-platform
+type: Opaque
+stringData:
+    AP_ADMIN_KEY_HASH: ENC[AES256_GCM,data:nXLVzbOMCgB/OBt0XeP2XmlW14NsTPSboNjd9zcFT2mHuJawmYUbCRNEw+/r+zX99S9qNnByFMe7rpFkU8/MNA==,iv:UFpcqD3nidjSzZBBb4fXmVwPUJs1Zw6Ngv6FklNI3SU=,tag:Ry5iPugnE4M9oROwEgxopA==,type:str]
+    AP_OWNER_DEFAULT_CHANNEL: ENC[AES256_GCM,data:CwWh9CHiOnE=,iv:vHuDYEhGCDDMVFkD7wTejZHAxyp+VmnA+ywgpmZIdZ0=,tag:7XiOzc7FoxITBqcLbEJg4A==,type:str]
+    AP_OWNER_TELEGRAM_CHAT_ID: ENC[AES256_GCM,data:gaPbuNr89EPA,iv:Yk8+8Lt/CTQtt/G2yLc+7m/VMerN2033cknd6qVjaRY=,tag:3+VjqTD730GmJIFqxln35w==,type:str]
+    AP_TELEGRAM_BOT_TOKEN: ENC[AES256_GCM,data:okvadExJ+xirbOvrrDoiOHilq7nM6ac+EmMtcw9TPQzvEraLicosN5I/JRIe7w==,iv:oTWHbEXE22DEQQBZXnLT3rCwnSM99GUzqeafyrekJv0=,tag:+oJJJ1RWZQm5AWLFMqjd2g==,type:str]
+    AP_OWNER_EMAIL: ENC[AES256_GCM,data:uA0qskR7jA5Gucoi,iv:8riqxnmta/3r8S0yWXMBEiYWrpq0DC4pyhgu3+JcUWw=,tag:qi/rYHCk1n71ipg8lcV78A==,type:str]
+    AP_PAGES_BASE_URL: ENC[AES256_GCM,data:t/JDmVRl0ijmKZDHNr9fxXkmX923TmHECyhChx6YcA==,iv:eu4n0l4XSZwi6ACQFlRutZ82YJQt1b/XtCwG1c2CyB0=,tag:KtJH1QFLjy9Ha66XOrlmZg==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBuVTNwbjlObDNFak82MFkw
+            WHdqRTM4aTNXdmh0NU1kL0xwMXpKbFA2dGtBCkFXM0dyM09VOTBHVmxLNzRNdklD
+            WXlnZkVzemlFd0lQMVhzN3BoMEZTVzgKLS0tICtkMnNoVC9QNElodlU1SVVaa081
+            Sm5YekZrNkhrdmNjRy9NL2l4RUQyajQKPPxXPloYw95inRY4Qw4LQw6M9IaEk2YH
+            3I/AKIIQVlcWWKta5JD6xXKrE43e3A9yujuh3+3haKoOs4uxnLoCHQ==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1ntqk2s76xcdde8tnnpu46rycg5sml4jy2etrulns380z00wmsglqk40ydf
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-10T11:12:53Z"
+    mac: ENC[AES256_GCM,data:lzaItgeDN7jxKlcN761dLn0TKEh59QbIvdzZSesynT4nw0q1wQCXFc4M9zVqzPwXfj0BhMeUuznuVE38xtv4G3B1/hFUQjCLxAcSvXI2Lr5+rRJfxtsjHaiuEA/nkGVZ59v/EqEjgm7kFO+URsISDNZjBlW+E1tuTpWTdejOmL4=,iv:1dA1Mk6Y6WqHLF3wFcmmooNHxqsbmYz4uNZwGpzgcTs=,tag:XPDI7+8b6RKw17X+aSiubg==,type:str]
+    version: 3.13.3

@@ -12,6 +12,16 @@ metadata:
   name: services-platform
   namespace: flux-system
 spec:
+  # Suspended on france01. This server already has a HelmChartConfig
+  # kube-system/traefik, written by k3s from
+  # /var/lib/rancher/k3s/server/manifests/traefik-config.yaml (the owner's
+  # Traefik image pin and ports). services/traefik-tailnet.yaml defines the
+  # same object, so applying it would drop those values and Flux and k3s
+  # would overwrite each other. Before step 14: merge the two (for example
+  # add the "tailnet" port to the file on the node and remove the
+  # HelmChartConfig from services/traefik-tailnet.yaml), then delete this
+  # line. See infra/README.md, "This deployment: france01".
+  suspend: true
   dependsOn:
     - name: infra-configs
   interval: 10m

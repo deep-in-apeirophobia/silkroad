@@ -71,4 +71,4 @@ spec:
               - 224.0.0.0/4
               - 240.0.0.0/4
               # OWNER: the node's public IPv4 address, e.g. 203.0.113.7/32.
-              - REPLACE_ME_NODE_PUBLIC_IP/32
+              - 185.216.26.125/32

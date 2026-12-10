@@ -15,4 +15,4 @@ images:
   # digest with `digest:`.
   - name: pages
     newName: ghcr.io/deep-in-apeirophobia/silkroad-pages
-    newTag: REPLACE_ME_COMMIT_SHA
+    newTag: 097ac05883d33874fd1105a0d08f9f5e95da1e96

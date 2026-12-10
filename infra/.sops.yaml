@@ -11,4 +11,4 @@
 creation_rules:
   - path_regex: \.enc\.yaml$
     encrypted_regex: ^(data|stringData)$
-    age: REPLACE_ME_WITH_OWNER_AGE_PUBLIC_KEY
+    age: age1ntqk2s76xcdde8tnnpu46rycg5sml4jy2etrulns380z00wmsglqk40ydf
