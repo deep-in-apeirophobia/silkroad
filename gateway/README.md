@@ -2,7 +2,7 @@
 
 The agent-platform comms gateway: authenticates agents, enforces
 default-deny messaging grants, sends outbound messages via Telegram and
-email (Postmark), takes page publishes and artifact uploads, which it
+email (Postmark or SMTP), takes page publishes and artifact uploads, which it
 stores in S3 (Garage), and deploys agent services by committing Flux
 HelmReleases to the services repository. Metadata lives in one SQLite
 file. The HTTP API is specified in
@@ -79,8 +79,11 @@ rotate it, change the env var and restart. Keys created through
 | `AP_SA_AUTH` | `auto` | ServiceAccount auth: `auto` (on when in a pod), `on`, `off` |
 | `AP_TELEGRAM_BOT_TOKEN` | none | enables the `telegram` channel |
 | `AP_OWNER_TELEGRAM_CHAT_ID` | none | owner's Telegram chat id |
-| `AP_EMAIL_PROVIDER` | `postmark` | only `postmark` is implemented |
-| `AP_EMAIL_TOKEN` | none | Postmark server token; enables the `email` channel |
+| `AP_EMAIL_PROVIDER` | `postmark` | `postmark` or `smtp` |
+| `AP_EMAIL_TOKEN` | none | Postmark server token, or the SMTP password; enables the `email` channel |
+| `AP_SMTP_HOST` | none | SMTP submission server, e.g. `smtp.protonmail.ch` (required with `smtp`) |
+| `AP_SMTP_PORT` | `587` | `465` uses implicit TLS; every other port requires STARTTLS and refuses a server without it |
+| `AP_SMTP_USERNAME` | the address in `AP_EMAIL_FROM` | SMTP user name (AUTH PLAIN) |
 | `AP_EMAIL_FROM` | none | sender, e.g. `Agents <agents@example.com>` (required with a token) |
 | `AP_OWNER_EMAIL` | none | owner's email address |
 | `AP_OWNER_DEFAULT_CHANNEL` | first of telegram, email that has an owner address | channel used when a request omits `channel` |
@@ -249,7 +252,7 @@ added without a viewer test sample.
 ```
 cmd/gateway         main, env config, `hash-key`
 internal/auth       API keys, TokenReview client, Authenticator
-internal/provider   Provider interface, Telegram, Postmark
+internal/provider   Provider interface, Telegram, Postmark, SMTP
 internal/server     HTTP handlers, grant rule, idempotency, retry sender,
                     page publish (tarball.go is the archive reader), sweep,
                     artifacts, services and secrets

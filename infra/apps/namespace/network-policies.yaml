@@ -5,7 +5,7 @@
 # A new workload in this namespace needs its own allow policy.
 #
 # Egress is not restricted here: the gateway needs the Kubernetes API, DNS,
-# Telegram and Postmark.
+# Telegram and the email provider (Postmark over HTTPS, or SMTP).
 #
 # kube-router always accepts traffic from the pod's own node, so kubelet
 # probes keep working under the default deny.

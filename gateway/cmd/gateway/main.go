@@ -80,6 +80,9 @@ type config struct {
 	emailProvider  string
 	emailToken     string
 	emailFrom      string
+	smtpHost       string
+	smtpPort       string
+	smtpUsername   string
 	ownerEmail     string
 	defaultChannel string
 
@@ -120,6 +123,9 @@ func loadConfig() config {
 		emailProvider:  get("AP_EMAIL_PROVIDER", "postmark"),
 		emailToken:     get("AP_EMAIL_TOKEN", ""),
 		emailFrom:      get("AP_EMAIL_FROM", ""),
+		smtpHost:       get("AP_SMTP_HOST", ""),
+		smtpPort:       get("AP_SMTP_PORT", "587"),
+		smtpUsername:   get("AP_SMTP_USERNAME", ""),
 		ownerEmail:     get("AP_OWNER_EMAIL", ""),
 		defaultChannel: get("AP_OWNER_DEFAULT_CHANNEL", ""),
 
@@ -175,15 +181,31 @@ func run(log *slog.Logger) error {
 		}
 	}
 	if cfg.emailToken != "" {
+		// A display name is fine here: "Agents <agents@example.com>".
+		from, err := mail.ParseAddress(cfg.emailFrom)
+		if err != nil {
+			return fmt.Errorf("AP_EMAIL_FROM %q: %w", cfg.emailFrom, err)
+		}
 		switch cfg.emailProvider {
 		case "postmark":
-			// A display name is fine here: "Agents <agents@example.com>".
-			if _, err := mail.ParseAddress(cfg.emailFrom); err != nil {
-				return fmt.Errorf("AP_EMAIL_FROM %q: %w", cfg.emailFrom, err)
-			}
 			providers.Add(provider.NewPostmark(cfg.emailToken, cfg.emailFrom))
+		case "smtp":
+			// AP_EMAIL_TOKEN is the SMTP password. Submission servers
+			// commonly take the sender address as the user name.
+			user := cfg.smtpUsername
+			if user == "" {
+				user = from.Address
+			}
+			if cfg.smtpHost == "" {
+				return errors.New("AP_EMAIL_PROVIDER=smtp needs AP_SMTP_HOST")
+			}
+			smtp, err := provider.NewSMTP(cfg.smtpHost, cfg.smtpPort, user, cfg.emailToken, cfg.emailFrom)
+			if err != nil {
+				return fmt.Errorf("AP_SMTP_HOST/AP_SMTP_PORT: %w", err)
+			}
+			providers.Add(smtp)
 		default:
-			return fmt.Errorf("AP_EMAIL_PROVIDER %q is not supported (want postmark)", cfg.emailProvider)
+			return fmt.Errorf("AP_EMAIL_PROVIDER %q is not supported (want postmark or smtp)", cfg.emailProvider)
 		}
 		if cfg.ownerEmail != "" {
 			addr, err := provider.NormalizeEmail(cfg.ownerEmail)
