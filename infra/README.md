@@ -769,7 +769,7 @@ years old, with Traefik on public 80/443, cert-manager, `portfolio`
 | `services-platform` applies as soon as its placeholders are set | `suspend: true` in `clusters/main/services.yaml` | Its HelmChartConfig `kube-system/traefik` would replace the owner's (see below). `observability-services` waits on it |
 | The panel waits for owner values | `panel-env` sets `PANEL_PUBLIC_ADDR: ""`, so only the tailnet listener runs | Without the Secret the panel pod cannot start, `apps` (`wait: true`) never becomes Ready, and `agents` and `observability` wait on `apps` |
 | Step 13, agent Secrets exist before the environments start | `agent-model` and `agent-github` are referenced with `optional: true`; neither exists yet | The environments start and can be paired without them. Add the Secrets later, or sign the provider in from T3 on `cluster-main` |
-| Email through Postmark | Telegram only for now. `hello-world-nginx` was removed on 2026-12-10 at the owner's request | The owner will use Proton SMTP (`AP_EMAIL_PROVIDER: smtp`); the token is not in `gateway-env` yet |
+| Email through Postmark | Proton SMTP: `AP_EMAIL_PROVIDER: smtp`, `smtp.protonmail.ch:587`, token in `gateway-env` | The owner's mail for `atrin.dev` is on Proton. `hello-world-nginx` was removed on 2026-12-10 at the owner's request |
 
 **User namespace.** Without `hostUsers: false`, uid 1000 in the
 `cluster-untrusted` container is uid 1000 on the node. A container escape
