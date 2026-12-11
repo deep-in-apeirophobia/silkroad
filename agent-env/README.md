@@ -17,7 +17,7 @@ tools are the rest. Idle memory is about 210 MiB.
 | `Dockerfile` | Multi-stage build. Downloads are pinned by version and checksum. |
 | `Dockerfile.dockerignore` | Limits the root build context to what the image uses. |
 | `entrypoint.sh` | Prepares `/data`, installs the skill, starts `t3 serve` with pairing secrets removed from its output. |
-| `settings.json` | T3 server settings seeded on first start: worktree cleanup. |
+| `settings.json` | T3 server settings seeded on first start: worktree cleanup, linked environments on. |
 
 ## Build
 

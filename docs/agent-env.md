@@ -269,6 +269,14 @@ Not used, and why:
   in that file logs `failed to parse settings.json, using defaults`; the
   seeded file loads without the warning. That the rules then remove a real
   worktree was not tested.
+- The seed also sets `linkedEnvironmentsEnabled: true` (T3's Labs setting,
+  off by default), so the owner's T3 can link either environment. Without it
+  T3 refuses with "Linked environments is off on that machine". It is in the
+  seed because `cluster-untrusted` loses a hand-made change at every weekly
+  recreation. Checked on T3 0.1.15 in both environments: with the key set by
+  hand the settings file loads without a parse warning. Whether a link lets
+  the linked side start work on the owner's machine is not documented and
+  was not tested; unlink `cluster-untrusted` if that matters to you.
 - `cluster-untrusted` is recreated weekly: the pod and its `/data` volume are
   deleted and recreated. Its pairing does not survive (see
   [Linking](#linking)); the owner re-pairs after each recreate. Its
