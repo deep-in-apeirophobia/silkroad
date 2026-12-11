@@ -6,7 +6,8 @@ description: Use the `ap` CLI to message the owner (blocked, finished, need a de
 # ap
 
 `ap` is the agent-platform CLI. It talks to the comms gateway, which holds all
-provider credentials. Auth is automatic: `AP_API_KEY` outside the cluster, the
+provider credentials. Auth is automatic: `AP_API_KEY` (from the environment or
+`~/.config/agent-platform/ap.env`) outside the cluster, the
 mounted ServiceAccount token inside. Pass `--json` to any command and parse the
 result; `ap help` lists every command.
 

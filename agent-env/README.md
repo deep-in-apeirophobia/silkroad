@@ -155,6 +155,7 @@ kubectl -n agents-main exec t3-0 -- t3 auth session revoke <id>
 - Clone repositories into `/data/repos` and add them as projects in T3, or
   in the pod with `t3 project add /data/repos/<name>`. Worktrees go to
   `/data/t3/worktrees`.
-- `ap` needs no setup in the cluster. Outside it, set `AP_API_KEY`.
+- `ap` needs no setup in the cluster. Outside it, set `AP_API_KEY`, or see
+  "ap on a workstation" in the top-level README.
 - Logs: `kubectl logs`. T3's own detailed logs are under
   `/data/t3/userdata/logs/`.
