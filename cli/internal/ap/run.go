@@ -99,6 +99,9 @@ Environment:
   AP_GATEWAY_URL    gateway URL (default ` + DefaultGatewayURL + `)
   AP_API_KEY        API key, used outside the cluster
   AP_SA_TOKEN_FILE  ServiceAccount token file (default ` + DefaultSATokenFile + `)
+  AP_CONFIG_FILE    config file (default ~/.config/agent-platform/ap.env): lines
+                    AP_GATEWAY_URL=... and AP_API_KEY=..., used when the
+                    environment does not set them; mode 0600
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 authentication, 4 permission denied
 (owner action required; do not retry), 5 deployed service failed (fix it and

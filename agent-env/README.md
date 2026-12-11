@@ -17,7 +17,7 @@ tools are the rest. Idle memory is about 210 MiB.
 | `Dockerfile` | Multi-stage build. Downloads are pinned by version and checksum. |
 | `Dockerfile.dockerignore` | Limits the root build context to what the image uses. |
 | `entrypoint.sh` | Prepares `/data`, installs the skill, starts `t3 serve` with pairing secrets removed from its output. |
-| `settings.json` | T3 server settings seeded on first start: worktree cleanup. |
+| `settings.json` | T3 server settings seeded on first start: worktree cleanup, linked environments on. |
 
 ## Build
 
@@ -155,6 +155,7 @@ kubectl -n agents-main exec t3-0 -- t3 auth session revoke <id>
 - Clone repositories into `/data/repos` and add them as projects in T3, or
   in the pod with `t3 project add /data/repos/<name>`. Worktrees go to
   `/data/t3/worktrees`.
-- `ap` needs no setup in the cluster. Outside it, set `AP_API_KEY`.
+- `ap` needs no setup in the cluster. Outside it, set `AP_API_KEY`, or see
+  "ap on a workstation" in the top-level README.
 - Logs: `kubectl logs`. T3's own detailed logs are under
   `/data/t3/userdata/logs/`.

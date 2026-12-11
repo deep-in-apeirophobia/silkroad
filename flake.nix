@@ -23,6 +23,12 @@
             subPackages = [ "cmd/ap" ];
             env.CGO_ENABLED = "0";
             ldflags = [ "-s" "-w" ];
+            # The agent skill ships with the CLI, so one package installs
+            # both (see "ap on a workstation" in README.md).
+            postInstall = ''
+              mkdir -p $out/share/agent-platform/skills
+              cp -r ${./skill/ap} $out/share/agent-platform/skills/ap
+            '';
             meta = {
               description = "agent-platform command-line tool";
               mainProgram = "ap";
@@ -64,6 +70,49 @@
 
       # buildGoModule runs `go test` in its check phase, so this runs the CLI tests.
       checks = forAllSystems (pkgs: { ap = self.packages.${pkgs.stdenv.hostPlatform.system}.ap; });
+
+      # Home Manager module: installs ap, links its skill into Claude Code's
+      # user skills, and sets the gateway URL. The API key is not managed
+      # here (it must stay out of the Nix store): put AP_API_KEY=... in
+      # ~/.config/agent-platform/ap.env, mode 0600.
+      homeManagerModules.default = { config, lib, pkgs, ... }:
+        let
+          cfg = config.programs.ap;
+          base = self.packages.${pkgs.stdenv.hostPlatform.system}.ap;
+          wrapped =
+            if cfg.gatewayUrl == null then base
+            else pkgs.symlinkJoin {
+              name = "ap-${base.version}";
+              paths = [ base ];
+              nativeBuildInputs = [ pkgs.makeWrapper ];
+              postBuild = ''
+                wrapProgram $out/bin/ap --set-default AP_GATEWAY_URL ${lib.escapeShellArg cfg.gatewayUrl}
+              '';
+              meta.mainProgram = "ap";
+            };
+        in
+        {
+          options.programs.ap = {
+            enable = lib.mkEnableOption "the agent-platform ap CLI";
+            gatewayUrl = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              example = "https://gateway.tail1234.ts.net";
+              description = "Gateway URL used when AP_GATEWAY_URL is not set in the environment.";
+            };
+            claudeSkill = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+              description = "Link the ap skill to ~/.claude/skills/ap.";
+            };
+          };
+          config = lib.mkIf cfg.enable {
+            home.packages = [ wrapped ];
+            home.file.".claude/skills/ap" = lib.mkIf cfg.claudeSkill {
+              source = "${base}/share/agent-platform/skills/ap";
+            };
+          };
+        };
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {

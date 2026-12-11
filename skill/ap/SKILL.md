@@ -6,9 +6,45 @@ description: Use the `ap` CLI to message the owner (blocked, finished, need a de
 # ap
 
 `ap` is the agent-platform CLI. It talks to the comms gateway, which holds all
-provider credentials. Auth is automatic: `AP_API_KEY` outside the cluster, the
+provider credentials. Auth is automatic: `AP_API_KEY` (from the environment or
+`~/.config/agent-platform/ap.env`) outside the cluster, the
 mounted ServiceAccount token inside. Pass `--json` to any command and parse the
 result; `ap help` lists every command.
+
+## If `ap` is not on PATH
+
+In the cluster `ap` is always installed. On a workstation it may not be:
+check with `command -v ap`. If it is missing, run it from the flake and
+keep every other instruction here unchanged:
+
+```sh
+nix run github:deep-in-apeirophobia/silkroad#ap -- whoami --json
+```
+
+Everything after `--` is passed to `ap`. The first run builds the CLI; later
+runs start from the Nix store. For several calls in one task, build once and
+reuse the path:
+
+```sh
+AP="$(nix build --no-link --print-out-paths github:deep-in-apeirophobia/silkroad#ap)/bin/ap"
+"$AP" notify --json "Finished: the report is published."
+```
+
+To put `ap` on PATH for one project only, without installing it:
+
+- A project with a flake: add the input
+  `silkroad.url = "github:deep-in-apeirophobia/silkroad";` and
+  `inputs.silkroad.packages.${system}.ap` to the dev shell's `packages`.
+  With direnv, `use flake` in `.envrc` then loads it.
+- A project without a flake: one line in `.envrc`, then `direnv allow`:
+
+  ```sh
+  PATH_add "$(nix build --no-link --print-out-paths github:deep-in-apeirophobia/silkroad#ap)/bin"
+  ```
+
+Do not edit the owner's shell profile or install into their Nix profile for
+this. If `ap whoami` reports no credentials, ask the owner for an API key in
+`~/.config/agent-platform/ap.env`; do not guess one or use another identity's.
 
 ## Message the owner
 

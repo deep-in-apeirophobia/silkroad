@@ -8,5 +8,6 @@
     "worktreeUnchanged": true,
     "browserArtifactsAfterDays": 14,
     "logsAfterDays": 14
-  }
+  },
+  "linkedEnvironmentsEnabled": true
 }
