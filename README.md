@@ -45,7 +45,9 @@ carries the CLI and the skill (`share/agent-platform/skills/ap`).
    };
    ```
 
-   An agent can also run it without installing:
-   `nix run github:deep-in-apeirophobia/silkroad#ap -- whoami`.
+   To leave PATH alone, install only the skill (copy `skill/ap` to
+   `~/.claude/skills/ap`). It tells agents how to run `ap` with
+   `nix run github:deep-in-apeirophobia/silkroad#ap -- ...`, or through a
+   project's flake dev shell or `.envrc`.
 
 4. Check: `ap whoami` prints the identity and `auth: api_key`.
