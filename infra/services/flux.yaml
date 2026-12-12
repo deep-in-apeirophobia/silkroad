@@ -31,15 +31,15 @@ metadata:
   name: services
   namespace: flux-system
 spec:
-  # OWNER: https://github.com/<owner>/<services repository>, the repository
-  # the gateway writes (AP_SERVICES_REPO).
-  url: https://github.com/REPLACE_ME_GITHUB_OWNER/REPLACE_ME_SERVICES_REPO
+  # The repository the gateway writes (AP_SERVICES_REPO). Private, read over
+  # SSH with a read-only deploy key.
+  url: ssh://git@github.com/deep-in-apeirophobia/silkroad-services
   ref:
     branch: main
   interval: 10m
   timeout: 60s
-  # Read-only token (services-repo-auth.example.yaml). Remove secretRef if
-  # the repository is public.
+  # Read-only deploy key and GitHub's host keys (identity, identity.pub,
+  # known_hosts in services-repo-auth.enc.yaml).
   secretRef:
     name: services-repo-auth
   ignore: |

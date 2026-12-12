@@ -100,11 +100,11 @@ spec:
         && type(object.spec.values.name) == string
         && object.spec.values.name == object.metadata.name
       message: "spec.values.name must equal metadata.name"
-    # OWNER: the same prefixes as the gateway's AP_IMAGE_ALLOW. Until the
-    # placeholder is replaced, every deploy is refused (fail closed).
+    # The same prefixes as the gateway's AP_IMAGE_ALLOW. Every other image is
+    # refused.
     - expression: >-
         has(object.spec.values.image) && type(object.spec.values.image) == string
-        && ['ghcr.io/REPLACE_ME_GITHUB_OWNER/'].exists(p, object.spec.values.image.startsWith(p))
+        && ['ghcr.io/deep-in-apeirophobia/', 'ghcr.io/hookgrab/'].exists(p, object.spec.values.image.startsWith(p))
       message: "spec.values.image is not under an allowed prefix (AP_IMAGE_ALLOW, infra/services/admission-policies.yaml)"
 ---
 apiVersion: admissionregistration.k8s.io/v1

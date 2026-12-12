@@ -8,6 +8,9 @@
 #
 # and uncomment "- services-repo-auth.enc.yaml" in kustomization.yaml. If the
 # repository is public, skip this and remove secretRef from flux.yaml.
+#
+# france01 uses an ssh:// URL instead, so its Secret holds a read-only deploy
+# key: identity, identity.pub and known_hosts (github.com's host keys).
 apiVersion: v1
 kind: Secret
 metadata:

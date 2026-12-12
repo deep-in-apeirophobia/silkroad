@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: postgres-admin
+    namespace: agent-platform
+type: Opaque
+stringData:
+    POSTGRES_PASSWORD: ENC[AES256_GCM,data:UQ1eZ4f1HhcaEfzUur++xLajVc/vu1hgFwCXDEgJnCHPqw5JDsCQ3Chv0goeZv+B,iv:z6lemPBZVw2aSGYKc3lzoJM2iCxmE4imfg3W9hjk4GI=,tag:u2Yt28r6daYNNse/Ya8lhQ==,type:str]
+    AP_POSTGRES_ADMIN_URL: ENC[AES256_GCM,data:cLtcuFDqZBoQPBtWtRA7wJVGTtonS4k9NitQb1bxwa6TDZzw5WFDOa2B+lZcjQYz/aV5uwBpkQLchLSQ/qhGidEKW9BUpHHrm2Hh/OEjCTrxecXDI4lELgXkScnP6Z26yr+nULbeI/8al54zE+ORrnNWv/Z7GnVb/P9x/YGqNgwjw6LRGs3CbSx2nDE=,iv:jEW2rBQ6JoN0uIldgpt3kTlRRr+wYJ5PolKPpZB8qCM=,tag:55vMyOAGFqvrX6QrVfQGGg==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBHY2pxN09pZENTd0dJelU0
+            dFJWOHBZbENJYkp3UmNpTEFFaUxLOHhNV0dZCnl3S3NjNHptOUNidS9TT1d0L3NN
+            NjVoWVNCdXVrLy9GcGlQbHJGczlFaXMKLS0tIGFYUFVsMmFTVVpDM3B1UTl2SjRa
+            WmVtUHNaQnUyU1ZDWkl1UXFwTzQ2ZmcKXF0SpG+17Yo5p/mwHtzDNYw/H0DiGzOg
+            OBS9epxnfayzFg2cbhdd2qPdMSVMYLXV5WVeBcyJmIEKdYk1TN7o9A==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1ntqk2s76xcdde8tnnpu46rycg5sml4jy2etrulns380z00wmsglqk40ydf
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-12T12:58:50Z"
+    mac: ENC[AES256_GCM,data:AQjRrGrx2uNeWWUnXUYatRmcMA1xYlo1PEP9K3i8E60TvOa/dngI11vkoBvdPFpoaHbyNGnfUcNku3fbwhuW+ghwOF5ac6HLlwMG6WO8IhOpK6cgwzgGLTahURrRZvMW0QH72EywcInv9PhrX5mNDQXvTKecFyILTBeGxOcVdzo=,iv:bm/u0MGTHdmK7LVjBKLp7dKtlFFw3jG7fHXbnDpAOuc=,tag:JVObbop0D1rw0uQg8Y9Vwg==,type:str]
+    version: 3.13.3

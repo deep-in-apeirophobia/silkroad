@@ -15,24 +15,13 @@
 # opened for Cloudflare in step 5. validate.sh renders the pinned Traefik
 # chart with these values and checks that.
 #
-# k3s merges this into its own HelmChart kube-system/traefik (k3s v1.36.7+k3s1
-# ships Traefik chart 40.1.0, Traefik v3.7). Applying it makes k3s re-run the
-# Traefik install (a short restart).
-apiVersion: helm.cattle.io/v1
-kind: HelmChartConfig
-metadata:
-  name: traefik
-  namespace: kube-system
-spec:
-  valuesContent: |-
-    ports:
-      tailnet:
-        port: 8100
-        expose:
-          default: false
-        exposedPort: 8100
-        protocol: TCP
----
+# The entry point itself is NOT defined here on france01. This server already
+# has a HelmChartConfig kube-system/traefik, written by k3s from
+# /var/lib/rancher/k3s/server/manifests/traefik-config.yaml (Traefik image pin,
+# web and websecure ports). Two owners of one object would overwrite each
+# other, so the "tailnet" port lives in that file. traefik-node-config.yaml
+# beside this file is a copy of it: validate.sh renders the Traefik chart from
+# the copy, and it is not applied. Change both together.
 # Cluster-internal Service for the "tailnet" entry point only.
 apiVersion: v1
 kind: Service

@@ -100,9 +100,13 @@ echo "# applying infra/services (owner placeholders filled with test values)"
 kubectl create namespace agent-platform >/dev/null
 render "$INFRA/services" \
   | sed -e 's#REPLACE_ME_NODE_PUBLIC_IP/32#203.0.113.7/32#' -e 's#REPLACE_ME_GITHUB_OWNER#owner#g' \
+        -e "/spec.values.image.startsWith(p)/s#\\[[^]]*\\]#['ghcr.io/owner/']#" \
   > "$work/services.yaml"
-# k3s-only kind (HelmChartConfig) has no CRD here.
+# The second expression swaps the deployment's allowed image prefixes for the
+# test's one. k3s-only kind (HelmChartConfig) has no CRD here, and a
+# SOPS-encrypted Secret cannot be applied without Flux's decryption.
 kubectl apply --server-side -f "$work/services.yaml" 2>&1 | grep -v 'no matches for kind "HelmChartConfig"' \
+  | grep -v '\.sops: field not declared in schema' \
   | grep -iE 'error|denied|forbidden' && { echo "applying infra/services failed"; exit 1; }
 for _ in $(seq 1 20); do   # policies take a moment to become active
   kubectl get validatingadmissionpolicies.admissionregistration.k8s.io agent-platform-services-helmreleases \

@@ -1,0 +1,35 @@
+# REFERENCE COPY. Not in kustomization.yaml and never applied by Flux.
+#
+# The content of /var/lib/rancher/k3s/server/manifests/traefik-config.yaml on
+# france01, which k3s applies as HelmChartConfig kube-system/traefik. It
+# carries the owner's Traefik image pin and ports, plus the "tailnet" entry
+# point for agent services (traefik-tailnet.yaml). validate.sh renders the
+# pinned Traefik chart with these values and checks that "tailnet" has no
+# hostPort and is not on the LoadBalancer Service. Changing the file on the
+# node makes k3s re-run the Traefik install (a short restart).
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    # Pinned above the k3s-bundled 3.7.13 for the CVE fixes in 3.7.14-3.7.16 (2026-10-22).
+    # Remove this image block once k3s bundles >= 3.7.16, or it will hold traefik back.
+    image:
+      tag: "3.7.16"
+    ports:
+      web:
+        port: 8000
+        exposedPort: 80
+      websecure:
+        port: 8443
+        exposedPort: 443
+      # Agent services (https://svc.<tailnet>.ts.net). Cluster-internal only:
+      # not on the LoadBalancer Service, no hostPort.
+      tailnet:
+        port: 8100
+        expose:
+          default: false
+        exposedPort: 8100
+        protocol: TCP
