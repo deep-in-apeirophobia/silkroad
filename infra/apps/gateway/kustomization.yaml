@@ -14,7 +14,7 @@ resources:
   - gateway-env.enc.yaml
   # Step 4 settings (gateway-services.example.yaml). Optional for the
   # Deployment; uncomment once the file exists.
-  # - gateway-services.enc.yaml
+  - gateway-services.enc.yaml
 labels:
   - pairs:
       app.kubernetes.io/part-of: agent-platform

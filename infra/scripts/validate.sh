@@ -747,8 +747,17 @@ step "step 4: Traefik chart ${S4_TRAEFIK_CHART_VERSION} with the tailnet entry p
 # k3s v1.36.7+k3s1 ships Rancher's repackage traefik-40.1.8+up40.1.0 (from
 # k3s's manifests/traefik.yaml). Render upstream 40.1.0 with k3s's values and
 # the HelmChartConfig's.
-yq -r '.spec.valuesContent' <(jq -c -s '.[] | select(.kind == "HelmChartConfig" and .metadata.name == "traefik")' "$S") \
-  > "$s4/traefik-ours.yaml"
+# On france01 the HelmChartConfig is a file on the node, copied in
+# services/traefik-node-config.yaml (not applied by Flux).
+yaml_to_json < "$INFRA/services/traefik-node-config.yaml" \
+  | jq -r 'select(.kind == "HelmChartConfig" and .metadata.name == "traefik") | .spec.valuesContent' \
+  | yq 'del(.image)' > "$s4/traefik-ours.yaml"
+# (The image pin is dropped for the render: upstream chart 40.1.0 refuses a
+# Traefik newer than 3.7.1, k3s's repackage does not, and the tag does not
+# change which ports are published.)
+if jq -e -s 'any(.[]; .kind == "HelmChartConfig")' "$S" >/dev/null; then
+  echo "FAIL  infra/services renders a HelmChartConfig: k3s owns kube-system/traefik on this node"; fail=1
+fi
 cat > "$s4/traefik-k3s.yaml" <<'EOF'
 # The values k3s v1.36.7+k3s1 sets (manifests/traefik.yaml), minus image and
 # registry overrides.

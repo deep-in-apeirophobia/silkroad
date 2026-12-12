@@ -19,6 +19,6 @@ resources:
   - postgres
   # Owner-created, SOPS-encrypted (infra/README.md, step 14). Uncomment each
   # once the file exists.
-  # - services-repo-auth.enc.yaml
-  # - services-receiver-token.enc.yaml
+  - services-repo-auth.enc.yaml
+  - services-receiver-token.enc.yaml
   # - ghcr-pull.enc.yaml

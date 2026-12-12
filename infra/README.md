@@ -766,7 +766,8 @@ years old, with Traefik on public 80/443, cert-manager, `portfolio`
 | k3s from the `stable` channel | `v1.36.7+k3s1`, the newest v1.36 patch. `stable` is v1.37.3 | This repo was validated and tested on 1.36 |
 | Step 9, `flux bootstrap github` with a personal access token | `clusters/main/flux-system/` is committed by pull request (`flux install --version=v2.10.1 --export`, plus a GitRepository over HTTPS without a Secret) and applied with `kubectl apply -k` | The repository is public, so Flux needs no credential, and nothing pushes to `main` directly |
 | `hostUsers: false` on `cluster-untrusted` | Removed | Kernel 5.15 has no idmapped mounts for overlayfs; the pod cannot start with it. See below |
-| `services-platform` applies as soon as its placeholders are set | `suspend: true` in `clusters/main/services.yaml` | Its HelmChartConfig `kube-system/traefik` would replace the owner's (see below). `observability-services` waits on it |
+| The `tailnet` Traefik entry point comes from `services/traefik-tailnet.yaml` | It is in the node's `traefik-config.yaml`; `services/traefik-node-config.yaml` is a copy for `validate.sh` | k3s already owns HelmChartConfig `kube-system/traefik` on this server (image pin, ports). Two owners would overwrite each other. |
+| Flux reads the services repository over HTTPS with a token | SSH with a read-only deploy key (`services-repo-auth`: `identity`, `identity.pub`, `known_hosts`) | A deploy key is limited to one repository and can be created with `gh`. Fine-grained tokens can only be created in the browser. |
 | The panel waits for owner values | `panel-env` sets `PANEL_PUBLIC_ADDR: ""`, so only the tailnet listener runs | Without the Secret the panel pod cannot start, `apps` (`wait: true`) never becomes Ready, and `agents` and `observability` wait on `apps` |
 | Step 13, agent Secrets exist before the environments start | `agent-model` and `agent-github` are referenced with `optional: true`; neither exists yet | The environments start and can be paired without them. Add the Secrets later, or sign the provider in from T3 on `cluster-main` |
 | Email through Postmark | Proton SMTP: `AP_EMAIL_PROVIDER: smtp`, `smtp.protonmail.ch:587`, token in `gateway-env` | The owner's mail for `atrin.dev` is on Proton. `hello-world-nginx` was removed on 2026-12-10 at the owner's request |
@@ -785,10 +786,16 @@ on the node as HelmChartConfig `kube-system/traefik`. It pins the Traefik
 image to 3.7.16 and sets the `web` and `websecure` ports. Step 4's
 `services/traefik-tailnet.yaml` defines the same object with only the
 `tailnet` port. Applied by Flux, it would remove the pin, and k3s would
-write its own version back at every start. Before step 14, put the `tailnet`
-port into the file on the node, remove the HelmChartConfig from
-`services/traefik-tailnet.yaml`, and take `suspend: true` out of
-`clusters/main/services.yaml`.
+write its own version back at every start. So the `tailnet` port is in the
+file on the node, the HelmChartConfig is gone from
+`services/traefik-tailnet.yaml`, and `services/traefik-node-config.yaml`
+keeps a copy of the node file for `validate.sh`. Change the two together.
+
+**Services (step 14).** Repository `deep-in-apeirophobia/silkroad-services`
+(private). Allowed image prefixes: `ghcr.io/deep-in-apeirophobia/` and
+`ghcr.io/hookgrab/`. Without `platform.ghcr-pull` only public images under
+those prefixes can be pulled, and without `AP_GITHUB_TOKEN` only public
+repositories pass the protected-image check.
 
 **Memory.** Allocatable after the reserves is 7.0 GiB (7346492Ki). The
 existing pods use about 310 MiB (portfolio 170 MiB, cert-manager 55 MiB,
