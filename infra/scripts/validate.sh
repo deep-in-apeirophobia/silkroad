@@ -422,10 +422,12 @@ else
       # Exactly these routes. The query API is the contract
       # (docs/panel-observability.md); the rest is what the two web UIs read.
       ({"http://victoria-metrics-store.observability.svc.cluster.local:8428": [
-         "/api/v1/query", "/api/v1/query_range", "/api/v1/series", "/api/v1/labels",
-         "/api/v1/label/[^/]+/values", "/api/v1/status/buildinfo",
-         "/vmui(/.*)?", "/api/v1/status/(tsdb|top_queries|active_queries|metric_names_stats)",
-         "/(prettify-query|expand-with-exprs)"],
+         "(/prometheus)?/api/v1/query", "(/prometheus)?/api/v1/query_range",
+         "(/prometheus)?/api/v1/series", "(/prometheus)?/api/v1/labels",
+         "(/prometheus)?/api/v1/label/[^/]+/values", "(/prometheus)?/api/v1/status/buildinfo",
+         "/vmui(/.*)?", "/prometheus/vmui/custom-dashboards",
+         "(/prometheus)?/api/v1/status/(tsdb|top_queries|active_queries|metric_names_stats)",
+         "(/prometheus)?/(prettify-query|expand-with-exprs)"],
        "http://victoria-logs-store.observability.svc.cluster.local:9428": [
          "/select/logsql/(query|hits|facets|stats_query|stats_query_range|stream_ids|streams|stream_field_names|stream_field_values|field_names|field_values|tail|query_time_range)",
          "/select/vmui(/.*)?", "/select/(buildinfo|tenant_ids)"]} as $want
