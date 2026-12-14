@@ -117,8 +117,16 @@ are cached for up to five seconds. The sweep removes stale shares.
 
 Public routes are GET/HEAD `/<token>/<path>` with the same relative path
 rules as below, and `/healthz`. All failures return plain `404`. Responses
-set `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex` and
-`Cache-Control: no-store`. Metrics use a separate pod port, 9090.
+set `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`,
+`Cache-Control: no-store`, `Access-Control-Allow-Origin: *` and
+`Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups
+allow-popups-to-escape-sandbox allow-modals allow-downloads; worker-src
+'none'`. The sandbox has no `allow-same-origin`, so every shared page runs in
+an opaque origin: it cannot read or set cookies (none can reach `atrin.dev` or
+its other subdomains), and `localStorage`, `sessionStorage` and IndexedDB
+throw. Pages that need storage do not work when shared. CORS `*` lets the
+opaque origin load its own module scripts, fonts and `fetch()` data. Metrics
+use a separate pod port, 9090.
 
 ## Artifacts
 

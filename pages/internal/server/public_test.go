@@ -44,6 +44,10 @@ func TestPublicHostsAndRevocation(t *testing.T) {
 		if w.Header().Get("Referrer-Policy") != "no-referrer" || w.Header().Get("X-Robots-Tag") != "noindex" || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal(w.Header())
 		}
+		csp := w.Header().Get("Content-Security-Policy")
+		if !strings.HasPrefix(csp, "sandbox ") || strings.Contains(csp, "allow-same-origin") || w.Header().Get("Access-Control-Allow-Origin") != "*" {
+			t.Fatal(w.Header())
+		}
 	}
 	if w := h.do("GET", "/"+testToken); w.Code != 301 || w.Header().Get("Location") != root {
 		t.Fatal(w)
