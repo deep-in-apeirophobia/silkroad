@@ -92,6 +92,9 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   Links last 7 days by default, at most 30, and end sooner if the page expires,
   is deleted or is republished. The owner can find IDs with `ap share list
   [<page>]` and revoke a link with `ap share revoke <id>`.
+- A shared page runs sandboxed in an opaque origin: cookies, `localStorage`,
+  `sessionStorage`, IndexedDB and service workers do not work there. Keep
+  pages you expect to be shared static, with relative paths for their files.
 - A page expires 30 days after its last publish (`--ttl-days 1-30` for less).
   Republishing the same `--name` replaces it and resets the clock. Only the
   owner can keep a page longer (`ap page pin`); if it must outlive 30 days, ask.

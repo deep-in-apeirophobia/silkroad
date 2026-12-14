@@ -47,7 +47,9 @@ hostname. Scrape `/metrics` directly on pod port 9090. Each request must pass
 the signature and expiry checks before the server looks up a share in Garage.
 The share and `current.json` must agree on the generation. The server caches
 each record for up to five seconds, omits request paths from access logs,
-sets `Cache-Control: no-store` and returns plain `404` for all errors. See
+sets `Cache-Control: no-store`, sandboxes every page into an opaque origin
+(CSP `sandbox` without `allow-same-origin`, plus CORS `*` so the page can
+still load its own files) and returns plain `404` for all errors. See
 [the share contract](../docs/pages-api.md#public-shares-step-5).
 
 ## Tailnet serving
