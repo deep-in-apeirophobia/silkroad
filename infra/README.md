@@ -533,7 +533,11 @@ whose label is the only thing `query-gateway-ingress` admits from namespace
 `tailscale`. HTTPS with the tailnet certificate also keeps DNS rebinding out:
 a page in the owner's browser cannot pose as this hostname.
 
-The extra vmauth routes (`query-gateway/auth.yaml`) are the UIs' static
+VMUI loads `/prometheus/vmui/custom-dashboards` and uses `/prometheus`
+as the base for its metrics queries. vmauth accepts the same read-only
+metrics API paths with or without that prefix.
+
+The other vmauth routes (`query-gateway/auth.yaml`) are the UIs' static
 files (`/vmui/...`, `/select/vmui/...`), `/api/v1/status/{tsdb,top_queries,
 active_queries,metric_names_stats}`, `/prettify-query`, `/expand-with-exprs`,
 `/select/{buildinfo,tenant_ids}` and `/select/logsql/query_time_range`. All
