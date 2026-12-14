@@ -289,7 +289,7 @@ func (s *Server) handlePublishPage(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "save page", err)
 		return
 	}
-	if held, err := s.holdGenerations(sctx, name, gen); err != nil {
+	if held, err := s.holdGenerations(sctx, page); err != nil {
 		s.log.Error("list held generations; the sweep will delete old ones", "page", name, "err", err)
 	} else {
 		s.deleteOtherGenerations(sctx, name, append(held, gen)...)
@@ -522,6 +522,9 @@ func (s *Server) SweepPages(ctx context.Context) int {
 	if s.cfg.Pages == nil {
 		return 0
 	}
+	// Before expired pages go: their rows are how a permanent share left
+	// behind by a republish is found.
+	s.sweepHeldShares(ctx)
 	expired, err := s.st.ExpiredPages(ctx, s.now())
 	if err != nil {
 		s.mSweepErrors.Inc()

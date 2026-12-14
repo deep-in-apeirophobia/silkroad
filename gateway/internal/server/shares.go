@@ -11,6 +11,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -361,7 +362,6 @@ func (s *Server) handleRevokeShare(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sweepShares(ctx context.Context) {
-	s.sweepHeldShares(ctx)
 	defer s.sweepSlugRecords(ctx)
 	stale, err := s.st.Shares(ctx, "", s.now(), false)
 	if err != nil {
@@ -389,7 +389,8 @@ const holdExpiry = 7 * 24 * time.Hour
 // that generation until then. It returns the generations live shares hold,
 // which must not be deleted. Callers hold the page's lock; on error they
 // delete nothing.
-func (s *Server) holdGenerations(ctx context.Context, page, current string) ([]string, error) {
+func (s *Server) holdGenerations(ctx context.Context, p store.Page) ([]string, error) {
+	page, current := p.Name, p.Generation
 	holding, err := s.st.HoldingShares(ctx, page)
 	if err != nil {
 		return nil, err
@@ -398,7 +399,9 @@ func (s *Server) holdGenerations(ctx context.Context, page, current string) ([]s
 		if v.ExpiresAt != nil || v.Generation == current || v.Slug == "" {
 			continue
 		}
-		exp := s.now().Add(holdExpiry).UTC().Truncate(time.Second)
+		// Counted from the republish, also when the sweep finishes the
+		// hand-off later; a deadline already past ends the link at once.
+		exp := p.PublishedAt.Add(holdExpiry).UTC().Truncate(time.Second)
 		if err := s.expireHeldShare(ctx, v, exp); err != nil {
 			// The record still says permanent; the row's expiry is what the
 			// sweep acts on, and it removes the record then.
@@ -455,7 +458,7 @@ func (s *Server) sweepHeldShares(ctx context.Context) {
 			continue // being published: that publish hands off itself
 		}
 		if p, err := s.st.GetPage(ctx, name); err == nil {
-			if _, err := s.holdGenerations(ctx, name, p.Generation); err != nil {
+			if _, err := s.holdGenerations(ctx, p); err != nil {
 				s.mSweepErrors.Inc()
 				s.log.Error("sweep: expire held shares", "page", name, "err", err)
 			}
@@ -479,20 +482,50 @@ func (s *Server) sweepSlugRecords(ctx context.Context) {
 		if !ok || !validSlug(slug) {
 			continue
 		}
-		if _, err := s.st.ShareBySlug(ctx, slug); !errors.Is(err, store.ErrNotFound) {
-			continue
-		}
 		unlock := s.slugLock(slug)
-		if _, err := s.st.ShareBySlug(ctx, slug); errors.Is(err, store.ErrNotFound) {
-			if err := s.cfg.Pages.Delete(ctx, o.Key); err != nil {
-				s.mSweepErrors.Inc()
-				s.log.Error("sweep: delete orphaned slug record", "slug", slug, "err", err)
-			} else {
-				s.log.Warn("sweep: deleted a slug record with no share", "slug", slug)
-			}
-		}
+		s.reconcileSlugRecord(ctx, slug)
 		unlock()
 	}
+}
+
+// reconcileSlugRecord makes slug's record match its row: deleted when
+// there is no row, rewritten when a late write left another share's data.
+// The caller holds the slug lock.
+func (s *Server) reconcileSlugRecord(ctx context.Context, slug string) {
+	key := slugKey(slug)
+	v, err := s.st.ShareBySlug(ctx, slug)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		if err := s.cfg.Pages.Delete(ctx, key); err != nil {
+			s.mSweepErrors.Inc()
+			s.log.Error("sweep: delete orphaned slug record", "slug", slug, "err", err)
+		} else {
+			s.log.Warn("sweep: deleted a slug record with no share", "slug", slug)
+		}
+		return
+	case err != nil:
+		s.mSweepErrors.Inc()
+		s.log.Error("sweep: get slug share", "slug", slug, "err", err)
+		return
+	}
+	want, _ := json.Marshal(v)
+	rc, _, err := s.cfg.Pages.Get(ctx, key)
+	if err != nil {
+		s.mSweepErrors.Inc()
+		s.log.Error("sweep: read slug record", "slug", slug, "err", err)
+		return
+	}
+	have, err := io.ReadAll(io.LimitReader(rc, 64<<10))
+	rc.Close()
+	if err != nil || bytes.Equal(have, want) {
+		return
+	}
+	if err := s.cfg.Pages.Put(ctx, key, bytes.NewReader(want), int64(len(want))); err != nil {
+		s.mSweepErrors.Inc()
+		s.log.Error("sweep: rewrite slug record", "slug", slug, "err", err)
+		return
+	}
+	s.log.Warn("sweep: rewrote a slug record that disagreed with its share", "slug", slug)
 }
 
 // sitemapKey is outside slugs/ so no slug can name it.

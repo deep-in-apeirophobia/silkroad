@@ -324,14 +324,30 @@ func TestSlugShareRecovery(t *testing.T) {
 		t.Fatal(string(after))
 	}
 
+	// A record that disagrees with its row (a late write after a rollback)
+	// is rewritten; one that agrees is left alone.
+	e.fake.PutObject("pages", slugKey("home"), []byte(`{"page":"site","generation":"late","expires_at":null,"holds_generation":true}`))
+	e.srv.SweepPages(t.Context())
+	if b, _ := e.fake.Object("pages", slugKey("home")); string(b) != string(before) {
+		t.Fatal(string(b))
+	}
+	reqs := e.fake.Requests()
+	e.srv.sweepSlugRecords(t.Context())
+	if n := e.fake.Requests() - reqs; n != 2 { // LIST and GET, no PUT
+		t.Fatal(n)
+	}
+
 	// A record with no row (a late write after a rollback) is swept.
 	e.fake.PutObject("pages", slugKey("stray"), []byte(`{"page":"site","generation":"x","expires_at":null,"holds_generation":true}`))
-	// A republish whose expiry hand-off never happened is finished by the sweep.
+	// A republish whose expiry hand-off never happened is finished by the
+	// sweep, before the expired page row it is found by goes.
 	p, err := e.srv.st.GetPage(t.Context(), "site")
 	if err != nil {
 		t.Fatal(err)
 	}
 	p.Generation = "republished-elsewhere"
+	gone := e.clock.Add(-time.Hour) // and the new generation has expired too
+	p.ExpiresAt = &gone
 	if err := e.srv.st.PutPage(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}
