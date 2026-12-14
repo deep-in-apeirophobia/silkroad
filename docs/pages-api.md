@@ -20,6 +20,7 @@ codes are the same unless stated here.
 ```
 sites/<name>/current.json
 sites/<name>/<generation>/<path>
+shares/<id>.json
 ```
 
 `current.json`: `{"generation": "<id>", "expires_at": "<RFC 3339>" | null,
@@ -77,6 +78,47 @@ Publish or replace a page. Body is a gzipped tar of the site root,
 Expired pages are deleted by a background sweep in the gateway (metadata and
 objects). The pages server also refuses to serve past `expires_at`, so expiry
 does not depend on the sweep running.
+
+## Public shares (step 5)
+
+Only `admin` can create or revoke links. An agent requesting creation
+or revocation gets `403 grant_required` with `owner_command` and
+`owner_notified` as in `docs/gateway-api.md`. Save the bearer URL at creation.
+
+- `POST /v1/pages/{name}/shares?ttl_days=N` (no body): `200` with
+  `{"id", "page", "generation", "expires_at", "url"}`. Missing or expired
+  page: `404 not_found`. TTL is 1 to 30 days, default 7, capped at the
+  page's expiry. Outside that range: `400 invalid_request`.
+- `GET /v1/shares?page=<name>`: `admin` and `viewer` only. `200` with
+  `{"shares": [...]}` in the same format without `url`. Omit `page` for all
+  active shares.
+- `DELETE /v1/shares/{id}`: `204` after removing the bucket record, or
+  `404 not_found` for an unknown ID.
+- CLI: `ap share <page> [--ttl-days N]` prints the URL. Use `ap share list
+  [<page>]` and `ap share revoke <id>` to manage links. Use `ap share -- list`
+  or `ap share -- revoke` for pages named like subcommands.
+
+The gateway keeps metadata in SQLite. It signs `<id>.<unix-expiry>` using
+HMAC-SHA256 with the literal `AP_SHARE_KEY` string (at least 32 bytes).
+The ID is 16 random bytes in lowercase hex, expiry is decimal seconds and
+the signature is lowercase hex. The URL is
+`<AP_SHARE_BASE_URL>/<id>.<unix-expiry>.<signature>/`. The host is unsigned.
+On france01 the gateway prints `https://share.atrin.dev` and can instead
+use `https://share.atrin-hojjat.com`. Both accept the same path. Configure a
+dedicated HTTPS origin and the key for creation, otherwise
+`400 storage_unavailable`. Revocation only needs bucket access and SQLite.
+
+The separate `PAGES_MODE=public` instance verifies the signature with
+`PAGES_SHARE_KEY` and checks expiry before reading `shares/<id>.json`:
+`{"id", "page", "generation", "expires_at"}` with RFC 3339 expiry matching the
+token. It also checks `current.json`. Deletion, page expiry and **republishing**
+invalidate the link: the owner approved only that generation. Both records
+are cached for up to five seconds. The sweep removes stale shares.
+
+Public routes are GET/HEAD `/<token>/<path>` with the same relative path
+rules as below, and `/healthz`. All failures return plain `404`. Responses
+set `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex` and
+`Cache-Control: no-store`. Metrics use a separate pod port, 9090.
 
 ## Artifacts
 

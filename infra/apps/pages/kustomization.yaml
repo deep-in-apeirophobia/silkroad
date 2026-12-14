@@ -5,6 +5,12 @@ resources:
   - deployment.yaml
   - service.yaml
   - tailnet-ingress.yaml
+  # Public share links (infra/README.md, "Public share links on france01").
+  # Left out until owner steps 1-3 are done: with the current pages image or
+  # without AP_SHARE_KEY in gateway-env, pages-public never becomes Ready, and
+  # apps (wait: true) would hold back agents and observability.
+  # - public.yaml
+  # - public-ingress.yaml
 # S3 credentials come from Secret garage-credentials (apps/garage).
 labels:
   - pairs:

@@ -28,8 +28,10 @@ type Store interface {
 
 // Config wires the server's dependencies.
 type Config struct {
-	Store  Store
-	Logger *slog.Logger
+	Public   bool
+	ShareKey string
+	Store    Store
+	Logger   *slog.Logger
 	// CacheTTL bounds how long current.json is cached. The contract caps it
 	// at 5 seconds, which is the default.
 	CacheTTL time.Duration
@@ -40,10 +42,12 @@ type Config struct {
 }
 
 type Server struct {
-	store Store
-	log   *slog.Logger
-	now   func() time.Time
-	cache *currentCache
+	store    Store
+	log      *slog.Logger
+	now      func() time.Time
+	cache    *currentCache
+	shares   *currentCache // non-nil only on the public listener
+	shareKey string
 
 	metrics  *pmetrics.Registry
 	mHTTP    *pmetrics.CounterVec
@@ -77,12 +81,26 @@ func New(cfg Config) *Server {
 	runtimeGauge(m, "ap_pages_go_heap_objects_bytes", "Heap memory occupied by live and unswept objects.", "/memory/classes/heap/objects:bytes")
 	runtimeGauge(m, "ap_pages_go_goroutines", "Live goroutines.", "/sched/goroutines:goroutines")
 	s.cache = &currentCache{
+		key:        currentKey,
 		store:      countingStore{s},
 		ttl:        cfg.CacheTTL,
 		maxEntries: cfg.MaxCacheEntries,
 		now:        cfg.Now,
 		onLookup:   func(r string) { s.mCurrent.Inc(r) },
 		entries:    map[string]*cacheEntry{},
+	}
+	if cfg.Public {
+		s.shareKey = cfg.ShareKey
+		lookups := m.Counter("ap_pages_share_lookups_total", "Share record cache lookups.", "result")
+		s.shares = &currentCache{
+			key:        func(id string) string { return "shares/" + id + ".json" },
+			store:      countingStore{s},
+			ttl:        cfg.CacheTTL,
+			maxEntries: cfg.MaxCacheEntries,
+			now:        cfg.Now,
+			onLookup:   func(r string) { lookups.Inc(r) },
+			entries:    map[string]*cacheEntry{},
+		}
 	}
 	return s
 }
@@ -146,6 +164,14 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter 
 // ServeHTTP routes without http.ServeMux on purpose: the mux cleans and
 // redirects paths, and the page path rules must not depend on that.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.shares != nil {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Robots-Tag", "noindex")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "worker-src 'none'")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
 	start := time.Now()
 	route := "page"
@@ -156,20 +182,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		route = "metrics"
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		rec.Header().Set("Allow", "GET, HEAD")
-		plainError(rec, http.StatusMethodNotAllowed)
+		if s.shares == nil {
+			rec.Header().Set("Allow", "GET, HEAD")
+		}
+		s.plainError(rec, http.StatusMethodNotAllowed)
+	} else if route == "metrics" && s.shares != nil {
+		s.plainError(rec, http.StatusNotFound)
 	} else {
 		switch route {
 		case "healthz":
 			s.handleHealthz(rec, r)
 		case "metrics":
-			s.handleMetrics(rec, r)
+			s.Metrics(rec, r)
 		default:
 			s.handlePage(rec, r)
 		}
 	}
 	s.mHTTP.Inc(route, strconv.Itoa(rec.code))
-	if route == "page" {
+	if route == "page" && s.shares == nil {
 		p := r.URL.Path
 		if len(p) > 256 {
 			p = p[:256]
@@ -187,7 +217,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	io.WriteString(w, "ok\n")
 }
 
-func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+func (s *Server) Metrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = s.metrics.Write(w)
@@ -195,11 +225,19 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	name, rest, hasSlash, ok := splitRequestPath(r.URL.Path)
+	var share *current
+	if s.shares != nil && strings.HasPrefix(r.URL.Path, "/") {
+		share = s.resolveShare(r.Context(), name)
+		ok = share != nil
+		if ok {
+			name = share.Page
+		}
+	}
 	if !ok {
-		plainError(w, http.StatusNotFound)
+		s.plainError(w, http.StatusNotFound)
 		return
 	}
-	if !hasSlash {
+	if !hasSlash && share == nil {
 		// "/<name>" -> "/<name>/". name is [a-z0-9-] so it needs no escaping
 		// and the target can't be read as a scheme-relative URL.
 		redirect(w, r, "/"+name+"/")
@@ -207,7 +245,7 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	}
 	file, ok := filePath(rest)
 	if !ok {
-		plainError(w, http.StatusNotFound)
+		s.plainError(w, http.StatusNotFound)
 		return
 	}
 
@@ -216,18 +254,22 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		s.lookupFailed(w, r, name, err)
 		return
 	}
-	if cur == nil || cur.expired(s.now()) {
-		plainError(w, http.StatusNotFound)
+	if cur == nil || cur.expired(s.now()) || (share != nil && (cur.Generation != share.Generation || share.expired(s.now()))) {
+		s.plainError(w, http.StatusNotFound)
+		return
+	}
+	if !hasSlash {
+		redirect(w, r, r.URL.EscapedPath()+"/")
 		return
 	}
 	key, ok := objectKey(name, cur.Generation, file)
 	if !ok {
-		plainError(w, http.StatusNotFound)
+		s.plainError(w, http.StatusNotFound)
 		return
 	}
 
 	obj, err := s.fetch(r, key)
-	if errors.Is(err, s3.ErrNotFound) && !fresh {
+	if errors.Is(err, s3.ErrNotFound) && !fresh && share == nil {
 		// The page may have been republished since current.json was cached,
 		// and the gateway may already have deleted the old generation. Look
 		// again once before answering 404.
@@ -247,14 +289,14 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 			redirect(w, r, r.URL.EscapedPath()+"/")
 			return
 		}
-		plainError(w, http.StatusNotFound)
+		s.plainError(w, http.StatusNotFound)
 		return
 	}
 	if err != nil {
 		if r.Context().Err() == nil {
 			s.log.Error("s3 read failed", "key", key, "err", err)
 		}
-		plainError(w, http.StatusServiceUnavailable)
+		s.plainError(w, http.StatusServiceUnavailable)
 		return
 	}
 	s.writeObject(w, r, key, file, obj)
@@ -263,13 +305,13 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) lookupFailed(w http.ResponseWriter, r *http.Request, name string, err error) {
 	if errors.Is(err, errBadCurrent) {
 		s.log.Error("page has an invalid current.json", "page", name, "err", err)
-		plainError(w, http.StatusInternalServerError)
+		s.plainError(w, http.StatusInternalServerError)
 		return
 	}
 	if r.Context().Err() == nil {
 		s.log.Error("current.json lookup failed", "page", name, "err", err)
 	}
-	plainError(w, http.StatusServiceUnavailable)
+	s.plainError(w, http.StatusServiceUnavailable)
 }
 
 // fetch GETs or HEADs key. For GET, the client's If-None-Match goes to S3
@@ -304,7 +346,6 @@ func (s *Server) writeObject(w http.ResponseWriter, r *http.Request, key, file s
 	etag := entityTag(key, obj)
 	h := w.Header()
 	h.Set("ETag", etag)
-	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Content-Type-Options", "nosniff")
 	if !obj.LastModified.IsZero() {
 		h.Set("Last-Modified", obj.LastModified.UTC().Format(http.TimeFormat))
@@ -366,15 +407,16 @@ func redirect(w http.ResponseWriter, r *http.Request, target string) {
 		target += "?" + r.URL.RawQuery
 	}
 	w.Header().Set("Location", target)
-	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusMovedPermanently)
 }
 
-func plainError(w http.ResponseWriter, code int) {
+func (s *Server) plainError(w http.ResponseWriter, code int) {
+	if s.shares != nil {
+		code = http.StatusNotFound
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "no-cache")
 	w.WriteHeader(code)
 	io.WriteString(w, strconv.Itoa(code)+" "+strings.ToLower(http.StatusText(code))+"\n")
 }

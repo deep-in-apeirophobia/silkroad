@@ -36,3 +36,5 @@ stringData:
   # Public base of page URLs: https://pages.<tailnet>.ts.net, where <tailnet>
   # is your tailnet's DNS name (Tailscale admin console, DNS page).
   AP_PAGES_BASE_URL: "https://pages.REPLACE_ME_TAILNET.ts.net"
+  # Generate with openssl rand -hex 32. pages-public reads just this field.
+  AP_SHARE_KEY: "REPLACE_ME"

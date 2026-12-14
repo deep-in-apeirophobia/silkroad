@@ -1,0 +1,124 @@
+package ap
+
+import (
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"text/tabwriter"
+)
+
+type share struct {
+	ID        string `json:"id"`
+	Page      string `json:"page"`
+	URL       string `json:"url"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+func (c *cmd) share(args []string) error {
+	for len(args) > 0 && (args[0] == "--json" || args[0] == "-json") {
+		c.json = true
+		args = args[1:]
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "list":
+			return c.shareList(args[1:])
+		case "revoke":
+			return c.shareRevoke(args[1:])
+		}
+	}
+	fs := c.flags("share")
+	ttl := fs.Int("ttl-days", 7, "")
+	pos, err := c.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || *ttl < 1 || *ttl > 30 {
+		return usagef("usage: ap share <page> [--ttl-days 1-30]")
+	}
+	if err := checkPageName(pos[0]); err != nil {
+		return err
+	}
+	cl, err := c.client()
+	if err != nil {
+		return err
+	}
+	var v share
+	data, err := cl.DoJSON(http.MethodPost, "/v1/pages/"+pos[0]+"/shares?ttl_days="+strconv.Itoa(*ttl), nil, &v)
+	if err != nil {
+		return err
+	}
+	if c.json {
+		c.writeRaw(data)
+	} else {
+		fmt.Fprintln(c.stdout, v.URL)
+		fmt.Fprintf(c.stderr, "share %s expires %s\n", v.ID, v.ExpiresAt)
+	}
+	return nil
+}
+
+func (c *cmd) shareList(args []string) error {
+	pos, err := c.parse(c.flags("share list"), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return usagef("usage: ap share list [<page>]")
+	}
+	path := "/v1/shares"
+	if len(pos) == 1 {
+		if err := checkPageName(pos[0]); err != nil {
+			return err
+		}
+		path += "?page=" + pos[0]
+	}
+	cl, err := c.client()
+	if err != nil {
+		return err
+	}
+	data, err := cl.Do(http.MethodGet, path, nil)
+	if err != nil {
+		return err
+	}
+	if c.json {
+		c.writeRaw(data)
+		return nil
+	}
+	var links []share
+	if err := decodeList(data, "shares", &links); err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tPAGE\tEXPIRES")
+	for _, v := range links {
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", v.ID, v.Page, v.ExpiresAt)
+	}
+	return tw.Flush()
+}
+
+var shareID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+func (c *cmd) shareRevoke(args []string) error {
+	pos, err := c.parse(c.flags("share revoke"), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || !shareID.MatchString(pos[0]) {
+		return usagef("usage: ap share revoke <share-id> (32 lowercase hex digits)")
+	}
+	cl, err := c.client()
+	if err != nil {
+		return err
+	}
+	data, err := cl.Do(http.MethodDelete, "/v1/shares/"+pos[0], nil)
+	if err != nil {
+		return err
+	}
+	if c.json {
+		c.writeRaw(data)
+	} else {
+		fmt.Fprintf(c.stdout, "revoked share %s\n", pos[0])
+	}
+	return nil
+}

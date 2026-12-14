@@ -1,0 +1,36 @@
+package ap
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestShareCommands(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	const one = `{"id":"` + id + `","page":"site","url":"https://share.example/token/","expires_at":"2027-01-03T00:00:00Z"}`
+	g := newFakeGateway(t, map[string]response{
+		"POST /v1/pages/site/shares": {200, one}, "POST /v1/pages/list/shares": {200, one},
+		"GET /v1/shares": {200, `{"shares":[` + one + `]}`}, "DELETE /v1/shares/" + id: {204, ""},
+		"POST /v1/pages/other/shares": {403, `{"error":{"code":"grant_required","message":"owner only","owner_command":"ap share other --ttl-days 7","owner_notified":true}}`},
+	})
+	if r := g.run(t, "", "share", "site", "--ttl-days", "2"); r.code != ExitOK || r.stdout != "https://share.example/token/\n" || g.requests[0].Query != "ttl_days=2" {
+		t.Fatal(r)
+	}
+	if r := g.run(t, "", "share", "list", "site"); r.code != ExitOK || !strings.Contains(r.stdout, id) || g.requests[1].Query != "page=site" {
+		t.Fatal(r)
+	}
+	if r := g.run(t, "", "share", "--json", "revoke", id); r.code != ExitOK || decodeJSON(t, r.stdout)["ok"] != true {
+		t.Fatal(r)
+	}
+	if r := g.run(t, "", "share", "--", "list"); r.code != ExitOK {
+		t.Fatal(r)
+	}
+	if r := g.run(t, "", "share", "other"); r.code != ExitForbidden || !strings.Contains(r.stderr, "ap share other --ttl-days 7") {
+		t.Fatal(r)
+	}
+	for _, args := range [][]string{{"share", "site", "--ttl-days", "31"}, {"share", "revoke", "../id"}, {"share", "list", "../site"}} {
+		if r := g.run(t, "", args...); r.code != ExitUsage {
+			t.Fatal(r)
+		}
+	}
+}

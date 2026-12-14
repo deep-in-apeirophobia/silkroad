@@ -93,6 +93,8 @@ type config struct {
 	pagesBucket     string
 	artifactsBucket string
 	pagesBaseURL    string
+	shareBaseURL    string
+	shareKey        string
 	artifactMax     string
 
 	servicesRepo     string
@@ -136,6 +138,8 @@ func loadConfig() config {
 		pagesBucket:     get("AP_S3_PAGES_BUCKET", "pages"),
 		artifactsBucket: get("AP_S3_ARTIFACTS_BUCKET", "artifacts"),
 		pagesBaseURL:    get("AP_PAGES_BASE_URL", ""),
+		shareBaseURL:    get("AP_SHARE_BASE_URL", ""),
+		shareKey:        get("AP_SHARE_KEY", ""),
 		artifactMax:     get("AP_ARTIFACT_MAX_BYTES", ""),
 
 		servicesRepo:     get("AP_SERVICES_REPO", ""),
@@ -293,6 +297,8 @@ func run(log *slog.Logger) error {
 		Pages:            objects.pages,
 		Artifacts:        objects.artifacts,
 		PagesBaseURL:     cfg.pagesBaseURL,
+		ShareBaseURL:     cfg.shareBaseURL,
+		ShareKey:         cfg.shareKey,
 		ArtifactMaxBytes: objects.artifactMax,
 
 		Services: services,
@@ -372,6 +378,12 @@ func storageConfig(cfg config) (objectStorage, error) {
 	}
 	if cfg.s3AccessKey == "" || cfg.s3SecretKey == "" {
 		return out, errors.New("AP_S3_ENDPOINT is set, so AP_S3_ACCESS_KEY and AP_S3_SECRET_KEY are required")
+	}
+	if cfg.shareBaseURL != "" {
+		u, err := url.Parse(cfg.shareBaseURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || strings.ContainsAny(cfg.shareBaseURL, "?#") {
+			return out, errors.New("AP_SHARE_BASE_URL must be an HTTPS origin")
+		}
 	}
 	if cfg.pagesBaseURL == "" {
 		return out, errors.New("AP_S3_ENDPOINT is set, so AP_PAGES_BASE_URL is required (e.g. https://pages.<tailnet>.ts.net)")

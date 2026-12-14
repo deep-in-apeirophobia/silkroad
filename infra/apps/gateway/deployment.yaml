@@ -51,6 +51,8 @@ spec:
               value: garage
             - name: AP_S3_PAGES_BUCKET
               value: pages
+            - name: AP_SHARE_BASE_URL
+              value: https://share.atrin.dev
             - name: AP_S3_ARTIFACTS_BUCKET
               value: artifacts
             # 1 GiB, the contract's default, stated here so it is visible.

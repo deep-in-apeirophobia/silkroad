@@ -526,6 +526,7 @@ func (s *Server) SweepPages(ctx context.Context) int {
 		unlock()
 	}
 	s.sweepOrphans(ctx)
+	s.sweepShares(ctx)
 	return n
 }
 

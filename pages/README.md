@@ -27,6 +27,9 @@ fakes of S3, never a real endpoint or credentials.
 | Variable | Default | Meaning |
 |---|---|---|
 | `PAGES_LISTEN_ADDR` | `:8080` | HTTP listen address |
+| `PAGES_MODE` | `tailnet` | `public` accepts signed links only, plus `/healthz` |
+| `PAGES_PUBLIC_LISTEN_ADDR` | `:8081` | public mode HTTP address instead of `PAGES_LISTEN_ADDR` |
+| `PAGES_SHARE_KEY` | required in public mode | same value as gateway `AP_SHARE_KEY`, at least 32 bytes |
 | `PAGES_S3_ENDPOINT` | none (required) | S3 base URL, e.g. `http://garage.garage.svc:3900`; path-style addressing |
 | `PAGES_S3_REGION` | `garage` | SigV4 region |
 | `PAGES_S3_ACCESS_KEY` | none (required) | key with read access to the bucket; it needs nothing else |
@@ -36,7 +39,18 @@ fakes of S3, never a real endpoint or credentials.
 Startup fails if a required variable is missing or the endpoint is not an
 http(s) URL. It does not contact S3 at startup.
 
-## Serving
+## Public mode
+
+Run a separate instance with `PAGES_MODE=public`. Only Traefik reaches the
+public listener. It selects the host, so the same signed path works on either
+hostname. Scrape `/metrics` directly on pod port 9090. Each request must pass
+the signature and expiry checks before the server looks up a share in Garage.
+The share and `current.json` must agree on the generation. The server caches
+each record for up to five seconds, omits request paths from access logs,
+sets `Cache-Control: no-store` and returns plain `404` for all errors. See
+[the share contract](../docs/pages-api.md#public-shares-step-5).
+
+## Tailnet serving
 
 - `GET` and `HEAD` on `/<name>/<path>`. `/<name>` and `/<name>/<dir>` (when
   `<dir>/index.html` exists) redirect with `301` to the same path plus `/`; a
