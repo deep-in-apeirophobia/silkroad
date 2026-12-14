@@ -11,6 +11,15 @@ resources:
   - public-cert.yaml
   - public-origin-pull.yaml
 # S3 credentials come from Secret garage-credentials (apps/garage).
+secretGenerator:
+  # Cloudflare's public origin-pull CA, for TLSOption cloudflare-origin-pull
+  # (public-origin-pull.yaml). Not secret, so it is a plain file; no hash
+  # suffix, because kustomize does not rewrite the name inside the TLSOption.
+  - name: cloudflare-origin-pull-ca
+    files:
+      - ca.crt=cloudflare-origin-pull-ca.crt
+    options:
+      disableNameSuffixHash: true
 labels:
   - pairs:
       app.kubernetes.io/part-of: agent-platform

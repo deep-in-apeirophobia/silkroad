@@ -4,6 +4,7 @@ namespace: observability
 resources:
   - deployment.yaml
   - service.yaml
+  - tailnet-ingress.yaml
 configMapGenerator:
   # Hash-suffixed: a change restarts vmauth.
   - name: query-gateway-config

@@ -13,8 +13,8 @@ previews, service inbound or Slack, which follow in the second half.
   `observability`, port 9428. LogsQL query API at `/select/logsql/query`.
 - 14 days of retention for both. Together they stay within about 400 MiB of
   memory limits, including whatever collects logs.
-- Reachable only from inside the cluster, and only by the panel and the
-  gateway. No Grafana.
+- Reachable from inside the cluster only by the panel and the gateway, and
+  from the tailnet through the stores' own web UIs (below). No Grafana.
 - Both Services are a read-only front (vmauth). It forwards only these
   paths and refuses everything else, including every write:
   `/api/v1/query`, `/api/v1/query_range`, `/api/v1/series`,
@@ -24,6 +24,11 @@ previews, service inbound or Slack, which follow in the second half.
   `stream_field_names`, `stream_field_values`, `field_names`,
   `field_values`, `tail`. The NetworkPolicy admits pods labelled
   `app.kubernetes.io/name: panel` or `gateway` in `agent-platform`.
+- The same front also serves the stores' own web UIs to the owner on the
+  tailnet, at `https://monitoring.<tailnet>.ts.net/vmui/` (metrics) and
+  `/select/vmui/` (logs), with the few extra read-only paths they need
+  (infra/README.md, "The web UIs on the tailnet"). Nothing here depends on
+  them.
 
 ## What is scraped
 
