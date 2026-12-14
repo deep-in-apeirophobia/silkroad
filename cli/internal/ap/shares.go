@@ -90,9 +90,13 @@ func (c *cmd) shareList(args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tPAGE\tEXPIRES")
+	fmt.Fprintln(tw, "ID\tPAGE\tEXPIRES\tURL")
 	for _, v := range links {
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", v.ID, v.Page, v.ExpiresAt)
+		url := v.URL
+		if url == "" {
+			url = "-" // only the owner's key gets URLs
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", v.ID, v.Page, v.ExpiresAt, url)
 	}
 	return tw.Flush()
 }

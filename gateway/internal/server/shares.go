@@ -134,7 +134,18 @@ func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "list shares", err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"shares": shares})
+	w.Header().Set("Cache-Control", "no-store")
+	// The URL is the bearer credential, recomputed from the key. Only the
+	// owner sees it: viewers (the panel) get the records without it.
+	if !identityFrom(r.Context()).IsAdmin() || len(s.cfg.ShareKey) < 32 || s.cfg.ShareBaseURL == "" {
+		writeJSON(w, 200, map[string]any{"shares": shares})
+		return
+	}
+	views := make([]shareView, len(shares))
+	for i, v := range shares {
+		views[i] = s.shareJSON(v)
+	}
+	writeJSON(w, 200, map[string]any{"shares": views})
 }
 
 func (s *Server) removeShare(ctx context.Context, id string) error {
