@@ -126,6 +126,10 @@ cluster-internal only).
   full key string (`gateway hash-key` prints one).
 - `AP_SA_AUTH`: `auto` (default: on when running in a pod) | `on` | `off`.
 - `AP_OWNER_TELEGRAM_CHAT_ID`, `AP_TELEGRAM_BOT_TOKEN`.
+- `AP_OWNER_TELEGRAM_USER_ID`: the only Telegram user whose bot commands are
+  answered (default: `AP_OWNER_TELEGRAM_CHAT_ID` when it is a private chat).
+  `AP_TELEGRAM_COMMANDS`: `on` (default) | `off`. See "Telegram command" in
+  `docs/pages-api.md`.
 - `AP_OWNER_EMAIL`, `AP_EMAIL_FROM`, `AP_EMAIL_PROVIDER` (`postmark` |
   `smtp`), `AP_EMAIL_TOKEN` (Postmark server token or SMTP password).
 - With `smtp`: `AP_SMTP_HOST`, `AP_SMTP_PORT` (default `587`),

@@ -85,17 +85,18 @@ Only `admin` can create or revoke links. An agent requesting creation
 or revocation gets `403 grant_required` with `owner_command` and
 `owner_notified` as in `docs/gateway-api.md`.
 
-- `POST /v1/pages/{name}/shares?ttl_days=N` (no body): `200` with
-  `{"id", "page", "generation", "expires_at", "url"}`. Missing or expired
-  page: `404 not_found`. TTL is 1 to 30 days, default 7, capped at the
-  page's expiry. Outside that range: `400 invalid_request`.
+- `POST /v1/pages/{name}/shares?ttl_days=N&slug=S` (no body): `200` with
+  `{"id", "page", "generation", "expires_at", "url"}`, plus `"slug"` for a
+  slug share. Missing or expired page: `404 not_found`. TTL is 1 to 30 days,
+  default 7, capped at the page's expiry. Outside that range: `400
+  invalid_request`. `slug` is optional; see "Slug shares" below.
 - `GET /v1/shares?page=<name>`: `admin` and `viewer` only. `200` with
   `{"shares": [...]}` in the same format. Only `admin` gets `url`,
   recomputed from the key; `viewer` (the panel) gets the records without it.
   Omit `page` for all active shares.
 - `DELETE /v1/shares/{id}`: `204` after removing the bucket record, or
   `404 not_found` for an unknown ID.
-- CLI: `ap share <page> [--ttl-days N]` prints the URL. `ap share list
+- CLI: `ap share <page> [--ttl-days N] [--slug S]` prints the URL. `ap share list
   [<page>]` lists active links with their URLs (owner key only), and
   `ap share revoke <id>` revokes one. Use `ap share -- list`
   or `ap share -- revoke` for pages named like subcommands.
@@ -117,9 +118,50 @@ token. It also checks `current.json`. Deletion, page expiry and **republishing**
 invalidate the link: the owner approved only that generation. Both records
 are cached for up to five seconds. The sweep removes stale shares.
 
-Public routes are GET/HEAD `/<token>/<path>` with the same relative path
+### Slug shares
+
+With `slug`, the URL is `<AP_SHARE_BASE_URL>/<slug>/` instead of a signed
+token. The slug follows the page name rules (`^[a-z0-9][a-z0-9-]{0,62}$`, not
+`healthz` or `metrics`); anything else is `400 invalid_request`. A slug link
+is guessable by design: use it only for pages meant to be public. Unlike a
+token link it is served without `X-Robots-Tag: noindex`, so search engines
+may index it. It still
+expires, is revocable, and dies when the page is republished, expires or is
+deleted.
+
+- One slug belongs to one share. Sharing the same page with its slug again
+  replaces the old share (new ID and expiry). Sharing a different page with a
+  slug held by a live share is `409 conflict`; revoke that share first. A
+  slug held by a stale share (page republished, expired or deleted) is free.
+- The bucket record is `slugs/<slug>.json`, the same JSON as a token record.
+  A slug share has no `shares/<id>.json` and no token URL.
+- The gateway writes the SQLite row before the bucket record and removes the
+  record before the row, under a per-slug lock, so a record never outlives
+  its row.
+
+The public server tells the two forms apart by shape: a token always contains
+dots and a slug never does. A slug lookup reads `slugs/<slug>.json` without a
+signature check, so unknown slugs cost one S3 request each (cached as missing
+for up to five seconds).
+
+### Telegram command
+
+The gateway long-polls its Telegram bot (`getUpdates`) and answers
+`/share <page> [days]` with a token link, as `ap share <page> --ttl-days
+<days>` would. Only private messages from the owner's Telegram user are acted
+on; everything else is ignored without a reply. The owner is
+`AP_OWNER_TELEGRAM_USER_ID`, or `AP_OWNER_TELEGRAM_CHAT_ID` when that is a
+positive (private chat) id. Commands older than ten minutes are dropped, so a
+backlog after downtime creates nothing. `AP_TELEGRAM_COMMANDS=off` turns the
+poller off; it must be off if anything else reads this bot's updates, since
+Telegram allows one poller per bot and none while a webhook is set.
+
+### Serving
+
+Public routes are GET/HEAD `/<token>/<path>` or `/<slug>/<path>` with the same relative path
 rules as below, and `/healthz`. All failures return plain `404`. Responses
-set `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`,
+set `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex` (except a
+slug share's own responses),
 `Cache-Control: no-store`, `Access-Control-Allow-Origin: *` and
 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups
 allow-popups-to-escape-sandbox allow-modals allow-downloads; worker-src

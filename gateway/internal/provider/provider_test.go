@@ -254,3 +254,32 @@ func TestNormalizeEmail(t *testing.T) {
 		}
 	}
 }
+
+func TestTelegramGetUpdates(t *testing.T) {
+	var got map[string]any
+	var path string
+	status, body := 200, `{"ok":true,"result":[{"update_id":7,"message":{"date":1800000000,"text":"/share site","from":{"id":42},"chat":{"id":42,"type":"private"}}}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		json.NewDecoder(r.Body).Decode(&got)
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	tg := &Telegram{Token: "123:ABC", BaseURL: srv.URL, Client: srv.Client()}
+	ups, err := tg.GetUpdates(context.Background(), 5, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/bot123:ABC/getUpdates" || got["offset"] != 5.0 || got["timeout"] != 10.0 {
+		t.Fatal(path, got)
+	}
+	m := ups[0].Message
+	if len(ups) != 1 || ups[0].UpdateID != 7 || m.Text != "/share site" || m.From.ID != 42 || m.Chat.ID != 42 || m.Chat.Type != "private" {
+		t.Fatalf("%+v", ups)
+	}
+	status, body = 409, `{"ok":false,"error_code":409,"description":"Conflict: terminated by other getUpdates request"}`
+	if _, err := tg.GetUpdates(context.Background(), 0, 0); err == nil || !strings.Contains(err.Error(), "Conflict") || strings.Contains(err.Error(), "ABC") {
+		t.Fatal(err)
+	}
+}

@@ -134,6 +134,10 @@ var migrations = []string{
 		generation TEXT NOT NULL,
 		expires_at INTEGER NOT NULL
 	);`,
+	// A slug names a share in the URL instead of a signed token. At most one
+	// row holds a slug, stale or not, so its bucket record has one owner.
+	`ALTER TABLE page_shares ADD COLUMN slug TEXT;
+	CREATE UNIQUE INDEX page_shares_slug ON page_shares (slug) WHERE slug IS NOT NULL;`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

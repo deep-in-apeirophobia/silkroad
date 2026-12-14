@@ -75,7 +75,9 @@ Agent commands:
   ap secret list <service>         names of the secrets set for a service
 
 Owner commands (admin key required):
-  ap share <page> [--ttl-days N]   public link for this generation, 1-30 days (default 7)
+  ap share <page> [--ttl-days N] [--slug NAME]
+                                   public link for this generation, 1-30 days (default 7);
+                                   --slug: share.<domain>/NAME/ instead of a signed token
   ap share list [<page>]           list active links and IDs
   ap share revoke <share-id>       disable a public link
   ap identity create <name> [--kind agent|admin|ci]

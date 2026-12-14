@@ -46,7 +46,7 @@ type Server struct {
 	log      *slog.Logger
 	now      func() time.Time
 	cache    *currentCache
-	shares   *currentCache // non-nil only on the public listener
+	shares   *currentCache // share records by bucket key; non-nil only on the public listener
 	shareKey string
 
 	metrics  *pmetrics.Registry
@@ -93,7 +93,7 @@ func New(cfg Config) *Server {
 		s.shareKey = cfg.ShareKey
 		lookups := m.Counter("ap_pages_share_lookups_total", "Share record cache lookups.", "result")
 		s.shares = &currentCache{
-			key:        func(id string) string { return "shares/" + id + ".json" },
+			key:        func(key string) string { return key }, // shares/<id>.json or slugs/<slug>.json
 			store:      countingStore{s},
 			ttl:        cfg.CacheTTL,
 			maxEntries: cfg.MaxCacheEntries,
@@ -241,6 +241,11 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		share = s.resolveShare(r.Context(), name)
 		ok = share != nil
 		if ok {
+			if validName(name) {
+				// A slug link is public by choice, so search engines may
+				// index it. Token links and every error stay noindex.
+				w.Header().Del("X-Robots-Tag")
+			}
 			name = share.Page
 		}
 	}

@@ -88,7 +88,9 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
 
 - `ap publish` prints a tailnet URL. Send it only to the owner.
 - For a public link, ask the owner to run `ap share <page> [--ttl-days N]`
-  and send back the URL. Anyone with it can read every file in that publish.
+  and send back the URL. `--slug <name>` gives a readable URL
+  (`share.<domain>/<name>/`) that anyone can guess and search engines may
+  index; suggest it only for pages meant to be public. Anyone with it can read every file in that publish.
   Links last 7 days by default, at most 30, and end sooner if the page expires,
   is deleted or is republished. The owner can list links and their URLs with
   `ap share list [<page>]` and revoke one with `ap share revoke <id>`.

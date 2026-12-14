@@ -23,7 +23,7 @@ func publicHarness(t *testing.T) *harness {
 func TestPublicAuthenticationBeforeStorage(t *testing.T) {
 	h := publicHarness(t)
 	h.expectBody("/healthz", 200, "ok\n")
-	for _, p := range []string{"/", "/site", "/site/", "/metrics", "/1" + testToken[1:] + "/", "/" + strings.Replace(testToken, "1800", "1900", 1) + "/", "/" + testToken[:len(testToken)-1] + "8/"} {
+	for _, p := range []string{"/", "/metrics", "/Site/", "/1" + testToken[1:] + "/", "/" + strings.Replace(testToken, "1800", "1900", 1) + "/", "/" + testToken[:len(testToken)-1] + "8/"} {
 		h.expectBody(p, 404, "404 not found\n")
 	}
 	if w := h.do("POST", "/"+testToken+"/"); w.Code != 404 {
@@ -79,4 +79,34 @@ func TestPublicGenerationAndExpiry(t *testing.T) {
 	h = publicHarness(t)
 	h.store.fail = errors.New("offline")
 	h.expectBody(root, 404, "404 not found\n")
+}
+
+func TestPublicSlug(t *testing.T) {
+	h := publicHarness(t)
+	h.store.put("slugs/report.json", testRecord)
+	for _, p := range []string{"/report/", "/report/img/file"} {
+		w := h.do("GET", p)
+		if w.Code != 200 || w.Header().Get("X-Robots-Tag") != "" || w.Header().Get("Content-Security-Policy") != publicCSP || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(p, w.Code, w.Header())
+		}
+	}
+	if w := h.do("GET", "/report"); w.Code != 301 || w.Header().Get("Location") != "/report/" {
+		t.Fatal(w)
+	}
+	// A page name is not a slug unless the owner made it one.
+	h.expectBody("/site/", 404, "404 not found\n")
+	h.expectBody("/healthz/", 404, "404 not found\n")
+	h.store.del("slugs/")
+	h.clock.advance(5 * time.Second)
+	h.expectBody("/report/", 404, "404 not found\n")
+
+	h = publicHarness(t)
+	h.store.put("slugs/report.json", testRecord)
+	h.store.publish("site", "g2", nil, map[string]string{"index.html": "private"})
+	h.expectBody("/report/", 404, "404 not found\n")
+
+	h = publicHarness(t)
+	h.store.put("slugs/report.json", testRecord)
+	h.clock.t = time.Date(2027, 1, 15, 8, 0, 0, 0, time.UTC)
+	h.expectBody("/report/", 404, "404 not found\n")
 }

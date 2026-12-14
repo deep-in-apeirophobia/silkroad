@@ -43,8 +43,10 @@ http(s) URL. It does not contact S3 at startup.
 
 Run a separate instance with `PAGES_MODE=public`. Only Traefik reaches the
 public listener. It selects the host, so the same signed path works on either
-hostname. Scrape `/metrics` directly on pod port 9090. Each request must pass
-the signature and expiry checks before the server looks up a share in Garage.
+hostname. Scrape `/metrics` directly on pod port 9090. A token request must
+pass the signature and expiry checks before the server looks up a share in
+Garage; a slug (`/<slug>/`, page-name shaped) is looked up directly in
+`slugs/<slug>.json`.
 The share and `current.json` must agree on the generation. The server caches
 each record for up to five seconds, omits request paths from access logs,
 sets `Cache-Control: no-store`, sandboxes every page into an opaque origin

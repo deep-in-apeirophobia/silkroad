@@ -30,22 +30,30 @@ func (c *cmd) share(args []string) error {
 	}
 	fs := c.flags("share")
 	ttl := fs.Int("ttl-days", 7, "")
+	slug := fs.String("slug", "", "")
 	pos, err := c.parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 || *ttl < 1 || *ttl > 30 {
-		return usagef("usage: ap share <page> [--ttl-days 1-30]")
+		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name>]")
 	}
 	if err := checkPageName(pos[0]); err != nil {
 		return err
+	}
+	path := "/v1/pages/" + pos[0] + "/shares?ttl_days=" + strconv.Itoa(*ttl)
+	if *slug != "" {
+		if !slugPattern.MatchString(*slug) || *slug == "healthz" || *slug == "metrics" {
+			return usagef("invalid slug %q: lowercase letters, digits and -, starting with a letter or digit, at most 63 characters", *slug)
+		}
+		path += "&slug=" + *slug
 	}
 	cl, err := c.client()
 	if err != nil {
 		return err
 	}
 	var v share
-	data, err := cl.DoJSON(http.MethodPost, "/v1/pages/"+pos[0]+"/shares?ttl_days="+strconv.Itoa(*ttl), nil, &v)
+	data, err := cl.DoJSON(http.MethodPost, path, nil, &v)
 	if err != nil {
 		return err
 	}
@@ -101,7 +109,10 @@ func (c *cmd) shareList(args []string) error {
 	return tw.Flush()
 }
 
-var shareID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var (
+	shareID     = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+)
 
 func (c *cmd) shareRevoke(args []string) error {
 	pos, err := c.parse(c.flags("share revoke"), args)

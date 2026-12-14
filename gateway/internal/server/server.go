@@ -79,6 +79,8 @@ type Server struct {
 	mArtifactBytes *metrics.CounterVec
 	mStorageErrors *metrics.CounterVec
 
+	mTelegramCommands *metrics.CounterVec
+
 	svc             ServicesConfig
 	serviceLocks    keyedLocks
 	bg              sync.WaitGroup
@@ -136,6 +138,8 @@ func New(cfg Config) *Server {
 	s.mArtifactOps = m.Counter("ap_gateway_artifact_requests_total", "Artifact requests by operation and result.", "op", "result")
 	s.mArtifactBytes = m.Counter("ap_gateway_artifact_bytes_total", "Artifact bytes transferred, by direction (in, out).", "direction")
 	s.mStorageErrors = m.Counter("ap_gateway_storage_errors_total", "Object storage failures by operation.", "op")
+	s.mTelegramCommands = m.Counter("ap_gateway_telegram_commands_total",
+		"Telegram bot messages by result (ok, help, invalid, error, stale, refused: not from the owner).", "result")
 	m.GaugeFunc("ap_gateway_messages_queued", "Messages waiting for delivery or retry.", func() (float64, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()

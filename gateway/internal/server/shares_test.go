@@ -89,3 +89,83 @@ func TestOwnerShares(t *testing.T) {
 		}
 	}
 }
+
+func TestSlugShares(t *testing.T) {
+	e := newStorageEnv(t, func(c *Config) {
+		c.ShareBaseURL = "https://share.atrin.dev"
+		c.ShareKey = strings.Repeat("x", 32)
+	})
+	agent := e.identity("builder", "agent")
+	site := makeTarGz(t, file("index.html", "report"))
+	page := e.publish(agent, "site", site, "")
+	e.publish(agent, "other", site, "")
+
+	r := e.do("POST", "/v1/pages/site/shares?slug=q4-report", agent, nil)
+	if r.code != 403 || r.str("error", "owner_command") != "ap share site --slug q4-report" {
+		t.Fatal(r.raw)
+	}
+	if r := e.do("POST", "/v1/pages/list/shares?slug=x&ttl_days=2", agent, nil); r.str("error", "owner_command") != "ap share --ttl-days 2 --slug x -- list" {
+		t.Fatal(r.raw)
+	}
+	for _, bad := range []string{"", "Q4", "-x", "a.b", "healthz", strings.Repeat("a", 64)} {
+		if r := e.do("POST", "/v1/pages/site/shares?slug="+bad, e.adminKey, nil); r.code != 400 {
+			t.Fatal(bad, r.raw)
+		}
+	}
+
+	r = e.do("POST", "/v1/pages/site/shares?slug=q4-report", e.adminKey, nil)
+	id := r.str("id")
+	if r.code != 200 || r.str("slug") != "q4-report" || r.str("url") != "https://share.atrin.dev/q4-report/" {
+		t.Fatal(r.raw)
+	}
+	if b, ok := e.fake.Object("pages", slugKey("q4-report")); !ok || !strings.Contains(string(b), page.str("generation")) {
+		t.Fatal(string(b))
+	}
+	if _, ok := e.fake.Object("pages", shareKey(id)); ok {
+		t.Fatal("a slug share has no token record")
+	}
+	if l := e.do("GET", "/v1/shares", e.adminKey, nil); !strings.Contains(l.raw, `"url":"https://share.atrin.dev/q4-report/"`) {
+		t.Fatal(l.raw)
+	}
+
+	// Another page cannot take a live slug; the same page replaces its link.
+	if r := e.do("POST", "/v1/pages/other/shares?slug=q4-report", e.adminKey, nil); r.code != 409 || errCode(r) != "conflict" {
+		t.Fatal(r.raw)
+	}
+	r2 := e.do("POST", "/v1/pages/site/shares?slug=q4-report&ttl_days=1", e.adminKey, nil)
+	if r2.code != 200 || r2.str("id") == id {
+		t.Fatal(r2.raw)
+	}
+	if l := e.do("GET", "/v1/shares", e.adminKey, nil); strings.Contains(l.raw, id) || !strings.Contains(l.raw, r2.str("id")) {
+		t.Fatal(l.raw)
+	}
+	// Revoking the replaced share must not touch the slug's new record.
+	if del := e.do("DELETE", "/v1/shares/"+id, e.adminKey, nil); del.code != 404 {
+		t.Fatal(del.raw)
+	}
+	if _, ok := e.fake.Object("pages", slugKey("q4-report")); !ok {
+		t.Fatal("record removed")
+	}
+
+	// Republishing makes the link stale, which frees the slug for any page.
+	e.publish(agent, "site", site, "")
+	if r := e.do("POST", "/v1/pages/other/shares?slug=q4-report", e.adminKey, nil); r.code != 200 || r.str("page") != "other" {
+		t.Fatal(r.raw)
+	}
+	if del := e.do("DELETE", "/v1/shares/"+e.do("GET", "/v1/shares", e.adminKey, nil).body["shares"].([]any)[0].(map[string]any)["id"].(string), e.adminKey, nil); del.code != 204 {
+		t.Fatal(del.raw)
+	}
+	if keys := e.fake.Keys("pages", "slugs/"); len(keys) != 0 {
+		t.Fatal(keys)
+	}
+
+	// The sweep removes stale slug records too.
+	if r := e.do("POST", "/v1/pages/site/shares?slug=gone", e.adminKey, nil); r.code != 200 {
+		t.Fatal(r.raw)
+	}
+	e.do("DELETE", "/v1/pages/site", agent, nil)
+	e.srv.SweepPages(t.Context())
+	if keys := e.fake.Keys("pages", "slugs/"); len(keys) != 0 {
+		t.Fatal(keys)
+	}
+}

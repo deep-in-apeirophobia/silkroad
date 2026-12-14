@@ -30,12 +30,22 @@ func verifyToken(token, key string, now time.Time) (string, int64, bool) {
 	return id, expires, err == nil && now.Unix() < expires
 }
 
-func (s *Server) resolveShare(ctx context.Context, token string) *current {
-	id, expires, ok := verifyToken(token, s.shareKey, s.now())
+// resolveShare finds the share named by the first path segment: a signed
+// token, or a slug the owner chose. Slugs are page-name shaped and tokens
+// always contain dots, so one segment is never both.
+func (s *Server) resolveShare(ctx context.Context, segment string) *current {
+	if validName(segment) {
+		v, _, err := s.shares.get(ctx, "slugs/"+segment+".json")
+		if err != nil || v == nil || !validName(v.Page) || v.ExpiresAt == nil || v.expired(s.now()) {
+			return nil
+		}
+		return v
+	}
+	id, expires, ok := verifyToken(segment, s.shareKey, s.now())
 	if !ok {
 		return nil
 	}
-	v, _, err := s.shares.get(ctx, id)
+	v, _, err := s.shares.get(ctx, "shares/"+id+".json")
 	if err != nil || v == nil || !validName(v.Page) || v.ExpiresAt == nil || v.ExpiresAt.Unix() != expires || v.expired(s.now()) {
 		return nil
 	}
