@@ -8,6 +8,7 @@ resources:
   # Public share links (infra/README.md, "Public share links on france01").
   - public.yaml
   - public-ingress.yaml
+  - public-cert.yaml
 # S3 credentials come from Secret garage-credentials (apps/garage).
 labels:
   - pairs:

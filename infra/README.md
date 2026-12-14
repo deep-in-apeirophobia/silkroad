@@ -818,9 +818,11 @@ directly on 9090. The Service exposes only 8081.
    Deployment sets `AP_SHARE_BASE_URL=https://share.atrin.dev`. Set it to
    `https://share.atrin-hojjat.com` to print testing URLs instead. Changing
    the host leaves tokens valid on both.
-**Current state (2026-12-14):** steps 1, 2 and the kustomization change are
-done. The route uses Traefik's default certificate (`tls: {}`) and Cloudflare
-SSL mode **Full**; step 3 and Full (strict) are still to do.
+**Current state (2026-12-14):** steps 1 to 4 are done. The certificate is
+`apps/pages/public-cert.yaml` (Certificate `pages-public-tls` from the node's
+ClusterIssuer `letsencrypt`, HTTP-01, plus a NetworkPolicy letting Traefik
+reach the solver pods). Each zone has a Cloudflare Configuration Rule for its
+`share` host that sets SSL to Full (strict) once the certificate is issued.
 
 3. **OWNER** Use cert-manager with an issuer that covers both zones to issue
    a certificate with **both** DNS names above into Secret `pages-public-tls`

@@ -29,7 +29,7 @@ spec:
       services:
         - name: pages-public
           port: 8081
-  # Traefik's default certificate for now: Cloudflare's SSL mode for the
-  # share hosts is Full, which accepts it. Once cert-manager issues
-  # pages-public-tls for both hosts, set secretName and switch to Full (strict).
-  tls: {}
+  # From public-cert.yaml (Let's Encrypt). Until it is issued Traefik serves
+  # its default certificate, which only Cloudflare SSL mode Full accepts.
+  tls:
+    secretName: pages-public-tls
