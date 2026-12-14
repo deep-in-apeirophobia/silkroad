@@ -8,8 +8,8 @@ spec:
     period: 1s
     burst: 60
     # Behind Cloudflare every request comes from an edge IP; limit per client.
-    # A direct hit on the node's IP can set this header itself, so the limit
-    # is best effort for traffic that bypasses Cloudflare.
+    # Only Cloudflare can connect (public-origin-pull.yaml), so the header is
+    # Cloudflare's.
     sourceCriterion:
       requestHeaderName: CF-Connecting-IP
 ---
@@ -33,3 +33,6 @@ spec:
   # its default certificate, which only Cloudflare SSL mode Full accepts.
   tls:
     secretName: pages-public-tls
+    # Only Cloudflare may connect (public-origin-pull.yaml).
+    options:
+      name: cloudflare-origin-pull

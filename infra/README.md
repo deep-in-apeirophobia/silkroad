@@ -798,8 +798,12 @@ keeps a copy of the node file for `validate.sh`. Change the two together.
 The two hostnames `share.atrin-hojjat.com` (testing) and `share.atrin.dev`
 (public) use one `pages-public` route. Traefik limits each client
 (`CF-Connecting-IP`, set by Cloudflare) to 30 requests per second with a burst
-of 60 across both hosts. A client that bypasses Cloudflare and hits the node's
-IP directly can set that header itself. Traefik access logs are off for this route
+of 60 across both hosts. Only Cloudflare can connect: both zones have
+Authenticated Origin Pulls on (zone setting `tls_client_auth`), and the route's
+TLSOption `cloudflare-origin-pull` requires Cloudflare's origin-pull client
+certificate (`apps/pages/public-origin-pull.yaml`). A direct connection to the
+node's IP with a `share` SNI fails the TLS handshake. Turning Authenticated
+Origin Pulls off in either zone takes that zone's share host down. Traefik access logs are off for this route
 because the path contains the bearer token. VictoriaMetrics scrapes the pod
 directly on 9090. The Service exposes only 8081.
 
