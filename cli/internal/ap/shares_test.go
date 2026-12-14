@@ -16,7 +16,7 @@ func TestShareCommands(t *testing.T) {
 	if r := g.run(t, "", "share", "site", "--ttl-days", "2"); r.code != ExitOK || r.stdout != "https://share.example/token/\n" || g.requests[0].Query != "ttl_days=2" {
 		t.Fatal(r)
 	}
-	if r := g.run(t, "", "share", "list", "site"); r.code != ExitOK || !strings.Contains(r.stdout, id) || g.requests[1].Query != "page=site" {
+	if r := g.run(t, "", "share", "list", "site"); r.code != ExitOK || !strings.Contains(r.stdout, id) || !strings.Contains(r.stdout, "https://share.example/token/") || g.requests[1].Query != "page=site" {
 		t.Fatal(r)
 	}
 	if r := g.run(t, "", "share", "--json", "revoke", id); r.code != ExitOK || decodeJSON(t, r.stdout)["ok"] != true {

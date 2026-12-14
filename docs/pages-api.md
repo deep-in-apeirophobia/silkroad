@@ -83,19 +83,21 @@ does not depend on the sweep running.
 
 Only `admin` can create or revoke links. An agent requesting creation
 or revocation gets `403 grant_required` with `owner_command` and
-`owner_notified` as in `docs/gateway-api.md`. Save the bearer URL at creation.
+`owner_notified` as in `docs/gateway-api.md`.
 
 - `POST /v1/pages/{name}/shares?ttl_days=N` (no body): `200` with
   `{"id", "page", "generation", "expires_at", "url"}`. Missing or expired
   page: `404 not_found`. TTL is 1 to 30 days, default 7, capped at the
   page's expiry. Outside that range: `400 invalid_request`.
 - `GET /v1/shares?page=<name>`: `admin` and `viewer` only. `200` with
-  `{"shares": [...]}` in the same format without `url`. Omit `page` for all
-  active shares.
+  `{"shares": [...]}` in the same format. Only `admin` gets `url`,
+  recomputed from the key; `viewer` (the panel) gets the records without it.
+  Omit `page` for all active shares.
 - `DELETE /v1/shares/{id}`: `204` after removing the bucket record, or
   `404 not_found` for an unknown ID.
-- CLI: `ap share <page> [--ttl-days N]` prints the URL. Use `ap share list
-  [<page>]` and `ap share revoke <id>` to manage links. Use `ap share -- list`
+- CLI: `ap share <page> [--ttl-days N]` prints the URL. `ap share list
+  [<page>]` lists active links with their URLs (owner key only), and
+  `ap share revoke <id>` revokes one. Use `ap share -- list`
   or `ap share -- revoke` for pages named like subcommands.
 
 The gateway keeps metadata in SQLite. It signs `<id>.<unix-expiry>` using

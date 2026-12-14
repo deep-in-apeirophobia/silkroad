@@ -53,7 +53,10 @@ func TestOwnerShares(t *testing.T) {
 	if b, ok := e.fake.Object("pages", shareKey(id)); !ok || !strings.Contains(string(b), page.str("generation")) {
 		t.Fatal(string(b))
 	}
-	if l := e.do("GET", "/v1/shares?page=site", e.adminKey, nil); !strings.Contains(l.raw, id) || strings.Contains(l.raw, `"url"`) {
+	if l := e.do("GET", "/v1/shares?page=site", e.adminKey, nil); !strings.Contains(l.raw, id) || !strings.Contains(l.raw, `"url":"`+r.str("url")+`"`) {
+		t.Fatal(l.raw)
+	}
+	if l := e.do("GET", "/v1/shares?page=site", e.identity("panel", "viewer"), nil); l.code != 200 || !strings.Contains(l.raw, id) || strings.Contains(l.raw, `"url"`) {
 		t.Fatal(l.raw)
 	}
 	if l := e.do("GET", "/v1/shares?page=other", e.adminKey, nil); l.raw != "{\"shares\":[]}\n" {

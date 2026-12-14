@@ -90,8 +90,8 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
 - For a public link, ask the owner to run `ap share <page> [--ttl-days N]`
   and send back the URL. Anyone with it can read every file in that publish.
   Links last 7 days by default, at most 30, and end sooner if the page expires,
-  is deleted or is republished. The owner can find IDs with `ap share list
-  [<page>]` and revoke a link with `ap share revoke <id>`.
+  is deleted or is republished. The owner can list links and their URLs with
+  `ap share list [<page>]` and revoke one with `ap share revoke <id>`.
 - A shared page runs sandboxed in an opaque origin: cookies, `localStorage`,
   `sessionStorage`, IndexedDB and service workers do not work there. Keep
   pages you expect to be shared static, with relative paths for their files.
