@@ -12,3 +12,12 @@ configMapGenerator:
     namespace: observability
     files:
       - scrape.yaml
+  # VMUI reads these on page load. Avoid restarting the store for edits.
+  - name: victoria-metrics-dashboards
+    namespace: observability
+    options:
+      disableNameSuffixHash: true
+    files:
+      - dashboards/01-platform.json
+      - dashboards/02-workloads.json
+      - dashboards/03-traffic.json

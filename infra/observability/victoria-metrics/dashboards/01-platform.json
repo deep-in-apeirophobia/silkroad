@@ -1,0 +1,43 @@
+{
+  "title": "Platform health",
+  "rows": [
+    {
+      "title": "Node",
+      "panels": [
+        {
+          "title": "Memory and filesystem usage (%)",
+          "width": 6,
+          "expr": [
+            "100 * sum(node_memory_working_set_bytes{job=\"kubelet-resource\"}) / sum(machine_memory_bytes{job=\"kubelet-cadvisor\"})",
+            "100 * max(container_fs_usage_bytes{id=\"/\"}) / max(container_fs_limit_bytes{id=\"/\"})"
+          ],
+          "alias": ["Memory working set", "Root filesystem"]
+        },
+        {
+          "title": "CPU used (cores)",
+          "width": 6,
+          "expr": ["rate(node_cpu_usage_seconds_total{job=\"kubelet-resource\"}[5m])"],
+          "alias": ["Node"]
+        }
+      ]
+    },
+    {
+      "title": "Monitoring and recovery",
+      "panels": [
+        {
+          "title": "Scrape success by job (%)",
+          "description": "Share of discovered targets that responded. A job disappears when it has no targets.",
+          "width": 6,
+          "expr": ["100 * avg by (job) (up)"],
+          "alias": ["{{job}}"]
+        },
+        {
+          "title": "Container restarts in the last hour",
+          "width": 6,
+          "expr": ["sum by (namespace) (increase(kube_pod_container_status_restarts_total{job=\"kube-state-metrics\"}[1h]))"],
+          "alias": ["{{namespace}}"]
+        }
+      ]
+    }
+  ]
+}
