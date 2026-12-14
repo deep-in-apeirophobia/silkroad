@@ -10,7 +10,7 @@ import (
 
 func TestShareWireFormat(t *testing.T) {
 	e := newStorageEnv(t, func(c *Config) { c.ShareBaseURL = "https://share.atrin.dev"; c.ShareKey = strings.Repeat("x", 32) })
-	v := store.Share{ID: "0123456789abcdef0123456789abcdef", ExpiresAt: time.Unix(1800000000, 0)}
+	v := store.Share{ID: "0123456789abcdef0123456789abcdef", ExpiresAt: new(time.Unix(1800000000, 0))}
 	if got := e.srv.shareJSON(v).URL; got != "https://share.atrin.dev/0123456789abcdef0123456789abcdef.1800000000.0d2291ac3f8e5812a542ed08bbf690c0aa49ae78bc4a25bc952518366000a229/" {
 		t.Fatal(got)
 	}
@@ -124,8 +124,10 @@ func TestSlugShares(t *testing.T) {
 	if _, ok := e.fake.Object("pages", shareKey(id)); ok {
 		t.Fatal("a slug share has no token record")
 	}
-	if l := e.do("GET", "/v1/shares", e.adminKey, nil); !strings.Contains(l.raw, `"url":"https://share.atrin.dev/q4-report/"`) {
-		t.Fatal(l.raw)
+	for _, key := range []string{e.adminKey, e.identity("panel", "viewer")} {
+		if l := e.do("GET", "/v1/shares", key, nil); !strings.Contains(l.raw, `"url":"https://share.atrin.dev/q4-report/"`) {
+			t.Fatal(l.raw)
+		}
 	}
 
 	// Another page cannot take a live slug; the same page replaces its link.
@@ -167,5 +169,132 @@ func TestSlugShares(t *testing.T) {
 	e.srv.SweepPages(t.Context())
 	if keys := e.fake.Keys("pages", "slugs/"); len(keys) != 0 {
 		t.Fatal(keys)
+	}
+}
+
+func TestPermanentSlugSharesAndSitemap(t *testing.T) {
+	e := newStorageEnv(t, func(c *Config) {
+		c.ShareBaseURL = "https://share.atrin.dev"
+		c.ShareKey = strings.Repeat("x", 32)
+	})
+	agent := e.identity("builder", "agent")
+	site := makeTarGz(t, file("index.html", "report"))
+	page := e.publish(agent, "site", site, "ttl_days=2")
+	gen1 := page.str("generation")
+	e.publish(agent, "other", site, "")
+
+	if r := e.do("POST", "/v1/pages/site/shares?slug=home&permanent=true", agent, nil); r.str("error", "owner_command") != "ap share site --slug home --permanent" {
+		t.Fatal(r.raw)
+	}
+	if r := e.do("POST", "/v1/pages/list/shares?slug=home&permanent=1", agent, nil); r.str("error", "owner_command") != "ap share --slug home --permanent -- list" {
+		t.Fatal(r.raw)
+	}
+	for _, q := range []string{"permanent=true", "slug=home&permanent=true&ttl_days=3", "slug=home&permanent=maybe"} {
+		if r := e.do("POST", "/v1/pages/site/shares?"+q, e.adminKey, nil); r.code != 400 {
+			t.Fatal(q, r.raw)
+		}
+	}
+
+	r := e.do("POST", "/v1/pages/site/shares?slug=home&permanent=true", e.adminKey, nil)
+	if r.code != 200 || r.body["expires_at"] != nil || r.body["holds_generation"] != true || r.str("url") != "https://share.atrin.dev/home/" {
+		t.Fatal(r.raw)
+	}
+	record := func() string {
+		t.Helper()
+		b, ok := e.fake.Object("pages", slugKey("home"))
+		if !ok {
+			t.Fatal("no record")
+		}
+		return string(b)
+	}
+	if got := record(); !strings.Contains(got, `"expires_at":null`) || !strings.Contains(got, `"holds_generation":true`) {
+		t.Fatal(got)
+	}
+	// The page itself is not pinned: the share holds the generation instead.
+	if p := e.do("GET", "/v1/pages/site", e.adminKey, nil); p.body["pinned"] != false {
+		t.Fatal(p.raw)
+	}
+	if r := e.do("POST", "/v1/pages/other/shares?slug=blog&ttl_days=1", e.adminKey, nil); r.code != 200 {
+		t.Fatal(r.raw)
+	}
+	e.do("POST", "/v1/pages/other/shares", e.adminKey, nil) // token links stay out of the sitemap
+
+	sitemap := func() string {
+		t.Helper()
+		b, ok := e.fake.Object("pages", "sitemap.xml")
+		if !ok {
+			t.Fatal("no sitemap")
+		}
+		return string(b)
+	}
+	if got, want := sitemap(), `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>https://share.atrin.dev/blog/</loc><lastmod>`+page.str("published_at")+`</lastmod></url>
+<url><loc>https://share.atrin.dev/home/</loc><lastmod>`+page.str("published_at")+`</lastmod></url>
+</urlset>
+`; got != want {
+		t.Fatal(got)
+	}
+
+	// The page expires and is swept; the permanent link and its files stay.
+	e.clock = e.clock.Add(3 * 24 * time.Hour)
+	e.srv.SweepPages(t.Context())
+	if p := e.do("GET", "/v1/pages/site", e.adminKey, nil); p.code != 404 {
+		t.Fatal(p.raw)
+	}
+	if _, ok := e.fake.Object("pages", "sites/site/"+gen1+"/index.html"); !ok {
+		t.Fatal("held generation deleted")
+	}
+	if _, ok := e.fake.Object("pages", "sites/site/current.json"); ok {
+		t.Fatal("expired page still current")
+	}
+	if l := e.do("GET", "/v1/shares", e.adminKey, nil); !strings.Contains(l.raw, `"slug":"home"`) || strings.Contains(l.raw, `"slug":"blog"`) {
+		t.Fatal(l.raw)
+	}
+	if got := sitemap(); !strings.Contains(got, "<url><loc>https://share.atrin.dev/home/</loc></url>") || strings.Contains(got, "blog") {
+		t.Fatal(got)
+	}
+
+	// Publishing the name again moves the page on: the held generation gets
+	// seven days, and keeps being served until then.
+	e.publish(agent, "site", site, "")
+	if got := record(); !strings.Contains(got, `"expires_at":"`+rfc3339(e.clock.Add(7*24*time.Hour))+`"`) || !strings.Contains(got, gen1) {
+		t.Fatal(got)
+	}
+	if _, ok := e.fake.Object("pages", "sites/site/"+gen1+"/index.html"); !ok {
+		t.Fatal("held generation deleted on republish")
+	}
+	// A second republish changes nothing for it.
+	e.publish(agent, "site", site, "")
+	if got := record(); !strings.Contains(got, rfc3339(e.clock.Add(7*24*time.Hour))) {
+		t.Fatal(got)
+	}
+	e.clock = e.clock.Add(7*24*time.Hour + time.Second)
+	e.srv.SweepPages(t.Context())
+	if keys := e.fake.Keys("pages", "slugs/"); len(keys) != 0 {
+		t.Fatal(keys)
+	}
+	if _, ok := e.fake.Object("pages", "sites/site/"+gen1+"/index.html"); ok {
+		t.Fatal("released generation kept")
+	}
+	if got := sitemap(); strings.Contains(got, "<url>") {
+		t.Fatal(got)
+	}
+
+	// Deleting the page on purpose takes a permanent link down with it.
+	if r := e.do("POST", "/v1/pages/site/shares?slug=home&permanent=true", e.adminKey, nil); r.code != 200 {
+		t.Fatal(r.raw)
+	}
+	if d := e.do("DELETE", "/v1/pages/site", agent, nil); d.code != 204 {
+		t.Fatal(d.raw)
+	}
+	if keys := e.fake.Keys("pages", "slugs/"); len(keys) != 0 {
+		t.Fatal(keys)
+	}
+	if keys := e.fake.Keys("pages", "sites/site/"); len(keys) != 0 {
+		t.Fatal(keys)
+	}
+	if l := e.do("GET", "/v1/shares", e.adminKey, nil); strings.Contains(l.raw, "home") {
+		t.Fatal(l.raw)
 	}
 }

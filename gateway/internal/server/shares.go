@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/http"
@@ -42,7 +43,7 @@ func validSlug(v string) bool { return pageName.MatchString(v) && !reservedPageN
 
 type shareView struct {
 	store.Share
-	URL string `json:"url"`
+	URL string `json:"url,omitempty"`
 }
 
 func (s *Server) shareJSON(v store.Share) shareView {
@@ -107,26 +108,34 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_request", "slug must match ^[a-z0-9][a-z0-9-]{0,62}$ and not be healthz or metrics", "")
 		return
 	}
-	cmd := "ap share"
-	if name == "list" || name == "revoke" {
-		cmd += fmt.Sprintf(" --ttl-days %d", days)
-		if slug != "" {
-			cmd += " --slug " + slug
+	permanent := false
+	if q.Has("permanent") {
+		b, err := strconv.ParseBool(q.Get("permanent"))
+		if err != nil || (b && (slug == "" || q.Has("ttl_days"))) {
+			writeError(w, 400, "invalid_request", "permanent=true needs a slug and no ttl_days", "")
+			return
 		}
-		cmd += " -- " + name
-	} else {
-		cmd += " " + name
-		if q.Has("ttl_days") {
-			cmd += " --ttl-days " + strconv.Itoa(days)
-		}
-		if slug != "" {
-			cmd += " --slug " + slug
-		}
+		permanent = b
+	}
+	subcommand := name == "list" || name == "revoke"
+	flags := ""
+	if q.Has("ttl_days") || (subcommand && !permanent) {
+		flags += " --ttl-days " + strconv.Itoa(days)
+	}
+	if slug != "" {
+		flags += " --slug " + slug
+	}
+	if permanent {
+		flags += " --permanent"
+	}
+	cmd := "ap share " + name + flags
+	if subcommand {
+		cmd = "ap share" + flags + " -- " + name
 	}
 	if !s.shareAdmin(w, r, cmd) || !s.sharingReady(w) {
 		return
 	}
-	v, err := s.createShare(context.WithoutCancel(r.Context()), name, days, slug)
+	v, err := s.createShare(context.WithoutCancel(r.Context()), shareRequest{Page: name, Days: days, Slug: slug, Permanent: permanent})
 	var se storageFailure
 	var taken slugInUse
 	switch {
@@ -148,28 +157,44 @@ type slugInUse struct{ store.Share }
 
 func (e slugInUse) Error() string { return "slug " + e.Slug + " is in use by share " + e.ID }
 
-// createShare links the page's current generation for days, capped at the
-// page's expiry. It returns store.ErrNotFound for a missing or expired page.
-// The caller has checked that the owner asked for it.
-func (s *Server) createShare(ctx context.Context, name string, days int, slug string) (store.Share, error) {
-	unlock := s.pageLocks.lock(name)
+type shareRequest struct {
+	Page string
+	Days int    // ignored when Permanent
+	Slug string // "" for a token share
+	// Permanent (slug shares only) never expires and holds its generation:
+	// the files stay and the link serves them past the page's expiry. A
+	// republish gives it holdExpiry (see holdGenerations).
+	Permanent bool
+}
+
+// createShare links the page's current generation for req.Days, capped at
+// the page's expiry. It returns store.ErrNotFound for a missing or expired
+// page. The caller has checked that the owner asked for it.
+func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share, error) {
+	unlock := s.pageLocks.lock(req.Page)
 	defer unlock()
-	p, err := s.st.GetPage(ctx, name)
+	p, err := s.st.GetPage(ctx, req.Page)
 	if err == nil && p.Expired(s.now()) {
 		err = store.ErrNotFound
 	}
 	if err != nil {
 		return store.Share{}, err
 	}
-	expires := s.now().Add(time.Duration(days) * 24 * time.Hour)
-	if p.ExpiresAt != nil && p.ExpiresAt.Before(expires) {
-		expires = *p.ExpiresAt
+	var expires *time.Time
+	if !req.Permanent {
+		t := s.now().Add(time.Duration(req.Days) * 24 * time.Hour)
+		if p.ExpiresAt != nil && p.ExpiresAt.Before(t) {
+			t = *p.ExpiresAt
+		}
+		t = t.UTC().Truncate(time.Second)
+		expires = &t
 	}
 	var id [16]byte
 	rand.Read(id[:])
-	v := store.Share{ID: hex.EncodeToString(id[:]), Page: name, Generation: p.Generation, ExpiresAt: expires.UTC().Truncate(time.Second), Slug: slug}
+	v := store.Share{ID: hex.EncodeToString(id[:]), Page: req.Page, Generation: p.Generation, ExpiresAt: expires,
+		Slug: req.Slug, HoldsGeneration: req.Permanent}
 	data, _ := json.Marshal(v)
-	if slug != "" {
+	if req.Slug != "" {
 		return v, s.putSlugShare(ctx, v, data)
 	}
 	// Publish before listing the ID: a concurrent revoke must never be
@@ -226,6 +251,7 @@ func (s *Server) putSlugShare(ctx context.Context, v store.Share, data []byte) e
 		}
 		return storageFailure{err}
 	}
+	s.writeSitemap(ctx)
 	return nil
 }
 
@@ -244,15 +270,16 @@ func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	// The URL is the bearer credential, recomputed from the key. Only the
-	// owner sees it: viewers (the panel) get the records without it.
-	if !identityFrom(r.Context()).IsAdmin() || len(s.cfg.ShareKey) < 32 || s.cfg.ShareBaseURL == "" {
-		writeJSON(w, 200, map[string]any{"shares": shares})
-		return
-	}
+	// A token URL is the bearer credential, recomputed from the key. Only
+	// the owner sees it; viewers (the panel) get those records without it.
+	// A slug URL is public by design, so viewers get it too.
+	admin := identityFrom(r.Context()).IsAdmin()
 	views := make([]shareView, len(shares))
 	for i, v := range shares {
-		views[i] = s.shareJSON(v)
+		views[i] = shareView{Share: v}
+		if s.sharingConfigured() && (admin || v.Slug != "") {
+			views[i] = s.shareJSON(v)
+		}
 	}
 	writeJSON(w, 200, map[string]any{"shares": views})
 }
@@ -270,7 +297,11 @@ func (s *Server) removeShare(ctx context.Context, v store.Share) error {
 	if _, err := s.st.GetShare(ctx, v.ID); err != nil {
 		return err
 	}
-	return s.removeShareLocked(ctx, v)
+	if err := s.removeShareLocked(ctx, v); err != nil {
+		return err
+	}
+	s.writeSitemap(ctx)
+	return nil
 }
 
 // removeShareLocked needs the slug lock for a slug share.
@@ -321,4 +352,108 @@ func (s *Server) sweepShares(ctx context.Context) {
 			s.log.Error("sweep: delete share", "err", err)
 		}
 	}
+	// Also catches slug shares made stale by a republish, page expiry or
+	// deletion, which change no share row.
+	s.writeSitemap(ctx)
+}
+
+// holdExpiry is what a permanent share gets once the page moves on: the
+// share default, counted from the republish.
+const holdExpiry = 7 * 24 * time.Hour
+
+// holdGenerations runs after the page's generation changes to current: each
+// permanent share of an older generation gets holdExpiry and keeps serving
+// that generation until then. It returns the generations live shares hold,
+// which must not be deleted. Callers hold the page's lock; on error they
+// delete nothing.
+func (s *Server) holdGenerations(ctx context.Context, page, current string) ([]string, error) {
+	holding, err := s.st.HoldingShares(ctx, page)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range holding {
+		if v.ExpiresAt != nil || v.Generation == current || v.Slug == "" {
+			continue
+		}
+		exp := s.now().Add(holdExpiry).UTC().Truncate(time.Second)
+		if err := s.expireHeldShare(ctx, v, exp); err != nil {
+			// The record still says permanent; the row's expiry is what the
+			// sweep acts on, and it removes the record then.
+			s.log.Error("give a held share its expiry", "share", v.ID, "err", err)
+		}
+	}
+	return s.st.HeldGenerations(ctx, page, s.now())
+}
+
+func (s *Server) expireHeldShare(ctx context.Context, v store.Share, exp time.Time) error {
+	unlock := s.slugLock(v.Slug)
+	defer unlock()
+	if err := s.st.SetShareExpiry(ctx, v.ID, exp); err != nil {
+		return err
+	}
+	v.ExpiresAt = &exp
+	data, _ := json.Marshal(v)
+	if err := s.cfg.Pages.Put(ctx, slugKey(v.Slug), bytes.NewReader(data), int64(len(data))); err != nil {
+		s.mStorageErrors.Inc("share_put")
+		return err
+	}
+	s.log.Info("permanent share now expires: the page was republished", "share", v.ID, "slug", v.Slug, "expires_at", rfc3339(exp))
+	return nil
+}
+
+// removeHoldingShares revokes the page's permanent shares when the page is
+// deleted on purpose; expiry alone leaves them serving.
+func (s *Server) removeHoldingShares(ctx context.Context, page string) error {
+	holding, err := s.st.HoldingShares(ctx, page)
+	if err != nil {
+		return err
+	}
+	for _, v := range holding {
+		if err := s.removeShare(ctx, v); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+// sitemapKey is outside slugs/ so no slug can name it.
+const sitemapKey = "sitemap.xml"
+
+// writeSitemap renders the live slug shares into the pages bucket, where
+// the public pages server serves it at /sitemap.xml. Token links never
+// appear in it. URLs use AP_SHARE_BASE_URL, the host links are printed for.
+func (s *Server) writeSitemap(ctx context.Context) {
+	if !s.sharingConfigured() {
+		return
+	}
+	s.sitemapMu.Lock()
+	defer s.sitemapMu.Unlock()
+	entries, err := s.st.SitemapEntries(ctx, s.now())
+	if err != nil {
+		s.log.Error("sitemap: list slug shares", "err", err)
+		return
+	}
+	var b bytes.Buffer
+	b.WriteString(xml.Header + `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` + "\n")
+	base := strings.TrimRight(s.cfg.ShareBaseURL, "/") + "/"
+	for _, e := range entries {
+		b.WriteString("<url><loc>")
+		xml.EscapeText(&b, []byte(base+e.Slug+"/"))
+		b.WriteString("</loc>")
+		if e.PublishedAt != nil { // unknown once a republish leaves a held generation behind
+			b.WriteString("<lastmod>" + e.PublishedAt.UTC().Format(time.RFC3339) + "</lastmod>")
+		}
+		b.WriteString("</url>\n")
+	}
+	b.WriteString("</urlset>\n")
+	if bytes.Equal(b.Bytes(), s.sitemapLast) {
+		return
+	}
+	if err := s.cfg.Pages.Put(ctx, sitemapKey, bytes.NewReader(b.Bytes()), int64(b.Len())); err != nil {
+		s.mStorageErrors.Inc("sitemap_put")
+		s.log.Error("sitemap: write", "err", err)
+		s.sitemapLast = nil
+		return
+	}
+	s.sitemapLast = b.Bytes()
 }

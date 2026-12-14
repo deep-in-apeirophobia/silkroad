@@ -110,3 +110,41 @@ func TestPublicSlug(t *testing.T) {
 	h.clock.t = time.Date(2027, 1, 15, 8, 0, 0, 0, time.UTC)
 	h.expectBody("/report/", 404, "404 not found\n")
 }
+
+func TestPublicHeldGeneration(t *testing.T) {
+	h := publicHarness(t)
+	h.store.put("slugs/home.json", `{"page":"site","generation":"g1","expires_at":null,"holds_generation":true}`)
+	h.store.put("slugs/plain.json", `{"page":"site","generation":"g1","expires_at":null}`)
+	h.clock.t = time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)
+	h.expectBody("/home/", 200, "report")
+	h.expectBody("/plain/", 200, "report")
+	// Republished, and later gone entirely: the held link still serves g1.
+	h.store.publish("site", "g2", nil, map[string]string{"index.html": "new"})
+	h.clock.advance(5 * time.Second)
+	h.expectBody("/home/", 200, "report")
+	h.expectBody("/home/img/file", 200, "asset")
+	h.expectBody("/plain/", 404, "404 not found\n")
+	h.store.del("sites/site/current.json")
+	h.clock.advance(5 * time.Second)
+	h.expectBody("/home/", 200, "report")
+	// A token record cannot claim to hold its generation.
+	h = publicHarness(t)
+	h.store.put("shares/"+testID+".json", `{"page":"site","generation":"g1","expires_at":"2027-01-15T08:00:00Z","holds_generation":true}`)
+	h.store.publish("site", "g2", nil, map[string]string{"index.html": "new"})
+	h.expectBody("/"+testToken+"/", 404, "404 not found\n")
+}
+
+func TestPublicRobotsAndSitemap(t *testing.T) {
+	h := publicHarness(t)
+	h.expectBody("https://share.atrin.dev/robots.txt", 200, "User-agent: *\nAllow: /\nSitemap: https://share.atrin.dev/sitemap.xml\n")
+	h.expectBody("/sitemap.xml", 404, "404 not found\n")
+	const sitemap = `<urlset><url><loc>https://share.atrin.dev/home/</loc></url></urlset>`
+	h.store.put("sitemap.xml", sitemap)
+	if w := h.expectBody("/sitemap.xml", 200, sitemap); w.Header().Get("Content-Type") != "application/xml" {
+		t.Fatal(w.Header())
+	}
+	// The tailnet server has neither.
+	h.srv = New(Config{Store: h.store, Now: h.clock.now})
+	h.expectBody("/robots.txt", 404, "404 not found\n")
+	h.expectBody("/sitemap.xml", 404, "404 not found\n")
+}

@@ -508,6 +508,9 @@ func (s *Server) overview(ctx context.Context) *Overview {
 	default:
 		for _, sh := range shares {
 			row := ShareRow{Page: text(sh.Page, 64), ID: text(sh.ID, 64), Expires: stamp(sh.ExpiresAt, now)}
+			if sh.ExpiresAt == "" { // a permanent slug share: expires_at is null
+				row.Expires = Stamp{Rel: "never"}
+			}
 			if t, err := time.Parse(time.RFC3339Nano, sh.ExpiresAt); err == nil && t.Sub(now) < 72*time.Hour {
 				row.Soon = true
 			}

@@ -138,6 +138,21 @@ var migrations = []string{
 	// row holds a slug, stale or not, so its bucket record has one owner.
 	`ALTER TABLE page_shares ADD COLUMN slug TEXT;
 	CREATE UNIQUE INDEX page_shares_slug ON page_shares (slug) WHERE slug IS NOT NULL;`,
+	// Permanent slug shares: expires_at becomes nullable (NULL: permanent)
+	// and holds_generation keeps the shared generation's files past the
+	// page's republish or expiry.
+	`CREATE TABLE page_shares_new (
+		id TEXT PRIMARY KEY,
+		page TEXT NOT NULL,
+		generation TEXT NOT NULL,
+		expires_at INTEGER,
+		slug TEXT,
+		holds_generation INTEGER NOT NULL DEFAULT 0
+	);
+	INSERT INTO page_shares_new (id,page,generation,expires_at,slug) SELECT id,page,generation,expires_at,slug FROM page_shares;
+	DROP TABLE page_shares;
+	ALTER TABLE page_shares_new RENAME TO page_shares;
+	CREATE UNIQUE INDEX page_shares_slug ON page_shares (slug) WHERE slug IS NOT NULL;`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

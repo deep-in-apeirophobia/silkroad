@@ -81,6 +81,9 @@ type Server struct {
 
 	mTelegramCommands *metrics.CounterVec
 
+	sitemapMu   sync.Mutex
+	sitemapLast []byte // last sitemap written, to skip identical rewrites
+
 	svc             ServicesConfig
 	serviceLocks    keyedLocks
 	bg              sync.WaitGroup

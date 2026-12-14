@@ -46,7 +46,11 @@ public listener. It selects the host, so the same signed path works on either
 hostname. Scrape `/metrics` directly on pod port 9090. A token request must
 pass the signature and expiry checks before the server looks up a share in
 Garage; a slug (`/<slug>/`, page-name shaped) is looked up directly in
-`slugs/<slug>.json`.
+`slugs/<slug>.json`, and its responses drop `X-Robots-Tag: noindex`. A slug
+record with `holds_generation` (a permanent share) serves its generation
+without consulting `current.json`.
+`/sitemap.xml` serves the gateway's `sitemap.xml` from the bucket and
+`/robots.txt` points crawlers at it.
 The share and `current.json` must agree on the generation. The server caches
 each record for up to five seconds, omits request paths from access logs,
 sets `Cache-Control: no-store`, sandboxes every page into an opaque origin

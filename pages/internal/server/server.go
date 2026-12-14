@@ -191,6 +191,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		route = "healthz"
 	case "/metrics":
 		route = "metrics"
+	case "/robots.txt", "/sitemap.xml":
+		if s.shares != nil { // tailnet pages are never crawled
+			route = strings.TrimPrefix(r.URL.Path, "/")
+		}
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		if s.shares == nil {
@@ -205,6 +209,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handleHealthz(rec, r)
 		case "metrics":
 			s.Metrics(rec, r)
+		case "robots.txt":
+			s.handleRobots(rec, r)
+		case "sitemap.xml":
+			s.handleSitemap(rec, r)
 		default:
 			s.handlePage(rec, r)
 		}
@@ -244,6 +252,7 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 			if validName(name) {
 				// A slug link is public by choice, so search engines may
 				// index it. Token links and every error stay noindex.
+				// The gateway lists live slugs in /sitemap.xml.
 				w.Header().Del("X-Robots-Tag")
 			}
 			name = share.Page
@@ -265,10 +274,13 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cur, fresh, err := s.cache.get(r.Context(), name)
-	if err != nil {
-		s.lookupFailed(w, r, name, err)
-		return
+	cur, fresh := share, false
+	if share == nil || !share.HoldsGeneration {
+		var err error
+		if cur, fresh, err = s.cache.get(r.Context(), name); err != nil {
+			s.lookupFailed(w, r, name, err)
+			return
+		}
 	}
 	if cur == nil || cur.expired(s.now()) || (share != nil && (cur.Generation != share.Generation || share.expired(s.now()))) {
 		s.plainError(w, http.StatusNotFound)

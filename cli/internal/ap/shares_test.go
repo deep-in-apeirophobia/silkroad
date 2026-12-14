@@ -22,6 +22,9 @@ func TestShareCommands(t *testing.T) {
 	if r := g.run(t, "", "share", "site", "--slug", "q4-report"); r.code != ExitOK || g.requests[2].Query != "ttl_days=7&slug=q4-report" {
 		t.Fatal(r, g.requests[2].Query)
 	}
+	if r := g.run(t, "", "share", "site", "--slug", "home", "--permanent"); r.code != ExitOK || g.requests[3].Query != "permanent=true&slug=home" {
+		t.Fatal(r, g.requests[3].Query)
+	}
 	if r := g.run(t, "", "share", "--json", "revoke", id); r.code != ExitOK || decodeJSON(t, r.stdout)["ok"] != true {
 		t.Fatal(r)
 	}
@@ -31,7 +34,7 @@ func TestShareCommands(t *testing.T) {
 	if r := g.run(t, "", "share", "other"); r.code != ExitForbidden || !strings.Contains(r.stderr, "ap share other --ttl-days 7") {
 		t.Fatal(r)
 	}
-	for _, args := range [][]string{{"share", "site", "--ttl-days", "31"}, {"share", "revoke", "../id"}, {"share", "list", "../site"}, {"share", "site", "--slug", "Q4"}, {"share", "site", "--slug", "a/b"}, {"share", "site", "--slug", "metrics"}} {
+	for _, args := range [][]string{{"share", "site", "--ttl-days", "31"}, {"share", "revoke", "../id"}, {"share", "list", "../site"}, {"share", "site", "--slug", "Q4"}, {"share", "site", "--slug", "a/b"}, {"share", "site", "--slug", "metrics"}, {"share", "site", "--permanent"}, {"share", "site", "--slug", "x", "--permanent", "--ttl-days", "3"}} {
 		if r := g.run(t, "", args...); r.code != ExitUsage {
 			t.Fatal(r)
 		}

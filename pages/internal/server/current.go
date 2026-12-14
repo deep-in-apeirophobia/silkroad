@@ -17,6 +17,10 @@ type current struct {
 	Page       string     `json:"page"` // required for shares
 	Generation string     `json:"generation"`
 	ExpiresAt  *time.Time `json:"expires_at"` // nil: pinned
+	// HoldsGeneration (slug share records only): serve Generation as long
+	// as the record lives, whatever current.json says. The gateway keeps
+	// its files and removes the record when the page is deleted.
+	HoldsGeneration bool `json:"holds_generation"`
 }
 
 func (c *current) expired(now time.Time) bool {

@@ -116,7 +116,7 @@ func (s *Server) telegramCommand(ctx context.Context, text string) string {
 		s.mTelegramCommands.Inc("error")
 		return "Public sharing is not configured on this gateway."
 	}
-	v, err := s.createShare(context.WithoutCancel(ctx), name, days, "")
+	v, err := s.createShare(context.WithoutCancel(ctx), shareRequest{Page: name, Days: days})
 	var se storageFailure
 	switch {
 	case errors.Is(err, store.ErrNotFound):
