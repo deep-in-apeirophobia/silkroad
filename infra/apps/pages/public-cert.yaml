@@ -1,0 +1,40 @@
+# Let's Encrypt certificate for the public share hosts, from the
+# ClusterIssuer "letsencrypt" that france01's cert-manager already runs
+# (HTTP-01, ingress class traefik; not managed by this repo). The challenge
+# comes in through Cloudflare like any other request, and Traefik routes it
+# to the solver Ingress cert-manager creates in this namespace.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: pages-public-tls
+spec:
+  secretName: pages-public-tls
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt
+  dnsNames:
+    - share.atrin.dev
+    - share.atrin-hojjat.com
+---
+# default-deny-ingress also covers the HTTP-01 solver pods cert-manager
+# starts here; let Traefik reach them on the solver port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: acme-http01-solver
+spec:
+  podSelector:
+    matchLabels:
+      acme.cert-manager.io/http01-solver: "true"
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 8089
+          protocol: TCP
