@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"agent-platform/gateway/internal/storage"
 	"agent-platform/gateway/internal/store"
 )
 
@@ -477,11 +478,26 @@ func (s *Server) sweepSlugRecords(ctx context.Context) {
 		s.log.Error("sweep: list slug records", "err", err)
 		return
 	}
+	// Every record, plus every live slug row: a row whose record write
+	// failed outright gets its record once storage is back.
+	slugs := map[string]bool{}
 	for _, o := range objs {
-		slug, ok := strings.CutSuffix(strings.TrimPrefix(o.Key, "slugs/"), ".json")
-		if !ok || !validSlug(slug) {
-			continue
+		if slug, ok := strings.CutSuffix(strings.TrimPrefix(o.Key, "slugs/"), ".json"); ok && validSlug(slug) {
+			slugs[slug] = true
 		}
+	}
+	live, err := s.st.Shares(ctx, "", s.now(), true)
+	if err != nil {
+		s.mSweepErrors.Inc()
+		s.log.Error("sweep: list shares", "err", err)
+		return
+	}
+	for _, v := range live {
+		if v.Slug != "" {
+			slugs[v.Slug] = true
+		}
+	}
+	for slug := range slugs {
 		unlock := s.slugLock(slug)
 		s.reconcileSlugRecord(ctx, slug)
 		unlock()
@@ -489,7 +505,8 @@ func (s *Server) sweepSlugRecords(ctx context.Context) {
 }
 
 // reconcileSlugRecord makes slug's record match its row: deleted when
-// there is no row, rewritten when a late write left another share's data.
+// there is no row, written when missing, rewritten when a late write left
+// another share's data. The row is the source of truth.
 // The caller holds the slug lock.
 func (s *Server) reconcileSlugRecord(ctx context.Context, slug string) {
 	key := slugKey(slug)
@@ -510,15 +527,19 @@ func (s *Server) reconcileSlugRecord(ctx context.Context, slug string) {
 	}
 	want, _ := json.Marshal(v)
 	rc, _, err := s.cfg.Pages.Get(ctx, key)
-	if err != nil {
+	var have []byte
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+	case err != nil:
 		s.mSweepErrors.Inc()
 		s.log.Error("sweep: read slug record", "slug", slug, "err", err)
 		return
-	}
-	have, err := io.ReadAll(io.LimitReader(rc, 64<<10))
-	rc.Close()
-	if err != nil || bytes.Equal(have, want) {
-		return
+	default:
+		have, err = io.ReadAll(io.LimitReader(rc, 64<<10))
+		rc.Close()
+		if err != nil || bytes.Equal(have, want) {
+			return
+		}
 	}
 	if err := s.cfg.Pages.Put(ctx, key, bytes.NewReader(want), int64(len(want))); err != nil {
 		s.mSweepErrors.Inc()

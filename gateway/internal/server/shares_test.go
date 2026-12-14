@@ -333,8 +333,20 @@ func TestSlugShareRecovery(t *testing.T) {
 	}
 	reqs := e.fake.Requests()
 	e.srv.sweepSlugRecords(t.Context())
-	if n := e.fake.Requests() - reqs; n != 2 { // LIST and GET, no PUT
+	if n := e.fake.Requests() - reqs; n != 2 { // LIST and GET, no PUT (and no row-only slugs yet)
 		t.Fatal(n)
+	}
+
+	// A live share whose record write failed outright gets it once storage
+	// is back.
+	e.fake.Fail = func(method, key string) bool { return key == slugKey("later") }
+	if r := e.do("POST", "/v1/pages/site/shares?slug=later&permanent=true", e.adminKey, nil); r.code != 503 {
+		t.Fatal(r.raw)
+	}
+	e.fake.Fail = nil
+	e.srv.SweepPages(t.Context())
+	if b, ok := e.fake.Object("pages", slugKey("later")); !ok || !strings.Contains(string(b), `"slug":"later"`) {
+		t.Fatal(string(b))
 	}
 
 	// A record with no row (a late write after a rollback) is swept.
