@@ -84,6 +84,9 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: pages
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: pages-public
       ports:
         - port: 3900
           protocol: TCP

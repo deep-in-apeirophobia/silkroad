@@ -127,6 +127,13 @@ var migrations = []string{
 	);
 	CREATE INDEX services_owner ON services (owner);
 	CREATE INDEX messages_created ON messages (created_at);`,
+	// Retain stale rows until the sweep has removed their bucket records.
+	`CREATE TABLE page_shares (
+		id TEXT PRIMARY KEY,
+		page TEXT NOT NULL,
+		generation TEXT NOT NULL,
+		expires_at INTEGER NOT NULL
+	);`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

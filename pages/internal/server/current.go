@@ -12,8 +12,9 @@ import (
 	"agent-platform/pages/internal/s3"
 )
 
-// current is the parsed sites/<name>/current.json.
+// current is a generation pointer, either current.json or a share record.
 type current struct {
+	Page       string     `json:"page"` // required for shares
 	Generation string     `json:"generation"`
 	ExpiresAt  *time.Time `json:"expires_at"` // nil: pinned
 }
@@ -41,6 +42,7 @@ type cacheEntry struct {
 // S3 call. Errors are not cached. The map is bounded: names come from
 // requests, so a scan of random valid names must not grow it without limit.
 type currentCache struct {
+	key        func(string) string
 	store      Store
 	ttl        time.Duration
 	maxEntries int
@@ -135,7 +137,8 @@ func (c *currentCache) sweepLocked() {
 }
 
 func (c *currentCache) fetch(ctx context.Context, name string) (*current, error) {
-	obj, err := c.store.Get(ctx, currentKey(name), s3.GetOptions{})
+	key := c.key(name)
+	obj, err := c.store.Get(ctx, key, s3.GetOptions{})
 	if errors.Is(err, s3.ErrNotFound) {
 		return nil, nil
 	}
@@ -145,17 +148,17 @@ func (c *currentCache) fetch(ctx context.Context, name string) (*current, error)
 	defer obj.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(obj.Body, maxCurrentBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", currentKey(name), err)
+		return nil, fmt.Errorf("read %s: %w", key, err)
 	}
 	if len(data) > maxCurrentBytes {
-		return nil, fmt.Errorf("%w: %s is over %d bytes", errBadCurrent, currentKey(name), maxCurrentBytes)
+		return nil, fmt.Errorf("%w: %s is over %d bytes", errBadCurrent, key, maxCurrentBytes)
 	}
 	var cur current
 	if err := json.Unmarshal(data, &cur); err != nil {
-		return nil, fmt.Errorf("%w: %s: %v", errBadCurrent, currentKey(name), err)
+		return nil, fmt.Errorf("%w: %s: %v", errBadCurrent, key, err)
 	}
 	if !validGeneration(cur.Generation) {
-		return nil, fmt.Errorf("%w: %s: unusable generation %q", errBadCurrent, currentKey(name), cur.Generation)
+		return nil, fmt.Errorf("%w: %s: unusable generation %q", errBadCurrent, key, cur.Generation)
 	}
 	return &cur, nil
 }

@@ -1,6 +1,6 @@
 ---
 name: ap
-description: Use the `ap` CLI to message the owner (blocked, finished, need a decision), to publish an HTML report or static site for the owner to view (`ap publish`), to keep files between tasks (`ap artifact`), to deploy and debug a small Go or Rust service on the cluster (`ap deploy`, `ap status`, `ap logs`, `ap db create`), to check delivery of a sent message, to see your identity and grants, and to handle an `ap` permission error (exit 4, `grant_required`, `owner_command`).
+description: Use the `ap` CLI to message the owner (blocked, finished, need a decision), to publish an HTML report or static site (`ap publish`), to request a public page link (`ap share`), to keep files between tasks (`ap artifact`), to deploy and debug a small Go or Rust service on the cluster (`ap deploy`, `ap status`, `ap logs`, `ap db create`), to check delivery of a sent message, to see your identity and grants, and to handle an `ap` permission error (exit 4, `grant_required`, `owner_command`).
 ---
 
 # ap
@@ -86,7 +86,12 @@ ap publish ./dist --name acme-perf-report   # prints https://pages.<tailnet>/acm
 ap publish summary.html --name acme-weekly  # a lone HTML file is served as index.html
 ```
 
-- Pages are private to the owner's tailnet. Do not send the URL to anyone else.
+- `ap publish` prints a tailnet URL. Send it only to the owner.
+- For a public link, ask the owner to run `ap share <page> [--ttl-days N]`
+  and send back the URL. Anyone with it can read every file in that publish.
+  Links last 7 days by default, at most 30, and end sooner if the page expires,
+  is deleted or is republished. The owner can find IDs with `ap share list
+  [<page>]` and revoke a link with `ap share revoke <id>`.
 - A page expires 30 days after its last publish (`--ttl-days 1-30` for less).
   Republishing the same `--name` replaces it and resets the clock. Only the
   owner can keep a page longer (`ap page pin`); if it must outlive 30 days, ask.
@@ -280,7 +285,8 @@ Your next moves:
    runs `owner_command`.
 2. Tell your user what was blocked and quote `owner_command`.
 3. Carry on with any work that does not need the grant, or finish the task
-   there. After the owner confirms, run the original command once.
+   there. For `ap share`, use the URL or confirmation from the owner. Never
+   retry that owner command. For a grant, retry once after confirmation.
 
 Without `owner_command`, the action is outside what agents can do: report it
 and move on.

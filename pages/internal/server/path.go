@@ -28,10 +28,7 @@ func splitRequestPath(p string) (name, rest string, hasSlash, ok bool) {
 		return "", "", false, false
 	}
 	name, rest, hasSlash = strings.Cut(p[1:], "/")
-	if !validName(name) {
-		return "", "", false, false
-	}
-	return name, rest, hasSlash, true
+	return name, rest, hasSlash, validName(name)
 }
 
 // filePath turns the part of a decoded request path after "/<name>/" into a

@@ -1,0 +1,33 @@
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: pages-public-limit
+spec:
+  rateLimit:
+    average: 30
+    period: 1s
+    burst: 60
+    # Behind Cloudflare every request comes from an edge IP; limit per client.
+    # A direct hit on the node's IP can set this header itself, so the limit
+    # is best effort for traffic that bypasses Cloudflare.
+    sourceCriterion:
+      requestHeaderName: CF-Connecting-IP
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: pages-public
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: Host(`share.atrin-hojjat.com`) || Host(`share.atrin.dev`)
+      observability:
+        accessLogs: false
+      middlewares:
+        - name: pages-public-limit
+      services:
+        - name: pages-public
+          port: 8081
+  tls:
+    secretName: pages-public-tls

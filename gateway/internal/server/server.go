@@ -38,6 +38,8 @@ type Config struct {
 	Artifacts storage.Bucket
 	// PagesBaseURL prefixes page URLs: <PagesBaseURL>/<name>/.
 	PagesBaseURL string
+	ShareBaseURL string
+	ShareKey     string
 	// ArtifactMaxBytes caps one artifact. Default DefaultArtifactMaxBytes.
 	ArtifactMaxBytes int64
 	// SweepInterval is how often expired pages are deleted. Default
@@ -229,6 +231,9 @@ func (s *Server) routes() {
 	s.handle("DELETE", "/v1/pages/{name}", authenticated, s.handleDeletePage)
 	s.handle("POST", "/v1/pages/{name}/pin", authenticated, s.handlePinPage)
 	s.handle("DELETE", "/v1/pages/{name}/pin", authenticated, s.handleUnpinPage)
+	s.handle("POST", "/v1/pages/{name}/shares", authenticated, s.handleCreateShare)
+	s.handle("GET", "/v1/shares", readers, s.handleListShares)
+	s.handle("DELETE", "/v1/shares/{id}", authenticated, s.handleRevokeShare)
 
 	s.handle("GET", "/v1/artifacts", authenticated, s.handleListArtifacts)
 	s.handle("PUT", "/v1/artifacts/{key...}", authenticated, s.handlePutArtifact)

@@ -1,0 +1,118 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pages-public
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pages-public
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pages-public
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pages-public
+          image: pages
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8081
+            - name: metrics
+              containerPort: 9090
+          env:
+            - name: PAGES_MODE
+              value: public
+            # Older images ignore this variable and listen on 8080, so
+            # neither the readiness probe nor the Service can reach them.
+            - name: PAGES_PUBLIC_LISTEN_ADDR
+              value: ":8081"
+            - name: PAGES_SHARE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gateway-env
+                  key: AP_SHARE_KEY
+            - name: PAGES_S3_ENDPOINT
+              value: http://garage.agent-platform.svc.cluster.local:3900
+            - name: PAGES_S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: garage-credentials
+                  key: pages-access-key-id
+            - name: PAGES_S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: garage-credentials
+                  key: pages-secret-key
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            requests:
+              cpu: 10m
+              memory: 24Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pages-public
+spec:
+  selector:
+    app.kubernetes.io/name: pages-public
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pages-public-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: pages-public
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 8081
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: victoria-metrics
+      ports:
+        - port: 9090
+          protocol: TCP

@@ -75,6 +75,9 @@ Agent commands:
   ap secret list <service>         names of the secrets set for a service
 
 Owner commands (admin key required):
+  ap share <page> [--ttl-days N]   public link for this generation, 1-30 days (default 7)
+  ap share list [<page>]           list active links and IDs
+  ap share revoke <share-id>       disable a public link
   ap identity create <name> [--kind agent|admin|ci]
   ap identity list
   ap identity revoke <name>
@@ -175,6 +178,8 @@ func run(args []string, c *cmd) int {
 		})
 	case "publish":
 		err = c.publish(rest)
+	case "share":
+		err = c.share(rest)
 	case "page":
 		err = c.sub("page", rest, map[string]func([]string) error{
 			"list": c.pageList, "ls": c.pageList, "show": c.pageShow, "rm": c.pageRm,

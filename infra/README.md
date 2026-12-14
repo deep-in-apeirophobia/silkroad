@@ -36,7 +36,7 @@ infra/
                                      tailnet Ingress, secret template
   apps/garage/                       garage.toml, PVCs, Deployment, Service,
                                      garage-init Job + script, secret template
-  apps/pages/                        Deployment, Service, tailnet Ingress
+  apps/pages/                        tailnet pages and public share servers
   agents/base/                       step 3, shared: namespace, SA "agent", StatefulSet t3,
                                      Service, tailnet Ingress, NetworkPolicies,
                                      t3-runtime.yaml (port and probes: how the image runs T3)
@@ -80,8 +80,8 @@ platform.
 | Tailnet proxies for the two T3 servers | `tailscale` | ProxyClass `agent-env`, which labels them `agent-platform/tailnet-proxy=agent-env` |
 | `untrusted-recycle` CronJob | `agent-platform` | Mondays 04:00 UTC: scale `agents-untrusted/t3` to 0 and back, which wipes `/data` |
 
-Nothing is published on the node's public IP. Traefik is installed (bundled
-with k3s) but has no routes yet.
+Only `pages-public` serves public page links. Its Traefik route uses
+`websecure` on port 443. See the OWNER steps under "This deployment: france01".
 
 ### Garage
 
@@ -119,6 +119,7 @@ kube-router controller:
 | `default-deny-ingress` | every pod in `agent-platform` | nothing |
 | `gateway-ingress` | gateway | TCP 8080 from anywhere (agents in any namespace, tailnet proxy) |
 | `pages-ingress` | pages | TCP 8080 from anywhere (tailnet proxy, in-cluster readers) |
+| `pages-public-ingress` | pages-public | TCP 8081 from Traefik in kube-system, TCP 9090 from VictoriaMetrics in observability |
 | `garage-ingress` | garage | TCP 3900 (S3) from gateway and pages pods; TCP 3903 (admin) from the `garage-init` Job only. Same-namespace selectors: nothing in `agents-*` matches |
 
 Egress is not restricted in `agent-platform`. Any new workload in this
@@ -367,6 +368,7 @@ Platform pods (limits set here; the rest are upstream defaults):
 | gateway | 64Mi | 192Mi |
 | Garage | 64Mi | 128Mi (measured: 21 MB idle, 32 MB peak during a 50 MB upload) |
 | pages server | 24Mi | 64Mi |
+| public share server | 24Mi | 64Mi |
 | garage-init Job (runs to completion) | 16Mi | 32Mi |
 | tailscale operator | 64Mi | 192Mi |
 | tailnet proxies, gateway and pages (ProxyClass `default`) | 2 × 32Mi | 2 × 128Mi |
@@ -790,6 +792,45 @@ write its own version back at every start. So the `tailnet` port is in the
 file on the node, the HelmChartConfig is gone from
 `services/traefik-tailnet.yaml`, and `services/traefik-node-config.yaml`
 keeps a copy of the node file for `validate.sh`. Change the two together.
+
+### Public share links on france01
+
+The two hostnames `share.atrin-hojjat.com` (testing) and `share.atrin.dev`
+(public) use one `pages-public` route. Traefik limits each client
+(`CF-Connecting-IP`, set by Cloudflare) to 30 requests per second with a burst
+of 60 across both hosts. A client that bypasses Cloudflare and hits the node's
+IP directly can set that header itself. Traefik access logs are off for this route
+because the path contains the bearer token. VictoriaMetrics scrapes the pod
+directly on 9090. The Service exposes only 8081.
+
+1. **OWNER** Generate a key with `openssl rand -hex 32`. Use `sops edit
+   infra/apps/gateway/gateway-env.enc.yaml` to add it as `AP_SHARE_KEY`, as
+   shown in `gateway-env.example.yaml`. Keep plaintext out of Git. The gateway
+   and `pages-public` read the same value. The latter gets just that field as
+   `PAGES_SHARE_KEY`. Restart both after a change. Rotation invalidates old
+   signatures. Create new links after rotation.
+2. **OWNER** Pin gateway and pages images built with share support in the
+   respective app kustomizations before rollout. The old pages image listens
+   on 8080 and will fail the public pod's readiness check on 8081. Only then
+   uncomment `public.yaml` and `public-ingress.yaml` in
+   `infra/apps/pages/kustomization.yaml` (do this after step 3 too, so the
+   route starts with its certificate). The gateway
+   Deployment sets `AP_SHARE_BASE_URL=https://share.atrin.dev`. Set it to
+   `https://share.atrin-hojjat.com` to print testing URLs instead. Changing
+   the host leaves tokens valid on both.
+3. **OWNER** Use cert-manager with an issuer that covers both zones to issue
+   a certificate with **both** DNS names above into Secret `pages-public-tls`
+   in `agent-platform`. Confirm renewal works for both names.
+4. **OWNER** In each Cloudflare zone, create a proxied `share` A record for
+   `185.216.26.125`. Enable HTTPS and Full (strict) origin TLS, preserve the
+   host and path, bypass caching for both hosts and keep token paths out of
+   request logs. Check edge certificate coverage for both hosts.
+5. **OWNER** On each host check `/healthz` returns 200, and `/metrics` and a
+   plain page name return 404. Share a disposable page, open the same path on
+   both hosts, then run `ap share revoke <id>`. Both must return 404 after
+   five seconds.
+
+### Other france01 settings
 
 **Services (step 14).** Repository `deep-in-apeirophobia/silkroad-services`
 (private). Allowed image prefixes: `ghcr.io/deep-in-apeirophobia/` and
