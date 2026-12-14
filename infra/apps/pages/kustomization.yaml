@@ -6,11 +6,8 @@ resources:
   - service.yaml
   - tailnet-ingress.yaml
   # Public share links (infra/README.md, "Public share links on france01").
-  # Left out until owner steps 1-3 are done: with the current pages image or
-  # without AP_SHARE_KEY in gateway-env, pages-public never becomes Ready, and
-  # apps (wait: true) would hold back agents and observability.
-  # - public.yaml
-  # - public-ingress.yaml
+  - public.yaml
+  - public-ingress.yaml
 # S3 credentials come from Secret garage-credentials (apps/garage).
 labels:
   - pairs:
@@ -21,4 +18,4 @@ images:
   # digest with `digest:`.
   - name: pages
     newName: ghcr.io/deep-in-apeirophobia/silkroad-pages
-    newTag: 097ac05883d33874fd1105a0d08f9f5e95da1e96
+    newTag: 47eaf785b91b9b5925e66ed03e61fc7d48bb5cad
