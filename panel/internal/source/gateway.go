@@ -63,6 +63,7 @@ type ServiceSpec struct {
 type Page struct {
 	Name        string  `json:"name"`
 	URL         string  `json:"url"`
+	Generation  string  `json:"generation"`
 	Owner       string  `json:"owner"`
 	Files       int64   `json:"files"`
 	Bytes       int64   `json:"bytes"`
@@ -72,12 +73,16 @@ type Page struct {
 }
 
 // Share is an active public link from GET /v1/shares (docs/pages-api.md).
-// The signed URL itself is never listed.
+// A viewer gets URL only for slug shares; a signed token URL is a
+// credential and is never listed.
 type Share struct {
-	ID         string `json:"id"`
-	Page       string `json:"page"`
-	Generation string `json:"generation"`
-	ExpiresAt  string `json:"expires_at"`
+	ID              string  `json:"id"`
+	Page            string  `json:"page"`
+	Generation      string  `json:"generation"`
+	ExpiresAt       *string `json:"expires_at"` // nil: permanent
+	Slug            string  `json:"slug"`
+	URL             string  `json:"url"`
+	HoldsGeneration bool    `json:"holds_generation"`
 }
 
 type Identity struct {

@@ -52,11 +52,13 @@
 <h3>Public links</h3>
 {{if .SharesErr}}{{template "unavailable" .SharesErr}}{{else if not .Shares}}<p class="muted">no public links</p>{{else}}
 <div class="scroll"><table>
-<thead><tr><th>page</th><th>share id</th><th>expires</th></tr></thead>
+<thead><tr><th>page</th><th>link</th><th>serving</th><th>expires</th><th>share id</th></tr></thead>
 <tbody>{{range .Shares}}<tr>
-<td>{{.Page}}</td>
+<td>{{.Page}} <span class="tag">{{.Kind}}</span></td>
+<td>{{template "link" .Link}}</td>
+<td><span class="{{.StatusClass}}">{{.Status}}</span></td>
+<td>{{if .Permanent}}<span class="tag">permanent</span>{{else}}<span class="{{if .Soon}}warn{{end}}">{{template "stamp" .Expires}}</span>{{end}}</td>
 <td class="mono">{{.ID}}</td>
-<td><span class="{{if .Soon}}warn{{end}}">{{template "stamp" .Expires}}</span></td>
 </tr>{{end}}</tbody>
 </table></div>{{end}}{{end}}
 </section>

@@ -38,6 +38,9 @@ type Config struct {
 	// go only to https://svc.<domain>/ and https://pages.<domain>/, and the
 	// tailnet listener accepts the Host panel.<domain>. Empty: no links.
 	TailnetDomain string
+	// ShareHosts are the public share hostnames (PANEL_SHARE_HOSTS), e.g.
+	// share.atrin.dev. Slug share URLs on them are rendered as links.
+	ShareHosts []string
 	// Timeout bounds each call to a source. Default 4 seconds.
 	Timeout time.Duration
 	Logger  *slog.Logger
@@ -58,6 +61,7 @@ type Server struct {
 	logs               *source.Logs
 	svcHost, pagesHost string
 	panelHost          string
+	shareHosts         []string
 	timeout            time.Duration
 	log                *slog.Logger
 	now                func() time.Time
@@ -96,6 +100,11 @@ func New(cfg Config) (*Server, error) {
 		login: cfg.Login, cookies: cfg.Cookies, limiter: cfg.LoginRate,
 		cop: http.NewCrossOriginProtection(),
 		reg: pmetrics.NewRegistry(),
+	}
+	for _, h := range cfg.ShareHosts {
+		if h = strings.ToLower(strings.Trim(strings.TrimSpace(h), ".")); h != "" {
+			s.shareHosts = append(s.shareHosts, h)
+		}
 	}
 	if d := strings.ToLower(strings.Trim(cfg.TailnetDomain, ".")); d != "" {
 		s.svcHost, s.pagesHost, s.panelHost = "svc."+d, "pages."+d, "panel."+d

@@ -120,9 +120,13 @@ It shows:
   log tail, the tailnet link.
 - Pages: name, owner, size, expiry or pinned, link, and a `public` tag on
   pages with active share links. Below it, the active public links from
-  `GET /v1/shares` (page, share id, expiry). The signed URLs are never listed,
-  so the panel cannot show or leak them. A gateway without sharing (404) shows
-  "no public links".
+  `GET /v1/shares`: page, kind (`token` or `slug`), link, which version it
+  serves, expiry (or `permanent`) and share id. Signed token URLs are never
+  given to viewers, so the panel cannot show or leak them; slug URLs are
+  public and shown as links on `PANEL_SHARE_HOSTS`. "Serving" is `current
+  version`, or for a permanent share that holds its generation, `old version
+  (republished)` or `page expired, still serving` (both until its expiry). A
+  gateway without sharing (404) shows "no public links".
 - Identities and their grants.
 - Recent messages: time, sender, channel, recipient, status. Bodies are shown
   truncated.
@@ -205,6 +209,9 @@ Also:
   listener accepts the Host `panel.<domain>` (plus in-cluster names and IP
   literals; anything else is refused, against DNS rebinding). Empty: no
   links.
+- `PANEL_SHARE_HOSTS` (comma-separated, e.g.
+  `share.atrin.dev,share.atrin-hojjat.com`): slug share URLs on these hosts
+  are links. Empty: they are shown as text.
 - `PANEL_GATEWAY_TOKEN_FILE` (default
   `/var/run/secrets/agent-platform/token`, the projected token): re-read on
   every call.

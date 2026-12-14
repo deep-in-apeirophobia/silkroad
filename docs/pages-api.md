@@ -91,8 +91,9 @@ or revocation gets `403 grant_required` with `owner_command` and
   default 7, capped at the page's expiry. Outside that range: `400
   invalid_request`. `slug` is optional; see "Slug shares" below.
 - `GET /v1/shares?page=<name>`: `admin` and `viewer` only. `200` with
-  `{"shares": [...]}` in the same format. Only `admin` gets `url`,
-  recomputed from the key; `viewer` (the panel) gets the records without it.
+  `{"shares": [...]}` in the same format. Only `admin` gets `url` for token
+  shares, recomputed from the key; `viewer` (the panel) gets those records
+  without it. Slug share URLs are public, so both get them.
   Omit `page` for all active shares.
 - `DELETE /v1/shares/{id}`: `204` after removing the bucket record, or
   `404 not_found` for an unknown ID.

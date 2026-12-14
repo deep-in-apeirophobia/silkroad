@@ -37,6 +37,7 @@ type Config struct {
 	PublicURL, AllowedDID                      string
 	SessionKey                                 []byte
 	TailnetDomain                              string
+	ShareHosts                                 []string
 }
 
 // loadConfig reads the environment through lookupEnv (os.LookupEnv in
@@ -60,6 +61,7 @@ func loadConfig(lookupEnv func(string) (string, bool)) (Config, error) {
 		AllowedDID:    get("PANEL_ALLOWED_DID", ""),
 		SessionKey:    []byte(get("PANEL_SESSION_KEY", "")),
 		TailnetDomain: get("PANEL_TAILNET_DOMAIN", ""),
+		ShareHosts:    strings.FieldsFunc(get("PANEL_SHARE_HOSTS", ""), func(r rune) bool { return r == ',' || r == ' ' }),
 	}
 	for k, v := range map[string]string{"PANEL_GATEWAY_URL": c.GatewayURL, "PANEL_METRICS_URL": c.MetricsURL, "PANEL_LOGS_URL": c.LogsURL} {
 		if !strings.HasPrefix(v, "http://") && !strings.HasPrefix(v, "https://") {
@@ -103,6 +105,7 @@ func run(log *slog.Logger) error {
 		Metrics:       &source.Metrics{BaseURL: cfg.MetricsURL, Client: client},
 		Logs:          &source.Logs{BaseURL: cfg.LogsURL, Client: client},
 		TailnetDomain: cfg.TailnetDomain,
+		ShareHosts:    cfg.ShareHosts,
 		Logger:        log,
 	}
 	if cfg.TailnetDomain == "" {

@@ -87,6 +87,7 @@ func (f *fakes) config() Config {
 		Metrics:       &source.Metrics{BaseURL: f.vm.URL, Client: client},
 		Logs:          &source.Logs{BaseURL: f.vl.URL, Client: client},
 		TailnetDomain: testDomain,
+		ShareHosts:    []string{" Share.Example. "},
 		Timeout:       2 * time.Second,
 		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:           func() time.Time { return fixedNow },
@@ -140,8 +141,8 @@ func (f *fakes) gateway(w http.ResponseWriter, r *http.Request) {
 	}
 	exp := "2026-12-09T12:00:00Z"
 	pages := []map[string]any{
-		{"name": "report-x", "url": pageURL, "owner": s("sa:agents-main:agent"), "files": 3, "bytes": 123456, "published_at": "2026-12-01T00:00:00Z", "expires_at": exp, "pinned": false},
-		{"name": "kept", "url": "https://pages." + testDomain + "/kept/", "owner": "admin", "files": 1, "bytes": 10, "published_at": "2026-11-01T00:00:00Z", "expires_at": nil, "pinned": true},
+		{"name": "report-x", "url": pageURL, "generation": "g1", "owner": s("sa:agents-main:agent"), "files": 3, "bytes": 123456, "published_at": "2026-12-01T00:00:00Z", "expires_at": exp, "pinned": false},
+		{"name": "kept", "url": "https://pages." + testDomain + "/kept/", "generation": "k2", "owner": "admin", "files": 1, "bytes": 10, "published_at": "2026-11-01T00:00:00Z", "expires_at": nil, "pinned": true},
 	}
 	if st.hostile {
 		for _, u := range hostileURLs {
@@ -166,9 +167,15 @@ func (f *fakes) gateway(w http.ResponseWriter, r *http.Request) {
 		shares := []map[string]any{
 			{"id": "0123456789abcdef0123456789abcdef", "page": "report-x", "generation": "g1", "expires_at": "2026-12-09T12:00:00Z"},
 			{"id": "fedcba9876543210fedcba9876543210", "page": "report-x", "generation": "g1", "expires_at": "2026-12-20T12:00:00Z"},
+			{"id": "11111111111111111111111111111111", "page": "report-x", "generation": "g1", "expires_at": nil, "slug": "report",
+				"url": "https://share.example/report/", "holds_generation": true},
+			{"id": "22222222222222222222222222222222", "page": "kept", "generation": "k1", "expires_at": "2026-12-12T12:00:00Z", "slug": "old-kept",
+				"url": "https://share.example/old-kept/", "holds_generation": true},
+			{"id": "33333333333333333333333333333333", "page": "vanished", "generation": "v1", "expires_at": nil, "slug": "vanished",
+				"url": "https://share.example/vanished/", "holds_generation": true},
 		}
 		if st.hostile {
-			shares = append(shares, map[string]any{"id": hostile, "page": hostile, "expires_at": hostile})
+			shares = append(shares, map[string]any{"id": hostile, "page": hostile, "expires_at": hostile, "slug": hostile, "url": "https://evil.example/x/"})
 		}
 		writeJSON(w, 200, map[string]any{"shares": shares})
 	case "/v1/identities":
@@ -332,7 +339,8 @@ func checkHTML(t *testing.T, body string) {
 		case "href":
 			if !(strings.HasPrefix(val, "/static/panel.css?v=") || strings.HasPrefix(val, "/") && !strings.HasPrefix(val, "//") ||
 				strings.HasPrefix(val, "#") ||
-				strings.HasPrefix(val, "https://svc."+testDomain+"/") || strings.HasPrefix(val, "https://pages."+testDomain+"/")) {
+				strings.HasPrefix(val, "https://svc."+testDomain+"/") || strings.HasPrefix(val, "https://pages."+testDomain+"/") ||
+				strings.HasPrefix(val, "https://share.example/")) {
 				t.Errorf("link to a disallowed target: href=%q", val)
 			}
 		case "action":
