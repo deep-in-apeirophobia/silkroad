@@ -269,6 +269,9 @@ else
     def app: .matchLabels["app.kubernetes.io/name"] // "?";
     def peer($ns):
       if has("ipBlock") then "ipBlock"
+      elif . == {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "tailscale"}},
+                 "podSelector": {"matchLabels": {"agent-platform/tailnet-proxy": "observability"}}}
+      then "tailscale/proxy:observability"
       elif (has("namespaceSelector") and ((.namespaceSelector // {}) | keys != ["matchLabels"]
             or ((.matchLabels // {}) | keys) != ["kubernetes.io/metadata.name"])) then "namespaceSelector \(.namespaceSelector)"
       elif ((.podSelector // {}) | (keys != ["matchLabels"]) or (((.matchLabels // {}) | keys) != ["app.kubernetes.io/name"]))
@@ -283,7 +286,8 @@ else
       and (.spec.policyTypes | index("Ingress") and index("Egress"))) | .metadata.namespace] as $have
     | ["observability", "log-collector"] - $have | .[] | "no default-deny in \(.)"' all
   obs_check "stores and exporters admit exactly the documented peers" '
-    {"query-gateway": ["agent-platform/panel", "agent-platform/gateway", "observability/crashloop-alerter"],
+    {"query-gateway": ["agent-platform/panel", "agent-platform/gateway", "observability/crashloop-alerter",
+                       "tailscale/proxy:observability"],
      "victoria-metrics": ["observability/query-gateway"],
      "victoria-logs": ["observability/query-gateway", "log-collector/log-collector"],
      "kube-state-metrics": ["observability/victoria-metrics"]} as $allowed
@@ -320,10 +324,19 @@ else
                                   "ports": [{"port": "http", "protocol": "TCP"}]}]
         or $np.spec.policyTypes != ["Ingress"])
     | "NetworkPolicy \(.metadata.name): \(.spec)"'
-  obs_check "nothing is placed in agents-* and nothing is exposed outside the cluster" '
-    select(((.metadata.namespace // "") | test("^agents-")) or .kind == "Ingress"
+  obs_check "nothing is placed in agents-* and nothing is exposed but the tailnet UI Ingress" '
+    select(((.metadata.namespace // "") | test("^agents-"))
+      or (.kind == "Ingress" and .metadata.name != "monitoring-tailnet")
       or (.kind == "Service" and (.spec.type // "ClusterIP") != "ClusterIP"))
     | "\(.kind) \(.metadata.namespace)/\(.metadata.name)"'
+  obs_check "monitoring-tailnet: tailnet only, ProxyClass observability, vmauth port 8428 only" '
+    select(.kind == "Ingress" and .metadata.name == "monitoring-tailnet")
+    | select(.metadata.namespace != "observability" or .spec.ingressClassName != "tailscale"
+        or .metadata.labels["tailscale.com/proxy-class"] != "observability"
+        or .spec.tls != [{"hosts": ["monitoring"]}] or has("defaultBackend")
+        or .spec.rules != [{"http": {"paths": [{"path": "/", "pathType": "Prefix",
+             "backend": {"service": {"name": "victoria-metrics", "port": {"name": "metrics"}}}}]}}])
+    | "Ingress monitoring-tailnet \(.spec)"'
   obs_check "Services victoria-metrics:8428 and victoria-logs:9428 are the read-only front" '
     [.[] | select(.kind == "Service" and .metadata.namespace == "observability"
       and (.metadata.name == "victoria-metrics" or .metadata.name == "victoria-logs")
@@ -405,11 +418,19 @@ else
     yaml_to_json < "$OBS/query-gateway/auth.yaml" | jq -r '
       (if has("users") or (.unauthorized_user | has("url_prefix") or has("default_url"))
        then "users, url_prefix or default_url present" else empty end),
-      (.unauthorized_user.url_map[]
-       | (.src_paths[] | select(test("insert|write|import|delete|admin|export|federate|snapshot|config|flags|internal|vmui")
-                                or (startswith("/api/v1/") or startswith("/select/logsql/") | not))),
-         (.url_prefix | select(. != "http://victoria-metrics-store.observability.svc.cluster.local:8428"
-                           and . != "http://victoria-logs-store.observability.svc.cluster.local:9428")))'
+      (.unauthorized_user.url_map[] | select(keys != ["src_paths", "url_prefix"]) | "url_map entry with \(keys)"),
+      # Exactly these routes. The query API is the contract
+      # (docs/panel-observability.md); the rest is what the two web UIs read.
+      ({"http://victoria-metrics-store.observability.svc.cluster.local:8428": [
+         "/api/v1/query", "/api/v1/query_range", "/api/v1/series", "/api/v1/labels",
+         "/api/v1/label/[^/]+/values", "/api/v1/status/buildinfo",
+         "/vmui(/.*)?", "/api/v1/status/(tsdb|top_queries|active_queries|metric_names_stats)",
+         "/(prettify-query|expand-with-exprs)"],
+       "http://victoria-logs-store.observability.svc.cluster.local:9428": [
+         "/select/logsql/(query|hits|facets|stats_query|stats_query_range|stream_ids|streams|stream_field_names|stream_field_values|field_names|field_values|tail|query_time_range)",
+         "/select/vmui(/.*)?", "/select/(buildinfo|tenant_ids)"]} as $want
+      | (.unauthorized_user.url_map | map({key: .url_prefix, value: .src_paths}) | from_entries) as $have
+      | if $have != $want then "routes differ from the allowed list: \($have)" else empty end)'
   }
   obs_scrape() {
     yaml_to_json < "$OBS/victoria-metrics/scrape.yaml" | jq -r '
@@ -429,7 +450,7 @@ else
   }
   obs_conf "log content is never parsed (fluent-bit.yaml, shape.lua)" obs_fb_parsing
   obs_conf "logs are collected from exactly the five namespaces" obs_fb_namespaces
-  obs_conf "vmauth forwards query paths only, to the two stores" obs_vmauth
+  obs_conf "vmauth forwards the query paths and the UIs' read paths only, to the two stores" obs_vmauth
   obs_conf "scrape config: pod discovery in agent-platform and services only; services untrusted and limited" obs_scrape
 fi
 # --- end of observability checks ---------------------------------------------

@@ -30,7 +30,7 @@ infra/
     flux-system/                     created by `flux bootstrap`, not hand-written
   infrastructure/
     controllers/tailscale-operator/  namespace, HelmRepository, HelmRelease, secret template
-    configs/                         ProxyClasses "default" and "agent-env" (tailnet proxies)
+    configs/                         ProxyClasses "default", "agent-env" and "observability" (tailnet proxies)
   apps/namespace/                    namespace agent-platform, NetworkPolicies
   apps/gateway/                      SA, RBAC, PVC, Deployment, Service,
                                      tailnet Ingress, secret template
@@ -376,6 +376,7 @@ Platform pods (limits set here; the rest are upstream defaults):
 | Traefik, CoreDNS, metrics-server, local-path | k3s defaults | CoreDNS 170Mi, others unset |
 
 | ProxyClass `agent-env` proxies, t3-main and t3-untrusted (step 3) | 2 × 32Mi | 2 × 128Mi |
+| ProxyClass `observability` proxy, the metrics and logs UIs | 32Mi | 128Mi |
 | untrusted-recycle Job (weekly, a minute) | 16Mi | 32Mi |
 
 Expected use at rest is around 1.4–1.8 GiB including the k3s server itself.
@@ -433,7 +434,8 @@ observability/
                        scrape.yaml (it scrapes by itself, no vmagent), RBAC
   victoria-logs/       Deployment, PVC 25Gi, Service victoria-logs-store
   query-gateway/       vmauth: Services victoria-metrics:8428 and
-                       victoria-logs:9428 (the contract's addresses), read-only
+                       victoria-logs:9428 (the contract's addresses), read-only;
+                       tailnet Ingress monitoring-tailnet (the stores' web UIs)
   kube-state-metrics/  pods only, in the five namespaces
   log-collector/       Fluent Bit DaemonSet, fluent-bit.yaml, shape.lua
   crashloop-alerter/   shell loop in the pinned curl image, crashloop-alerter.sh
@@ -487,6 +489,7 @@ Not used, and why:
 | To | From | Port |
 |---|---|---|
 | `query-gateway` (Services `victoria-metrics`, `victoria-logs`) | panel and gateway pods in `agent-platform`, `crashloop-alerter` | 8428, 9428 |
+| `query-gateway` | the tailnet proxy of Ingress `monitoring-tailnet` (namespace `tailscale`, label `agent-platform/tailnet-proxy=observability` from ProxyClass `observability`) | 8428 |
 | `victoria-metrics-store` | `query-gateway` | 8428 |
 | `victoria-logs-store` | `query-gateway`; `log-collector` (writes) | 9428 |
 | `kube-state-metrics` | VictoriaMetrics | 8080 |
@@ -500,11 +503,39 @@ only TCP 6443 (the API server); VictoriaLogs nothing but DNS. VictoriaMetrics'
 egress is open: it must reach the API server and the kubelet at the node IP,
 which differs per cluster, and service pods on any port from 1024 up.
 
-vmauth forwards only the query paths listed in the contract and answers 400
-to everything else. Tested: `/api/v1/import/prometheus`, `/api/v1/write`,
+vmauth forwards only the query paths listed in the contract, plus the
+read-only paths the stores' web UIs need (below), and answers 400 to
+everything else. Tested: `/api/v1/import/prometheus`, `/api/v1/write`,
 `/api/v1/admin/tsdb/delete_series`, `/api/v1/export`, `/insert/jsonline`,
-`/delete/*`, the UIs and `..` path tricks are all refused, and nothing was
-written.
+`/delete/*` and `..` path tricks are all refused, and nothing was written.
+
+### The web UIs on the tailnet
+
+The stores' own web UIs are on the tailnet for the owner, at
+`https://monitoring.<tailnet>.ts.net`, through vmauth like everything else:
+
+- `/vmui/`: VictoriaMetrics (MetricsQL queries and graphs, the cardinality
+  explorer, top and active queries).
+- `/select/vmui/`: VictoriaLogs (LogsQL search, hits graph, live tail).
+
+Both UIs take their server URL from the page's origin, so one hostname
+serves both. `/` itself answers 400. Ingress `monitoring-tailnet`
+(`query-gateway/tailnet-ingress.yaml`) is a Tailscale operator proxy like the
+panel's: nothing on the public IP, no Traefik, and being on the tailnet is
+the authentication. The proxy pod gets its own ProxyClass, `observability`,
+whose label is the only thing `query-gateway-ingress` admits from namespace
+`tailscale`. HTTPS with the tailnet certificate also keeps DNS rebinding out:
+a page in the owner's browser cannot pose as this hostname.
+
+The extra vmauth routes (`query-gateway/auth.yaml`) are the UIs' static
+files (`/vmui/...`, `/select/vmui/...`), `/api/v1/status/{tsdb,top_queries,
+active_queries,metric_names_stats}`, `/prettify-query`, `/expand-with-exprs`,
+`/select/{buildinfo,tenant_ids}` and `/select/logsql/query_time_range`. All
+read. `/api/v1/export` stays refused, so the metrics UI's "raw query" tab
+does not work. The panel and the gateway can reach these paths too, which
+changes nothing for them: still read-only. A second vmauth just for the UIs
+would keep the contract's front narrower, but observability already uses its
+whole 400Mi of limits.
 
 **The agent namespaces are unchanged.** Their egress already allows only DNS,
 the gateway pod and public addresses, so they have no route to the stores or

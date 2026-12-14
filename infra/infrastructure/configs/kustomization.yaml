@@ -4,3 +4,5 @@ resources:
   - tailscale-proxyclass.yaml
   # Step 3: proxies for t3-main and t3-untrusted.
   - tailscale-proxyclass-agent-env.yaml
+  # Proxy for the metrics and logs UIs (Ingress monitoring-tailnet).
+  - tailscale-proxyclass-observability.yaml

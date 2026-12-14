@@ -1,0 +1,36 @@
+# The stores' built-in web UIs for the owner, on the tailnet only, as
+# https://monitoring.<tailnet>.ts.net:
+#   /vmui/         VictoriaMetrics (metrics, cardinality, top queries)
+#   /select/vmui/  VictoriaLogs (log search, live tail)
+#
+# Like the panel: a Tailscale operator proxy, nothing on the node's public IP,
+# Traefik not involved, and being on the tailnet is the authentication. The
+# backend is vmauth, not a store, so the UIs can read but every write, delete
+# and admin path is still refused (auth.yaml). HTTPS only, with the tailnet
+# certificate, so a page in the owner's browser cannot reach it through DNS
+# rebinding: the name would not match the certificate.
+#
+# ProxyClass "observability" (infrastructure/configs) labels the proxy pod, so
+# NetworkPolicy query-gateway-ingress admits that proxy and no other.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: monitoring-tailnet
+  labels:
+    app.kubernetes.io/name: query-gateway
+    tailscale.com/proxy-class: observability
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - monitoring
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: victoria-metrics
+                port:
+                  name: metrics

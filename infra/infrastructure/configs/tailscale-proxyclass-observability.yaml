@@ -1,0 +1,20 @@
+# The proxy pod for Ingress monitoring-tailnet (the metrics and logs UIs,
+# observability/query-gateway/tailnet-ingress.yaml). Same limits as ProxyClass
+# "default"; the extra pod label is what NetworkPolicy query-gateway-ingress
+# admits, so no other tailnet proxy can reach the stores' read front.
+apiVersion: tailscale.com/v1alpha1
+kind: ProxyClass
+metadata:
+  name: observability
+spec:
+  statefulSet:
+    pod:
+      labels:
+        agent-platform/tailnet-proxy: observability
+      tailscaleContainer:
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi

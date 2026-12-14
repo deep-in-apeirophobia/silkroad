@@ -11,6 +11,14 @@
 #
 # The two stores' read APIs have disjoint paths (/api/v1/... for metrics,
 # /select/... for logs), so one listener set serves both.
+#
+# The stores' built-in web UIs are served here too, for the owner on the
+# tailnet (Ingress monitoring-tailnet): VictoriaMetrics' vmui at /vmui/ and
+# VictoriaLogs' at /select/vmui/. Both take the server URL from the page's
+# origin, so one hostname serves both. Only what the UIs need for reading is
+# added: their static files, a few read-only status and query-helper
+# endpoints, and the LogsQL calls the logs UI makes. /api/v1/export (the
+# metrics UI's "raw query" tab) stays refused, so that tab does not work.
 unauthorized_user:
   url_map:
     # MetricsQL / Prometheus query API.
@@ -21,8 +29,15 @@ unauthorized_user:
         - /api/v1/labels
         - /api/v1/label/[^/]+/values
         - /api/v1/status/buildinfo
+        # Metrics UI: its files, and the cardinality and query-stats pages.
+        - /vmui(/.*)?
+        - /api/v1/status/(tsdb|top_queries|active_queries|metric_names_stats)
+        - /(prettify-query|expand-with-exprs)
       url_prefix: http://victoria-metrics-store.observability.svc.cluster.local:8428
     # LogsQL query API.
     - src_paths:
-        - /select/logsql/(query|hits|facets|stats_query|stats_query_range|stream_ids|streams|stream_field_names|stream_field_values|field_names|field_values|tail)
+        - /select/logsql/(query|hits|facets|stats_query|stats_query_range|stream_ids|streams|stream_field_names|stream_field_values|field_names|field_values|tail|query_time_range)
+        # Logs UI: its files, and the two calls it makes at start-up.
+        - /select/vmui(/.*)?
+        - /select/(buildinfo|tenant_ids)
       url_prefix: http://victoria-logs-store.observability.svc.cluster.local:9428
