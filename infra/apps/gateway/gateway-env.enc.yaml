@@ -16,6 +16,7 @@ stringData:
     AP_SMTP_PORT: ENC[AES256_GCM,data:eIj5,iv:iKRxykxjnHSWL8J29TtGrk5p/e4ZBEpWxpADvQVAcxk=,tag:euJ2XL0QCEroiBEOZ5Nxxg==,type:str]
     AP_EMAIL_FROM: ENC[AES256_GCM,data:+oO/IRc9AsXg71tuY+fOfVqu+Ey820LM45M=,iv:uo38Zo6zMZdLBK9MyuoZi7I43Ps6msRWGQ6wRr98KpQ=,tag:bO9o1z64LwVdRMehMBNknw==,type:str]
     AP_EMAIL_TOKEN: ENC[AES256_GCM,data:wnJpYf6r/mP+zqddWZ0gxw==,iv:pJN+ynPfbkotcoon24sunLisgV6q9p6qn28PD6Euj1s=,tag:ReJ+k925uxAATs8vkNshXA==,type:str]
+    AP_SHARE_KEY: ENC[AES256_GCM,data:w9q0Mb2gOQGjEspuQ/gp3lJHz5e5JU7tIblmKZJWK5NtSAzTEYVR8ELV7SDEMbi7nKTDXzma2oo4fl62cqbHBw==,iv:0x9H9QIrxwbZn8XGKRg9kU21B6MFyd70gRjYj5L4lFQ=,tag:w3qyBQjrBBsY0kIQClUcPQ==,type:str]
 sops:
     age:
         - enc: |
@@ -28,6 +29,6 @@ sops:
             -----END AGE ENCRYPTED FILE-----
           recipient: age1ntqk2s76xcdde8tnnpu46rycg5sml4jy2etrulns380z00wmsglqk40ydf
     encrypted_regex: ^(data|stringData)$
-    lastmodified: "2026-12-10T15:53:27Z"
-    mac: ENC[AES256_GCM,data:WR9DZvd+iUcDV4QrtgcxcwyVvuYiRuH3uFMY25Fwz4o6ZvbyC1/JZbCnyj2+ImPelo8SXJvEzLvDUi8A+gg9tsBtI5SdweBeb2Fcft1IH4ra6fWVjc/ZaU+Al6mLBxyXfAH3/nph8bMuGiuzFQHpFA6PIxSmN4ikPgM2BJBW84I=,iv:CvMsO9EkAqtX2LHKsu5tnOi6l4MiNRZMFnY5gmti6rE=,tag:zJt86O16Mws6XnUQgXHZTQ==,type:str]
+    lastmodified: "2026-12-14T10:38:08Z"
+    mac: ENC[AES256_GCM,data:4fVzwsCEaJdneYQeMeHt3WvPcRpUSmgw5VC8ZJXgG+J/RezkHVbpYcrm4L9BuCr2PPFxTKi77dv1SbVjo0QFcvw/B0fpYfQDk4GhKSZyMOOd8JPXDR7znD/r5Cg7lNc3NOt6oB3CI7R7jouMcCzzXThfvwVIxnqrtMEkY7BvjBI=,iv:3MTlMdgBOta7LcG8vpnM+qCfS+FrmASfgk9qRQeDLzY=,tag:JhO3AauvdEEodW2wk4TXVQ==,type:str]
     version: 3.13.3
