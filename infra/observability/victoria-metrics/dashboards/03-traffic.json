@@ -1,0 +1,39 @@
+{
+  "title": "Gateway and Pages",
+  "rows": [
+    {
+      "title": "HTTP responses per minute by status code, averaged over 5 minutes",
+      "panels": [
+        {
+          "title": "Gateway",
+          "width": 6,
+          "expr": ["60 * sum by (code) (rate(ap_gateway_http_requests_total{job=\"gateway\",route!~\"GET /(healthz|metrics)\"}[5m]))"],
+          "alias": ["HTTP {{code}}"]
+        },
+        {
+          "title": "Pages",
+          "width": 6,
+          "expr": ["60 * sum by (job, code) (rate(ap_pages_http_requests_total{job=~\"pages|pages-public\",route=\"page\"}[5m]))"],
+          "alias": ["{{job}} HTTP {{code}}"]
+        }
+      ]
+    },
+    {
+      "title": "Changes in the last hour",
+      "panels": [
+        {
+          "title": "Service deployments",
+          "width": 6,
+          "expr": ["sum by (result) (increase(ap_gateway_service_deploys_total{job=\"gateway\"}[1h]))"],
+          "alias": ["{{result}}"]
+        },
+        {
+          "title": "Page publishes",
+          "width": 6,
+          "expr": ["sum by (result) (increase(ap_gateway_page_publishes_total{job=\"gateway\"}[1h]))"],
+          "alias": ["{{result}}"]
+        }
+      ]
+    }
+  ]
+}

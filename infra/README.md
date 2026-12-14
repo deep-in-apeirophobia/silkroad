@@ -518,6 +518,12 @@ The stores' own web UIs are on the tailnet for the owner, at
   explorer, top and active queries).
 - `/select/vmui/`: VictoriaLogs (LogsQL search, hits graph, live tail).
 
+Open **Dashboards** in `/vmui/` for Platform health, Agents and services,
+and Gateway and Pages. These replace VMUI's built-in dashboard. Edit the JSON
+in `observability/victoria-metrics/dashboards/` and list new files in the
+parent `kustomization.yaml`. After Flux reconciles and Kubernetes updates
+the mounted ConfigMap, reload VMUI. Dashboard edits need no store restart.
+
 Both UIs take their server URL from the page's origin, so one hostname
 serves both. `/` itself answers 400. Ingress `monitoring-tailnet`
 (`query-gateway/tailnet-ingress.yaml`) is a Tailscale operator proxy like the

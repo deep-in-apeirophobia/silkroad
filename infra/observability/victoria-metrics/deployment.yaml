@@ -44,6 +44,7 @@ spec:
             - -httpListenAddr=:8428
             - -promscrape.config=/etc/victoria-metrics/scrape.yaml
             - -promscrape.config.strictParse
+            - -vmui.customDashboardsPath=/etc/vmui-dashboards
             # The panel issues a handful of queries per page; keep the
             # concurrency (and so peak query memory) small.
             - -search.maxConcurrentRequests=4
@@ -91,6 +92,9 @@ spec:
             - name: config
               mountPath: /etc/victoria-metrics
               readOnly: true
+            - name: dashboards
+              mountPath: /etc/vmui-dashboards
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -98,3 +102,6 @@ spec:
         - name: config
           configMap:
             name: victoria-metrics-scrape
+        - name: dashboards
+          configMap:
+            name: victoria-metrics-dashboards

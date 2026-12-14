@@ -1,0 +1,40 @@
+{
+  "title": "Agents and services",
+  "rows": [
+    {
+      "title": "Resource use by pod",
+      "panels": [
+        {
+          "title": "Memory working set (MiB)",
+          "width": 6,
+          "expr": ["pod_memory_working_set_bytes{job=\"kubelet-resource\",namespace=~\"agents-main|agents-untrusted|services\"} / 1024 / 1024"],
+          "alias": ["{{namespace}}/{{pod}}"]
+        },
+        {
+          "title": "CPU used (millicores)",
+          "width": 6,
+          "expr": ["1000 * rate(pod_cpu_usage_seconds_total{job=\"kubelet-resource\",namespace=~\"agents-main|agents-untrusted|services\"}[5m])"],
+          "alias": ["{{namespace}}/{{pod}}"]
+        }
+      ]
+    },
+    {
+      "title": "Container health",
+      "panels": [
+        {
+          "title": "Ready containers by namespace (%)",
+          "width": 6,
+          "expr": ["100 * avg by (namespace) (kube_pod_container_status_ready{job=\"kube-state-metrics\",namespace=~\"agents-main|agents-untrusted|services\"})"],
+          "alias": ["{{namespace}}"]
+        },
+        {
+          "title": "Waiting containers by reason",
+          "description": "Empty when no containers are waiting.",
+          "width": 6,
+          "expr": ["sum by (namespace, pod, reason) (kube_pod_container_status_waiting_reason{job=\"kube-state-metrics\",namespace=~\"agents-main|agents-untrusted|services\"}) > 0"],
+          "alias": ["{{namespace}}/{{pod}}: {{reason}}"]
+        }
+      ]
+    }
+  ]
+}
