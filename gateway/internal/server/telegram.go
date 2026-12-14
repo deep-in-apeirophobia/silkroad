@@ -85,6 +85,10 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, u provider.TelegramUp
 // telegramCommand runs one owner command and returns the reply text.
 func (s *Server) telegramCommand(ctx context.Context, text string) string {
 	args := strings.Fields(text)
+	if len(args) == 0 {
+		s.mTelegramCommands.Inc("invalid")
+		return telegramUsage
+	}
 	cmd, _, _ := strings.Cut(args[0], "@") // "/share@SomeBot" in clients that add it
 	switch cmd {
 	case "/share":

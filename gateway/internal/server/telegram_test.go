@@ -61,6 +61,7 @@ func TestTelegramShareCommand(t *testing.T) {
 
 	for text, want := range map[string]string{
 		"/help":              "/share <page> [days]",
+		" \t ":               "/share <page> [days]",
 		"/nope":              "Unknown command",
 		"hello":              "Unknown command",
 		"/share":             "Usage:",

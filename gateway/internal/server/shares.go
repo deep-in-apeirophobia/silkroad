@@ -220,39 +220,60 @@ func (s *Server) putSlugShare(ctx context.Context, v store.Share, data []byte) e
 	old, err := s.st.ShareBySlug(ctx, v.Slug)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
+		err = s.st.AddShare(ctx, v)
 	case err != nil:
 		return err
-	default:
+	case old.Page == v.Page:
 		// Sharing the same page again replaces its link (a new expiry, or
-		// the generation published since). Another page's live link stays.
-		if old.Page != v.Page {
-			active, err := s.st.ShareActive(ctx, old, s.now())
-			if err != nil {
-				return err
-			}
-			if active {
-				return slugInUse{old}
-			}
+		// the generation published since). The rows swap at once, so the
+		// old link can be put back if the new record cannot be written.
+		err = s.st.ReplaceShare(ctx, old.ID, v)
+	default:
+		// Another page's live link stays; a stale one gives way.
+		var active bool
+		if active, err = s.st.ShareActive(ctx, old, s.now()); err == nil && active {
+			return slugInUse{old}
 		}
-		if err := s.removeShareLocked(ctx, old); err != nil {
-			return err
+		if err == nil {
+			err = s.removeShareLocked(ctx, old)
+		}
+		old = store.Share{}
+		if err == nil {
+			err = s.st.AddShare(ctx, v)
 		}
 	}
-	if err := s.st.AddShare(ctx, v); err != nil {
+	if err != nil {
 		return err
 	}
 	if err := s.cfg.Pages.Put(ctx, slugKey(v.Slug), bytes.NewReader(data), int64(len(data))); err != nil {
-		// The Put may have landed anyway. Keep the row, so the link stays
-		// listed and revocable, unless the record is surely gone.
-		if cleanup := s.cfg.Pages.Delete(ctx, slugKey(v.Slug)); cleanup != nil {
-			s.log.Error("rollback slug share; it stays listed until revoked or swept", "slug", v.Slug, "err", cleanup)
-		} else if err := s.st.DeleteShare(ctx, v.ID); err != nil {
-			s.log.Error("rollback slug share row", "err", err)
-		}
+		s.rollbackSlugShare(ctx, v, old)
 		return storageFailure{err}
 	}
 	s.writeSitemap(ctx)
 	return nil
+}
+
+// rollbackSlugShare undoes putSlugShare after its record write failed:
+// back to old (zero for none). The write may still land late; the sweep
+// then removes a record whose slug has no row (sweepSlugRecords).
+func (s *Server) rollbackSlugShare(ctx context.Context, v, old store.Share) {
+	if old.ID != "" {
+		if err := s.st.ReplaceShare(ctx, v.ID, old); err != nil {
+			s.log.Error("restore replaced slug share row", "slug", v.Slug, "err", err)
+			return
+		}
+		data, _ := json.Marshal(old)
+		if err := s.cfg.Pages.Put(ctx, slugKey(old.Slug), bytes.NewReader(data), int64(len(data))); err != nil {
+			s.log.Error("restore replaced slug share record", "slug", v.Slug, "err", err)
+		}
+		return
+	}
+	if err := s.cfg.Pages.Delete(ctx, slugKey(v.Slug)); err != nil {
+		// Keep the row, so the link stays listed and revocable.
+		s.log.Error("rollback slug share; it stays listed until revoked or swept", "slug", v.Slug, "err", err)
+	} else if err := s.st.DeleteShare(ctx, v.ID); err != nil {
+		s.log.Error("rollback slug share row", "err", err)
+	}
 }
 
 func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
@@ -340,6 +361,8 @@ func (s *Server) handleRevokeShare(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sweepShares(ctx context.Context) {
+	s.sweepHeldShares(ctx)
+	defer s.sweepSlugRecords(ctx)
 	stale, err := s.st.Shares(ctx, "", s.now(), false)
 	if err != nil {
 		s.mSweepErrors.Inc()
@@ -414,6 +437,62 @@ func (s *Server) removeHoldingShares(ctx context.Context, page string) error {
 		}
 	}
 	return nil
+}
+
+// sweepHeldShares finishes republishes whose hand-off to holdGenerations
+// did not happen or failed: a permanent share whose page has moved on gets
+// its expiry now.
+func (s *Server) sweepHeldShares(ctx context.Context) {
+	pages, err := s.st.PagesWithHeldPermanentShares(ctx)
+	if err != nil {
+		s.mSweepErrors.Inc()
+		s.log.Error("sweep: list held permanent shares", "err", err)
+		return
+	}
+	for _, name := range pages {
+		unlock, ok := s.pageLocks.tryLock(name)
+		if !ok {
+			continue // being published: that publish hands off itself
+		}
+		if p, err := s.st.GetPage(ctx, name); err == nil {
+			if _, err := s.holdGenerations(ctx, name, p.Generation); err != nil {
+				s.mSweepErrors.Inc()
+				s.log.Error("sweep: expire held shares", "page", name, "err", err)
+			}
+		}
+		unlock()
+	}
+}
+
+// sweepSlugRecords deletes slug records with no row: a record write that
+// landed after its share was rolled back. Slugs are guessable, so such a
+// record must not stay public.
+func (s *Server) sweepSlugRecords(ctx context.Context) {
+	objs, _, err := s.cfg.Pages.List(ctx, "slugs/", "")
+	if err != nil {
+		s.mSweepErrors.Inc()
+		s.log.Error("sweep: list slug records", "err", err)
+		return
+	}
+	for _, o := range objs {
+		slug, ok := strings.CutSuffix(strings.TrimPrefix(o.Key, "slugs/"), ".json")
+		if !ok || !validSlug(slug) {
+			continue
+		}
+		if _, err := s.st.ShareBySlug(ctx, slug); !errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		unlock := s.slugLock(slug)
+		if _, err := s.st.ShareBySlug(ctx, slug); errors.Is(err, store.ErrNotFound) {
+			if err := s.cfg.Pages.Delete(ctx, o.Key); err != nil {
+				s.mSweepErrors.Inc()
+				s.log.Error("sweep: delete orphaned slug record", "slug", slug, "err", err)
+			} else {
+				s.log.Warn("sweep: deleted a slug record with no share", "slug", slug)
+			}
+		}
+		unlock()
+	}
 }
 
 // sitemapKey is outside slugs/ so no slug can name it.

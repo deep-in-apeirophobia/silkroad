@@ -202,3 +202,45 @@ func (s *Store) SitemapEntries(ctx context.Context, now time.Time) ([]SitemapEnt
 	}
 	return out, rows.Err()
 }
+
+// ReplaceShare swaps the row oldID for v in one transaction, so a slug is
+// never without a row in between.
+func (s *Store) ReplaceShare(ctx context.Context, oldID string, v Share) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM page_shares WHERE id=?`, oldID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO page_shares (id,page,generation,expires_at,slug,holds_generation) VALUES (?,?,?,?,?,?)`,
+		v.ID, v.Page, v.Generation, optionalMS(v.ExpiresAt), nullable(v.Slug), v.HoldsGeneration); err != nil {
+		if isUnique(err) {
+			return ErrExists
+		}
+		return err
+	}
+	return tx.Commit()
+}
+
+// PagesWithHeldPermanentShares lists pages whose current generation is not
+// the one a permanent share holds: a republish whose expiry hand-off did
+// not complete.
+func (s *Store) PagesWithHeldPermanentShares(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT s.page FROM page_shares s JOIN pages p ON p.name=s.page
+ WHERE s.holds_generation=1 AND s.expires_at IS NULL AND p.generation<>s.generation ORDER BY s.page`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

@@ -298,3 +298,48 @@ func TestPermanentSlugSharesAndSitemap(t *testing.T) {
 		t.Fatal(l.raw)
 	}
 }
+
+func TestSlugShareRecovery(t *testing.T) {
+	e := newStorageEnv(t, func(c *Config) {
+		c.ShareBaseURL = "https://share.atrin.dev"
+		c.ShareKey = strings.Repeat("x", 32)
+	})
+	agent := e.identity("builder", "agent")
+	site := makeTarGz(t, file("index.html", "report"))
+	e.publish(agent, "site", site, "")
+
+	// A failed re-share keeps the working link: row and record restored.
+	r := e.do("POST", "/v1/pages/site/shares?slug=home&permanent=true", e.adminKey, nil)
+	id := r.str("id")
+	before, _ := e.fake.Object("pages", slugKey("home"))
+	e.fake.Fail = func(method, key string) bool { return method == "PUT" && key == slugKey("home") }
+	if r := e.do("POST", "/v1/pages/site/shares?slug=home&ttl_days=2", e.adminKey, nil); r.code != 503 {
+		t.Fatal(r.raw)
+	}
+	e.fake.Fail = nil
+	if l := e.do("GET", "/v1/shares", e.adminKey, nil); !strings.Contains(l.raw, id) || strings.Count(l.raw, `"id"`) != 1 {
+		t.Fatal(l.raw)
+	}
+	if after, _ := e.fake.Object("pages", slugKey("home")); string(after) != string(before) {
+		t.Fatal(string(after))
+	}
+
+	// A record with no row (a late write after a rollback) is swept.
+	e.fake.PutObject("pages", slugKey("stray"), []byte(`{"page":"site","generation":"x","expires_at":null,"holds_generation":true}`))
+	// A republish whose expiry hand-off never happened is finished by the sweep.
+	p, err := e.srv.st.GetPage(t.Context(), "site")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Generation = "republished-elsewhere"
+	if err := e.srv.st.PutPage(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SweepPages(t.Context())
+	if _, ok := e.fake.Object("pages", slugKey("stray")); ok {
+		t.Fatal("orphaned slug record kept")
+	}
+	if b, _ := e.fake.Object("pages", slugKey("home")); !strings.Contains(string(b), `"expires_at":"`+rfc3339(e.clock.Add(holdExpiry))+`"`) {
+		t.Fatal(string(b))
+	}
+}

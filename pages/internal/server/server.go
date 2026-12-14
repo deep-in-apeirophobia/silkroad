@@ -439,10 +439,11 @@ func redirect(w http.ResponseWriter, r *http.Request, target string) {
 }
 
 func (s *Server) plainError(w http.ResponseWriter, code int) {
+	h := w.Header()
 	if s.shares != nil {
 		code = http.StatusNotFound
+		h.Set("X-Robots-Tag", "noindex") // a slug request may have dropped it
 	}
-	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
 	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)

@@ -12,6 +12,7 @@ import (
 type share struct {
 	ID        string `json:"id"`
 	Page      string `json:"page"`
+	Slug      string `json:"slug"`
 	URL       string `json:"url"`
 	ExpiresAt string `json:"expires_at"`
 }
@@ -37,9 +38,12 @@ func (c *cmd) share(args []string) error {
 	if err != nil {
 		return err
 	}
-	ttlSet := false
-	fs.Visit(func(f *flag.Flag) { ttlSet = ttlSet || f.Name == "ttl-days" })
-	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) {
+	ttlSet, slugSet := false, false
+	fs.Visit(func(f *flag.Flag) {
+		ttlSet = ttlSet || f.Name == "ttl-days"
+		slugSet = slugSet || f.Name == "slug"
+	})
+	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) || (slugSet && *slug == "") {
 		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent]]")
 	}
 	if err := checkPageName(pos[0]); err != nil {
@@ -63,6 +67,12 @@ func (c *cmd) share(args []string) error {
 	data, err := cl.DoJSON(http.MethodPost, path, nil, &v)
 	if err != nil {
 		return err
+	}
+	// A gateway that predates slugs ignores the parameters and makes a
+	// token share: never hand that out as if it were what was asked for.
+	if v.Slug != *slug || (*permanent && v.ExpiresAt != "") {
+		return fmt.Errorf("the gateway made a different share than asked (slug %q, expires %q): it may predate slug or permanent shares; revoke it with `ap share revoke %s`",
+			v.Slug, v.ExpiresAt, v.ID)
 	}
 	if c.json {
 		c.writeRaw(data)

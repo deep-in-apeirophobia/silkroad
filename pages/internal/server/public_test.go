@@ -95,6 +95,9 @@ func TestPublicSlug(t *testing.T) {
 	}
 	// A page name is not a slug unless the owner made it one.
 	h.expectBody("/site/", 404, "404 not found\n")
+	if w := h.expectBody("/report/missing", 404, "404 not found\n"); w.Header().Get("X-Robots-Tag") != "noindex" {
+		t.Fatal(w.Header())
+	}
 	h.expectBody("/healthz/", 404, "404 not found\n")
 	h.store.del("slugs/")
 	h.clock.advance(5 * time.Second)
