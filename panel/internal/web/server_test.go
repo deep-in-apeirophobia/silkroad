@@ -91,10 +91,15 @@ func TestOverviewRendersEverySection(t *testing.T) {
 	pages := section(t, body, "pages")
 	mustContain(t, pages, "report-x", "121 KiB", "3 files", `class="warn">`, "in 24h", "pinned",
 		`href="https://pages.`+testDomain+`/report-x/"`)
-	mustContain(t, pages, "public ×2", "Public links", "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210")
-	if strings.Count(pages, `class="tag">public`) != 1 {
-		t.Error("only report-x has public links")
+	mustContain(t, pages, "public ×3", "Public links", "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210",
+		"signed token, owner only", `href="https://share.example/report/"`, `href="https://share.example/old-kept/"`,
+		`href="https://share.example/vanished/"`, `class="ok">current version`, `class="warn">old version (republished)`,
+		`class="warn">page expired, still serving`, `<span class="tag">permanent</span>`, `<span class="tag">slug</span>`)
+	if strings.Count(pages, `class="tag">public`) != 2 || strings.Count(pages, `class="tag">permanent`) != 2 {
+		t.Error("report-x and kept have public links; two are permanent")
 	}
+	// Token URLs are never shown: the gateway does not give them to viewers.
+	mustNotContain(t, pages, "0123456789abcdef0123456789abcdef.")
 
 	ids := section(t, body, "identities")
 	mustContain(t, ids, "admin", "ci-bot", "sa:services:thing", "email → email:bob@example.com", "owner only")
@@ -285,8 +290,8 @@ func TestHostileTextEverywhere(t *testing.T) {
 			}
 			// Only the known-good services and pages are links, plus one
 			// hostile URL on the allowed host, whose path is escaped.
-			if n := strings.Count(body, `href="https://`); n != 5 {
-				t.Errorf("%d external links, want 5", n)
+			if n := strings.Count(body, `href="https://`); n != 8 {
+				t.Errorf("%d external links, want 8", n)
 			}
 			mustContain(t, body, `href="https://svc.`+testDomain+`/x/%22%3E%3Cscript%3Ealert%281%29%3C/script%3E"`)
 		} else {

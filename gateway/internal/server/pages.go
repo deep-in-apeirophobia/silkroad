@@ -289,7 +289,12 @@ func (s *Server) handlePublishPage(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "save page", err)
 		return
 	}
-	s.deleteOtherGenerations(sctx, name, gen)
+	if held, err := s.holdGenerations(sctx, page); err != nil {
+		s.log.Error("list held generations; the sweep will delete old ones", "page", name, "err", err)
+	} else {
+		s.deleteOtherGenerations(sctx, name, append(held, gen)...)
+	}
+	s.writeSitemap(sctx)
 
 	result = "ok"
 	s.mPageBytes.Add(float64(total))
@@ -377,7 +382,12 @@ func (s *Server) handleDeletePage(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "get page", err)
 		return
 	}
-	if err := s.removePage(context.WithoutCancel(ctx), name); err != nil {
+	sctx := context.WithoutCancel(ctx)
+	err = s.removeHoldingShares(sctx, name)
+	if err == nil {
+		err = s.removePage(sctx, name, nil)
+	}
+	if err != nil {
 		var se storageFailure
 		if errors.As(err, &se) {
 			s.storageError(w, "page_delete", err)
@@ -396,16 +406,19 @@ type storageFailure struct{ error }
 func (e storageFailure) Unwrap() error { return e.error }
 
 // removePage takes a page down: current.json first, so it stops being
-// served at once, then its metadata, then its files. Callers hold the
-// name's lock. Files left behind by a failure are removed by the sweep.
-func (s *Server) removePage(ctx context.Context, name string) error {
+// served at once, then its metadata, then its files except the generations
+// in held (kept for permanent shares). Callers hold the name's lock. Files
+// left behind by a failure are removed by the sweep.
+func (s *Server) removePage(ctx context.Context, name string, held []string) error {
 	if err := s.cfg.Pages.Delete(ctx, siteDir(name)+currentFile); err != nil {
 		return storageFailure{err}
 	}
 	if err := s.st.DeletePage(ctx, name); err != nil {
 		return err
 	}
-	if _, err := storage.DeletePrefix(ctx, s.cfg.Pages, siteDir(name)); err != nil {
+	if len(held) > 0 {
+		s.deleteOtherGenerations(ctx, name, held...)
+	} else if _, err := storage.DeletePrefix(ctx, s.cfg.Pages, siteDir(name)); err != nil {
 		s.log.Error("delete page files; the sweep will retry", "page", name, "err", err)
 	}
 	return nil
@@ -472,20 +485,32 @@ func (s *Server) setPinned(w http.ResponseWriter, r *http.Request, pin bool) {
 		exp := s.now().AddDate(0, 0, p.TTLDays)
 		updated.ExpiresAt = &exp
 	}
-	sctx := context.WithoutCancel(ctx)
-	if err := s.st.SetPageExpiry(sctx, name, updated.ExpiresAt); err != nil {
-		s.internalError(w, "set page expiry", err)
-		return
-	}
-	if err := s.writeCurrent(sctx, updated); err != nil {
-		if rerr := s.st.SetPageExpiry(sctx, name, p.ExpiresAt); rerr != nil {
-			s.log.Error("restore page expiry", "page", name, "err", rerr)
+	if err := s.setPageExpiry(context.WithoutCancel(ctx), p, updated); err != nil {
+		var se storageFailure
+		if errors.As(err, &se) {
+			s.storageError(w, "page_pin", err)
+		} else {
+			s.internalError(w, "set page expiry", err)
 		}
-		s.storageError(w, "page_pin", err)
 		return
 	}
 	s.log.Info("page pin changed", "page", name, "pinned", pin, "by", id.Name)
 	writeJSON(w, http.StatusOK, s.pageJSON(updated, true))
+}
+
+// setPageExpiry changes p's expiry to updated's in SQLite and current.json.
+// The caller holds the page's lock.
+func (s *Server) setPageExpiry(ctx context.Context, p, updated store.Page) error {
+	if err := s.st.SetPageExpiry(ctx, p.Name, updated.ExpiresAt); err != nil {
+		return err
+	}
+	if err := s.writeCurrent(ctx, updated); err != nil {
+		if rerr := s.st.SetPageExpiry(ctx, p.Name, p.ExpiresAt); rerr != nil {
+			s.log.Error("restore page expiry", "page", p.Name, "err", rerr)
+		}
+		return storageFailure{err}
+	}
+	return nil
 }
 
 // ---- sweep ----
@@ -497,6 +522,9 @@ func (s *Server) SweepPages(ctx context.Context) int {
 	if s.cfg.Pages == nil {
 		return 0
 	}
+	// Before expired pages go: their rows are how a permanent share left
+	// behind by a republish is found.
+	s.sweepHeldShares(ctx)
 	expired, err := s.st.ExpiredPages(ctx, s.now())
 	if err != nil {
 		s.mSweepErrors.Inc()
@@ -513,8 +541,12 @@ func (s *Server) SweepPages(ctx context.Context) int {
 			continue // being published or deleted right now
 		}
 		// Re-check under the lock: it may have been republished or pinned.
-		if cur, err := s.st.GetPage(ctx, p.Name); err == nil && cur.Expired(s.now()) {
-			if err := s.removePage(ctx, p.Name); err != nil {
+		held, herr := s.st.HeldGenerations(ctx, p.Name, s.now())
+		if herr != nil {
+			s.mSweepErrors.Inc()
+			s.log.Error("sweep: list held generations", "page", p.Name, "err", herr)
+		} else if cur, err := s.st.GetPage(ctx, p.Name); err == nil && cur.Expired(s.now()) {
+			if err := s.removePage(ctx, p.Name, held); err != nil {
 				s.mSweepErrors.Inc()
 				s.log.Error("sweep: delete expired page", "page", p.Name, "err", err)
 			} else {
@@ -525,8 +557,8 @@ func (s *Server) SweepPages(ctx context.Context) int {
 		}
 		unlock()
 	}
-	s.sweepOrphans(ctx)
 	s.sweepShares(ctx)
+	s.sweepOrphans(ctx)
 	return n
 }
 
@@ -546,8 +578,20 @@ func (s *Server) sweepOrphans(ctx context.Context) {
 		if !ok {
 			continue
 		}
+		held, herr := s.st.HeldGenerations(ctx, name, s.now())
 		p, err := s.st.GetPage(ctx, name)
 		switch {
+		case herr != nil:
+			s.mSweepErrors.Inc()
+			s.log.Error("sweep: list held generations", "page", name, "err", herr)
+		case errors.Is(err, store.ErrNotFound) && len(held) > 0:
+			// Only permanent shares need this site now.
+			if err := s.cfg.Pages.Delete(ctx, d+currentFile); err != nil {
+				s.mSweepErrors.Inc()
+				s.log.Error("sweep: delete orphaned current.json", "page", name, "err", err)
+			} else {
+				s.deleteOtherGenerations(ctx, name, held...)
+			}
 		case errors.Is(err, store.ErrNotFound):
 			if _, err := storage.DeletePrefix(ctx, s.cfg.Pages, d); err != nil {
 				s.mSweepErrors.Inc()
@@ -561,7 +605,7 @@ func (s *Server) sweepOrphans(ctx context.Context) {
 		default:
 			// Keep the generation the metadata names and, should a crash
 			// have left them disagreeing, the one current.json serves.
-			keep := []string{p.Generation}
+			keep := append([]string{p.Generation}, held...)
 			if doc, err := s.readCurrent(ctx, name); err == nil {
 				keep = append(keep, doc.Generation)
 			} else if !errors.Is(err, storage.ErrNotFound) {

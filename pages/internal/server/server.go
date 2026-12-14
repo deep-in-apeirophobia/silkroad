@@ -46,7 +46,7 @@ type Server struct {
 	log      *slog.Logger
 	now      func() time.Time
 	cache    *currentCache
-	shares   *currentCache // non-nil only on the public listener
+	shares   *currentCache // share records by bucket key; non-nil only on the public listener
 	shareKey string
 
 	metrics  *pmetrics.Registry
@@ -93,7 +93,7 @@ func New(cfg Config) *Server {
 		s.shareKey = cfg.ShareKey
 		lookups := m.Counter("ap_pages_share_lookups_total", "Share record cache lookups.", "result")
 		s.shares = &currentCache{
-			key:        func(id string) string { return "shares/" + id + ".json" },
+			key:        func(key string) string { return key }, // shares/<id>.json or slugs/<slug>.json
 			store:      countingStore{s},
 			ttl:        cfg.CacheTTL,
 			maxEntries: cfg.MaxCacheEntries,
@@ -191,6 +191,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		route = "healthz"
 	case "/metrics":
 		route = "metrics"
+	case "/robots.txt", "/sitemap.xml":
+		if s.shares != nil { // tailnet pages are never crawled
+			route = strings.TrimPrefix(r.URL.Path, "/")
+		}
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		if s.shares == nil {
@@ -205,6 +209,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handleHealthz(rec, r)
 		case "metrics":
 			s.Metrics(rec, r)
+		case "robots.txt":
+			s.handleRobots(rec, r)
+		case "sitemap.xml":
+			s.handleSitemap(rec, r)
 		default:
 			s.handlePage(rec, r)
 		}
@@ -241,6 +249,12 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		share = s.resolveShare(r.Context(), name)
 		ok = share != nil
 		if ok {
+			if validName(name) {
+				// A slug link is public by choice, so search engines may
+				// index it. Token links and every error stay noindex.
+				// The gateway lists live slugs in /sitemap.xml.
+				w.Header().Del("X-Robots-Tag")
+			}
 			name = share.Page
 		}
 	}
@@ -260,10 +274,13 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cur, fresh, err := s.cache.get(r.Context(), name)
-	if err != nil {
-		s.lookupFailed(w, r, name, err)
-		return
+	cur, fresh := share, false
+	if share == nil || !share.HoldsGeneration {
+		var err error
+		if cur, fresh, err = s.cache.get(r.Context(), name); err != nil {
+			s.lookupFailed(w, r, name, err)
+			return
+		}
 	}
 	if cur == nil || cur.expired(s.now()) || (share != nil && (cur.Generation != share.Generation || share.expired(s.now()))) {
 		s.plainError(w, http.StatusNotFound)
@@ -422,10 +439,11 @@ func redirect(w http.ResponseWriter, r *http.Request, target string) {
 }
 
 func (s *Server) plainError(w http.ResponseWriter, code int) {
+	h := w.Header()
 	if s.shares != nil {
 		code = http.StatusNotFound
+		h.Set("X-Robots-Tag", "noindex") // a slug request may have dropped it
 	}
-	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
 	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)

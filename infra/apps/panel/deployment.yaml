@@ -53,6 +53,9 @@ spec:
               value: http://victoria-metrics.observability.svc.cluster.local:8428
             - name: PANEL_LOGS_URL
               value: http://victoria-logs.observability.svc.cluster.local:9428
+            # Slug share URLs on these hosts are links (public by design).
+            - name: PANEL_SHARE_HOSTS
+              value: share.atrin.dev,share.atrin-hojjat.com
             - name: GOMEMLIMIT
               value: 48MiB
           envFrom:

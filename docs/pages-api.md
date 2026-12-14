@@ -85,17 +85,19 @@ Only `admin` can create or revoke links. An agent requesting creation
 or revocation gets `403 grant_required` with `owner_command` and
 `owner_notified` as in `docs/gateway-api.md`.
 
-- `POST /v1/pages/{name}/shares?ttl_days=N` (no body): `200` with
-  `{"id", "page", "generation", "expires_at", "url"}`. Missing or expired
-  page: `404 not_found`. TTL is 1 to 30 days, default 7, capped at the
-  page's expiry. Outside that range: `400 invalid_request`.
+- `POST /v1/pages/{name}/shares?ttl_days=N&slug=S&permanent=true` (no body): `200` with
+  `{"id", "page", "generation", "expires_at", "url"}`, plus `"slug"` for a
+  slug share. Missing or expired page: `404 not_found`. TTL is 1 to 30 days,
+  default 7, capped at the page's expiry. Outside that range: `400
+  invalid_request`. `slug` is optional; see "Slug shares" below.
 - `GET /v1/shares?page=<name>`: `admin` and `viewer` only. `200` with
-  `{"shares": [...]}` in the same format. Only `admin` gets `url`,
-  recomputed from the key; `viewer` (the panel) gets the records without it.
+  `{"shares": [...]}` in the same format. Only `admin` gets `url` for token
+  shares, recomputed from the key; `viewer` (the panel) gets those records
+  without it. Slug share URLs are public, so both get them.
   Omit `page` for all active shares.
 - `DELETE /v1/shares/{id}`: `204` after removing the bucket record, or
   `404 not_found` for an unknown ID.
-- CLI: `ap share <page> [--ttl-days N]` prints the URL. `ap share list
+- CLI: `ap share <page> [--ttl-days N] [--slug S [--permanent]]` prints the URL. `ap share list
   [<page>]` lists active links with their URLs (owner key only), and
   `ap share revoke <id>` revokes one. Use `ap share -- list`
   or `ap share -- revoke` for pages named like subcommands.
@@ -117,9 +119,85 @@ token. It also checks `current.json`. Deletion, page expiry and **republishing**
 invalidate the link: the owner approved only that generation. Both records
 are cached for up to five seconds. The sweep removes stale shares.
 
-Public routes are GET/HEAD `/<token>/<path>` with the same relative path
+### Slug shares
+
+With `slug`, the URL is `<AP_SHARE_BASE_URL>/<slug>/` instead of a signed
+token. The slug follows the page name rules (`^[a-z0-9][a-z0-9-]{0,62}$`, not
+`healthz` or `metrics`); anything else is `400 invalid_request`. A slug link
+is guessable by design: use it only for pages meant to be public. Unlike a
+token link it is served without `X-Robots-Tag: noindex`, so search engines
+may index it, and it is listed in the share host's sitemap. It still
+expires (unless permanent), is revocable, and dies when the page is
+republished, expires or is deleted.
+
+- `permanent=true` (slug shares only, without `ttl_days`; otherwise `400
+  invalid_request`) makes a share with `"expires_at": null` and
+  `"holds_generation": true`. It holds the shared generation rather than
+  pinning the page:
+  - The generation's files are kept, and the link serves them, after the
+    page expires and is swept. Publish, sweep and page expiry delete every
+    generation except the current one and those held by live shares.
+  - When the page's generation changes (a republish, or a new publish to the
+    name after it expired), each permanent share of an older generation gets
+    `expires_at` = now + 7 days (the share default) and keeps serving its old
+    generation until then. Its files go with the sweep after that. Sharing the
+    page again with the same slug moves the link to the new generation at once.
+  - `DELETE /v1/pages/{name}` revokes the page's holding shares first, so a
+    deliberate delete still takes the link down.
+
+- One slug belongs to one share. Sharing the same page with its slug again
+  replaces the old share (new ID and expiry). Sharing a different page with a
+  slug held by a live share is `409 conflict`; revoke that share first. A
+  slug held by a stale share (page republished, expired or deleted) is free.
+- The bucket record is `slugs/<slug>.json`, the same JSON as a token record
+  plus `holds_generation` when set. A slug share has no `shares/<id>.json`
+  and no token URL. With `holds_generation`, the public server serves
+  `sites/<page>/<generation>/` while the record is in date, without reading
+  `current.json`; it ignores the field on token records.
+- The gateway writes the SQLite row before the bucket record and removes the
+  record before the row, under a per-slug lock, so a record never outlives
+  its row.
+
+The public server tells the two forms apart by shape: a token always contains
+dots and a slug never does. A slug lookup reads `slugs/<slug>.json` without a
+signature check, so unknown slugs cost one S3 request each (cached as missing
+for up to five seconds).
+
+### Sitemap
+
+The gateway renders the live slug shares into `sitemap.xml` at the root of
+the pages bucket (a key no slug can produce): one `<url>` per slug with
+`<loc>` on `AP_SHARE_BASE_URL` and `<lastmod>` set to the shared
+generation's publish time while it is still the page's current one (omitted
+for a held generation the page has moved on from). Token shares never appear in it. It is rewritten
+after each slug share is created or revoked and at the end of every sweep
+(every ten minutes), which also drops shares made stale by a republish or
+page deletion; an unchanged sitemap is not rewritten.
+
+The public server serves it as `GET /sitemap.xml` (`404` until the gateway has
+written one) and answers `GET /robots.txt` with `User-agent: *`, `Allow: /`
+and `Sitemap: https://<request host>/sitemap.xml`. The tailnet server has
+neither route. The sitemap's URLs name the gateway's host, so on the other
+share host they are cross-host entries that search engines ignore.
+
+### Telegram command
+
+The gateway long-polls its Telegram bot (`getUpdates`) and answers
+`/share <page> [days]` with a token link, as `ap share <page> --ttl-days
+<days>` would. Only private messages from the owner's Telegram user are acted
+on; everything else is ignored without a reply. The owner is
+`AP_OWNER_TELEGRAM_USER_ID`, or `AP_OWNER_TELEGRAM_CHAT_ID` when that is a
+positive (private chat) id. Commands older than ten minutes are dropped, so a
+backlog after downtime creates nothing. `AP_TELEGRAM_COMMANDS=off` turns the
+poller off; it must be off if anything else reads this bot's updates, since
+Telegram allows one poller per bot and none while a webhook is set.
+
+### Serving
+
+Public routes are GET/HEAD `/robots.txt`, `/sitemap.xml`, `/<token>/<path>` or `/<slug>/<path>` with the same relative path
 rules as below, and `/healthz`. All failures return plain `404`. Responses
-set `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`,
+set `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex` (except a
+slug share's own responses),
 `Cache-Control: no-store`, `Access-Control-Allow-Origin: *` and
 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups
 allow-popups-to-escape-sandbox allow-modals allow-downloads; worker-src

@@ -10,7 +10,7 @@ import (
 
 func TestShareWireFormat(t *testing.T) {
 	e := newStorageEnv(t, func(c *Config) { c.ShareBaseURL = "https://share.atrin.dev"; c.ShareKey = strings.Repeat("x", 32) })
-	v := store.Share{ID: "0123456789abcdef0123456789abcdef", ExpiresAt: time.Unix(1800000000, 0)}
+	v := store.Share{ID: "0123456789abcdef0123456789abcdef", ExpiresAt: new(time.Unix(1800000000, 0))}
 	if got := e.srv.shareJSON(v).URL; got != "https://share.atrin.dev/0123456789abcdef0123456789abcdef.1800000000.0d2291ac3f8e5812a542ed08bbf690c0aa49ae78bc4a25bc952518366000a229/" {
 		t.Fatal(got)
 	}
@@ -87,5 +87,287 @@ func TestOwnerShares(t *testing.T) {
 		if keys := e.fake.Keys("pages", "shares/"); len(keys) != 0 {
 			t.Fatal(action, keys)
 		}
+	}
+}
+
+func TestSlugShares(t *testing.T) {
+	e := newStorageEnv(t, func(c *Config) {
+		c.ShareBaseURL = "https://share.atrin.dev"
+		c.ShareKey = strings.Repeat("x", 32)
+	})
+	agent := e.identity("builder", "agent")
+	site := makeTarGz(t, file("index.html", "report"))
+	page := e.publish(agent, "site", site, "")
+	e.publish(agent, "other", site, "")
+
+	r := e.do("POST", "/v1/pages/site/shares?slug=q4-report", agent, nil)
+	if r.code != 403 || r.str("error", "owner_command") != "ap share site --slug q4-report" {
+		t.Fatal(r.raw)
+	}
+	if r := e.do("POST", "/v1/pages/list/shares?slug=x&ttl_days=2", agent, nil); r.str("error", "owner_command") != "ap share --ttl-days 2 --slug x -- list" {
+		t.Fatal(r.raw)
+	}
+	for _, bad := range []string{"", "Q4", "-x", "a.b", "healthz", strings.Repeat("a", 64)} {
+		if r := e.do("POST", "/v1/pages/site/shares?slug="+bad, e.adminKey, nil); r.code != 400 {
+			t.Fatal(bad, r.raw)
+		}
+	}
+
+	r = e.do("POST", "/v1/pages/site/shares?slug=q4-report", e.adminKey, nil)
+	id := r.str("id")
+	if r.code != 200 || r.str("slug") != "q4-report" || r.str("url") != "https://share.atrin.dev/q4-report/" {
+		t.Fatal(r.raw)
+	}
+	if b, ok := e.fake.Object("pages", slugKey("q4-report")); !ok || !strings.Contains(string(b), page.str("generation")) {
+		t.Fatal(string(b))
+	}
+	if _, ok := e.fake.Object("pages", shareKey(id)); ok {
+		t.Fatal("a slug share has no token record")
+	}
+	for _, key := range []string{e.adminKey, e.identity("panel", "viewer")} {
+		if l := e.do("GET", "/v1/shares", key, nil); !strings.Contains(l.raw, `"url":"https://share.atrin.dev/q4-report/"`) {
+			t.Fatal(l.raw)
+		}
+	}
+
+	// Another page cannot take a live slug; the same page replaces its link.
+	if r := e.do("POST", "/v1/pages/other/shares?slug=q4-report", e.adminKey, nil); r.code != 409 || errCode(r) != "conflict" {
+		t.Fatal(r.raw)
+	}
+	r2 := e.do("POST", "/v1/pages/site/shares?slug=q4-report&ttl_days=1", e.adminKey, nil)
+	if r2.code != 200 || r2.str("id") == id {
+		t.Fatal(r2.raw)
+	}
+	if l := e.do("GET", "/v1/shares", e.adminKey, nil); strings.Contains(l.raw, id) || !strings.Contains(l.raw, r2.str("id")) {
+		t.Fatal(l.raw)
+	}
+	// Revoking the replaced share must not touch the slug's new record.
+	if del := e.do("DELETE", "/v1/shares/"+id, e.adminKey, nil); del.code != 404 {
+		t.Fatal(del.raw)
+	}
+	if _, ok := e.fake.Object("pages", slugKey("q4-report")); !ok {
+		t.Fatal("record removed")
+	}
+
+	// Republishing makes the link stale, which frees the slug for any page.
+	e.publish(agent, "site", site, "")
+	if r := e.do("POST", "/v1/pages/other/shares?slug=q4-report", e.adminKey, nil); r.code != 200 || r.str("page") != "other" {
+		t.Fatal(r.raw)
+	}
+	if del := e.do("DELETE", "/v1/shares/"+e.do("GET", "/v1/shares", e.adminKey, nil).body["shares"].([]any)[0].(map[string]any)["id"].(string), e.adminKey, nil); del.code != 204 {
+		t.Fatal(del.raw)
+	}
+	if keys := e.fake.Keys("pages", "slugs/"); len(keys) != 0 {
+		t.Fatal(keys)
+	}
+
+	// The sweep removes stale slug records too.
+	if r := e.do("POST", "/v1/pages/site/shares?slug=gone", e.adminKey, nil); r.code != 200 {
+		t.Fatal(r.raw)
+	}
+	e.do("DELETE", "/v1/pages/site", agent, nil)
+	e.srv.SweepPages(t.Context())
+	if keys := e.fake.Keys("pages", "slugs/"); len(keys) != 0 {
+		t.Fatal(keys)
+	}
+}
+
+func TestPermanentSlugSharesAndSitemap(t *testing.T) {
+	e := newStorageEnv(t, func(c *Config) {
+		c.ShareBaseURL = "https://share.atrin.dev"
+		c.ShareKey = strings.Repeat("x", 32)
+	})
+	agent := e.identity("builder", "agent")
+	site := makeTarGz(t, file("index.html", "report"))
+	page := e.publish(agent, "site", site, "ttl_days=2")
+	gen1 := page.str("generation")
+	e.publish(agent, "other", site, "")
+
+	if r := e.do("POST", "/v1/pages/site/shares?slug=home&permanent=true", agent, nil); r.str("error", "owner_command") != "ap share site --slug home --permanent" {
+		t.Fatal(r.raw)
+	}
+	if r := e.do("POST", "/v1/pages/list/shares?slug=home&permanent=1", agent, nil); r.str("error", "owner_command") != "ap share --slug home --permanent -- list" {
+		t.Fatal(r.raw)
+	}
+	for _, q := range []string{"permanent=true", "slug=home&permanent=true&ttl_days=3", "slug=home&permanent=maybe"} {
+		if r := e.do("POST", "/v1/pages/site/shares?"+q, e.adminKey, nil); r.code != 400 {
+			t.Fatal(q, r.raw)
+		}
+	}
+
+	r := e.do("POST", "/v1/pages/site/shares?slug=home&permanent=true", e.adminKey, nil)
+	if r.code != 200 || r.body["expires_at"] != nil || r.body["holds_generation"] != true || r.str("url") != "https://share.atrin.dev/home/" {
+		t.Fatal(r.raw)
+	}
+	record := func() string {
+		t.Helper()
+		b, ok := e.fake.Object("pages", slugKey("home"))
+		if !ok {
+			t.Fatal("no record")
+		}
+		return string(b)
+	}
+	if got := record(); !strings.Contains(got, `"expires_at":null`) || !strings.Contains(got, `"holds_generation":true`) {
+		t.Fatal(got)
+	}
+	// The page itself is not pinned: the share holds the generation instead.
+	if p := e.do("GET", "/v1/pages/site", e.adminKey, nil); p.body["pinned"] != false {
+		t.Fatal(p.raw)
+	}
+	if r := e.do("POST", "/v1/pages/other/shares?slug=blog&ttl_days=1", e.adminKey, nil); r.code != 200 {
+		t.Fatal(r.raw)
+	}
+	e.do("POST", "/v1/pages/other/shares", e.adminKey, nil) // token links stay out of the sitemap
+
+	sitemap := func() string {
+		t.Helper()
+		b, ok := e.fake.Object("pages", "sitemap.xml")
+		if !ok {
+			t.Fatal("no sitemap")
+		}
+		return string(b)
+	}
+	if got, want := sitemap(), `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>https://share.atrin.dev/blog/</loc><lastmod>`+page.str("published_at")+`</lastmod></url>
+<url><loc>https://share.atrin.dev/home/</loc><lastmod>`+page.str("published_at")+`</lastmod></url>
+</urlset>
+`; got != want {
+		t.Fatal(got)
+	}
+
+	// The page expires and is swept; the permanent link and its files stay.
+	e.clock = e.clock.Add(3 * 24 * time.Hour)
+	e.srv.SweepPages(t.Context())
+	if p := e.do("GET", "/v1/pages/site", e.adminKey, nil); p.code != 404 {
+		t.Fatal(p.raw)
+	}
+	if _, ok := e.fake.Object("pages", "sites/site/"+gen1+"/index.html"); !ok {
+		t.Fatal("held generation deleted")
+	}
+	if _, ok := e.fake.Object("pages", "sites/site/current.json"); ok {
+		t.Fatal("expired page still current")
+	}
+	if l := e.do("GET", "/v1/shares", e.adminKey, nil); !strings.Contains(l.raw, `"slug":"home"`) || strings.Contains(l.raw, `"slug":"blog"`) {
+		t.Fatal(l.raw)
+	}
+	if got := sitemap(); !strings.Contains(got, "<url><loc>https://share.atrin.dev/home/</loc></url>") || strings.Contains(got, "blog") {
+		t.Fatal(got)
+	}
+
+	// Publishing the name again moves the page on: the held generation gets
+	// seven days, and keeps being served until then.
+	e.publish(agent, "site", site, "")
+	if got := record(); !strings.Contains(got, `"expires_at":"`+rfc3339(e.clock.Add(7*24*time.Hour))+`"`) || !strings.Contains(got, gen1) {
+		t.Fatal(got)
+	}
+	if _, ok := e.fake.Object("pages", "sites/site/"+gen1+"/index.html"); !ok {
+		t.Fatal("held generation deleted on republish")
+	}
+	// A second republish changes nothing for it.
+	e.publish(agent, "site", site, "")
+	if got := record(); !strings.Contains(got, rfc3339(e.clock.Add(7*24*time.Hour))) {
+		t.Fatal(got)
+	}
+	e.clock = e.clock.Add(7*24*time.Hour + time.Second)
+	e.srv.SweepPages(t.Context())
+	if keys := e.fake.Keys("pages", "slugs/"); len(keys) != 0 {
+		t.Fatal(keys)
+	}
+	if _, ok := e.fake.Object("pages", "sites/site/"+gen1+"/index.html"); ok {
+		t.Fatal("released generation kept")
+	}
+	if got := sitemap(); strings.Contains(got, "<url>") {
+		t.Fatal(got)
+	}
+
+	// Deleting the page on purpose takes a permanent link down with it.
+	if r := e.do("POST", "/v1/pages/site/shares?slug=home&permanent=true", e.adminKey, nil); r.code != 200 {
+		t.Fatal(r.raw)
+	}
+	if d := e.do("DELETE", "/v1/pages/site", agent, nil); d.code != 204 {
+		t.Fatal(d.raw)
+	}
+	if keys := e.fake.Keys("pages", "slugs/"); len(keys) != 0 {
+		t.Fatal(keys)
+	}
+	if keys := e.fake.Keys("pages", "sites/site/"); len(keys) != 0 {
+		t.Fatal(keys)
+	}
+	if l := e.do("GET", "/v1/shares", e.adminKey, nil); strings.Contains(l.raw, "home") {
+		t.Fatal(l.raw)
+	}
+}
+
+func TestSlugShareRecovery(t *testing.T) {
+	e := newStorageEnv(t, func(c *Config) {
+		c.ShareBaseURL = "https://share.atrin.dev"
+		c.ShareKey = strings.Repeat("x", 32)
+	})
+	agent := e.identity("builder", "agent")
+	site := makeTarGz(t, file("index.html", "report"))
+	e.publish(agent, "site", site, "")
+
+	// A failed re-share keeps the working link: row and record restored.
+	r := e.do("POST", "/v1/pages/site/shares?slug=home&permanent=true", e.adminKey, nil)
+	id := r.str("id")
+	before, _ := e.fake.Object("pages", slugKey("home"))
+	e.fake.Fail = func(method, key string) bool { return method == "PUT" && key == slugKey("home") }
+	if r := e.do("POST", "/v1/pages/site/shares?slug=home&ttl_days=2", e.adminKey, nil); r.code != 503 {
+		t.Fatal(r.raw)
+	}
+	e.fake.Fail = nil
+	if l := e.do("GET", "/v1/shares", e.adminKey, nil); !strings.Contains(l.raw, id) || strings.Count(l.raw, `"id"`) != 1 {
+		t.Fatal(l.raw)
+	}
+	if after, _ := e.fake.Object("pages", slugKey("home")); string(after) != string(before) {
+		t.Fatal(string(after))
+	}
+
+	// A record that disagrees with its row (a late write after a rollback)
+	// is rewritten; one that agrees is left alone.
+	e.fake.PutObject("pages", slugKey("home"), []byte(`{"page":"site","generation":"late","expires_at":null,"holds_generation":true}`))
+	e.srv.SweepPages(t.Context())
+	if b, _ := e.fake.Object("pages", slugKey("home")); string(b) != string(before) {
+		t.Fatal(string(b))
+	}
+	reqs := e.fake.Requests()
+	e.srv.sweepSlugRecords(t.Context())
+	if n := e.fake.Requests() - reqs; n != 2 { // LIST and GET, no PUT (and no row-only slugs yet)
+		t.Fatal(n)
+	}
+
+	// A live share whose record write failed outright gets it once storage
+	// is back.
+	e.fake.Fail = func(method, key string) bool { return key == slugKey("later") }
+	if r := e.do("POST", "/v1/pages/site/shares?slug=later&permanent=true", e.adminKey, nil); r.code != 503 {
+		t.Fatal(r.raw)
+	}
+	e.fake.Fail = nil
+	e.srv.SweepPages(t.Context())
+	if b, ok := e.fake.Object("pages", slugKey("later")); !ok || !strings.Contains(string(b), `"slug":"later"`) {
+		t.Fatal(string(b))
+	}
+
+	// A record with no row (a late write after a rollback) is swept.
+	e.fake.PutObject("pages", slugKey("stray"), []byte(`{"page":"site","generation":"x","expires_at":null,"holds_generation":true}`))
+	// A republish whose expiry hand-off never happened is finished by the
+	// sweep, before the expired page row it is found by goes.
+	p, err := e.srv.st.GetPage(t.Context(), "site")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Generation = "republished-elsewhere"
+	gone := e.clock.Add(-time.Hour) // and the new generation has expired too
+	p.ExpiresAt = &gone
+	if err := e.srv.st.PutPage(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SweepPages(t.Context())
+	if _, ok := e.fake.Object("pages", slugKey("stray")); ok {
+		t.Fatal("orphaned slug record kept")
+	}
+	if b, _ := e.fake.Object("pages", slugKey("home")); !strings.Contains(string(b), `"expires_at":"`+rfc3339(e.clock.Add(holdExpiry))+`"`) {
+		t.Fatal(string(b))
 	}
 }

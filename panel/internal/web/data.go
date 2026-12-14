@@ -109,8 +109,13 @@ type PageRow struct {
 
 type ShareRow struct {
 	Page, ID string
-	Expires  Stamp
-	Soon     bool // expires within 3 days
+	Kind     string // slug or token
+	Link     Link   // slug shares only; token URLs are owner-only
+	// Status says which version the link serves; StatusClass is ok or warn.
+	Status, StatusClass string
+	Permanent           bool
+	Expires             Stamp
+	Soon                bool // expires within 3 days
 }
 
 type PagesView struct {
@@ -500,6 +505,10 @@ func (s *Server) overview(ctx context.Context) *Overview {
 
 	// Pages.
 	perPage := map[string]int{}
+	pageGen := map[string]string{} // only filled when the page list loaded
+	for _, p := range pages {
+		pageGen[p.Name] = p.Generation
+	}
 	switch {
 	case errors.Is(shareErr, source.ErrNotFound):
 		// A gateway without public sharing: nothing to show.
@@ -507,9 +516,18 @@ func (s *Server) overview(ctx context.Context) *Overview {
 		ov.Pages.SharesErr = s.sourceErr("gateway", shareErr)
 	default:
 		for _, sh := range shares {
-			row := ShareRow{Page: text(sh.Page, 64), ID: text(sh.ID, 64), Expires: stamp(sh.ExpiresAt, now)}
-			if t, err := time.Parse(time.RFC3339Nano, sh.ExpiresAt); err == nil && t.Sub(now) < 72*time.Hour {
-				row.Soon = true
+			row := ShareRow{Page: text(sh.Page, 64), ID: text(sh.ID, 64), Kind: "token",
+				Link: Link{Text: "signed token, owner only"}, Permanent: sh.ExpiresAt == nil}
+			if sh.Slug != "" {
+				row.Kind = "slug"
+				row.Link = tailnetLink(sh.URL, s.shareHosts...)
+			}
+			row.Status, row.StatusClass = shareStatus(sh, pageGen, pagesErr == nil)
+			if !row.Permanent {
+				row.Expires = stamp(*sh.ExpiresAt, now)
+				if t, err := time.Parse(time.RFC3339Nano, *sh.ExpiresAt); err == nil && t.Sub(now) < 72*time.Hour {
+					row.Soon = true
+				}
 			}
 			perPage[sh.Page]++
 			ov.Pages.Shares = append(ov.Pages.Shares, row)
@@ -724,4 +742,23 @@ func orDash(s string) string {
 		return "—"
 	}
 	return s
+}
+
+// shareStatus says which version a listed (so live) share serves. Only a
+// share that holds its generation can outlive the page's current version.
+func shareStatus(sh source.Share, pageGen map[string]string, pagesKnown bool) (string, string) {
+	if !sh.HoldsGeneration {
+		return "current version", "ok"
+	}
+	gen, ok := pageGen[sh.Page]
+	switch {
+	case !pagesKnown:
+		return "held version", ""
+	case !ok:
+		return "page expired, still serving", "warn"
+	case gen != sh.Generation:
+		return "old version (republished)", "warn"
+	default:
+		return "current version", "ok"
+	}
 }

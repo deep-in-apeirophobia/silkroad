@@ -121,6 +121,66 @@ func (t *Telegram) Send(ctx context.Context, m Message) (string, error) {
 	}
 }
 
+// TelegramUpdate is the part of a Bot API update the gateway reads: text
+// messages, with who sent them and in which chat.
+type TelegramUpdate struct {
+	UpdateID int64            `json:"update_id"`
+	Message  *TelegramMessage `json:"message"`
+}
+
+type TelegramMessage struct {
+	Date int64  `json:"date"` // Unix seconds
+	Text string `json:"text"`
+	From *struct {
+		ID int64 `json:"id"`
+	} `json:"from"` // absent for channel posts
+	Chat struct {
+		ID   int64  `json:"id"`
+		Type string `json:"type"` // private, group, supergroup or channel
+	} `json:"chat"`
+}
+
+// GetUpdates long-polls for messages sent to the bot, waiting up to wait
+// for one. offset confirms every update below it, so Telegram stops
+// returning them. Keep wait under the client's timeout.
+func (t *Telegram) GetUpdates(ctx context.Context, offset int64, wait time.Duration) ([]TelegramUpdate, error) {
+	payload, _ := json.Marshal(map[string]any{
+		"offset":          offset,
+		"timeout":         int(wait / time.Second),
+		"allowed_updates": []string{"message"},
+	})
+	base := t.BaseURL
+	if base == "" {
+		base = TelegramAPI
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		strings.TrimRight(base, "/")+"/bot"+t.Token+"/getUpdates", bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("telegram: %s", redact(err.Error(), t.Token))
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := t.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("telegram: getUpdates failed: %s", redact(err.Error(), t.Token))
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	var r struct {
+		OK          bool             `json:"ok"`
+		Description string           `json:"description"`
+		Result      []TelegramUpdate `json:"result"`
+	}
+	if err := json.Unmarshal(data, &r); err != nil || !r.OK {
+		desc := r.Description
+		if desc == "" {
+			desc = strings.TrimSpace(truncate(string(data), 200))
+		}
+		// 409 here means a webhook is set or another process polls this bot.
+		return nil, fmt.Errorf("telegram: getUpdates: HTTP %d: %s", resp.StatusCode, desc)
+	}
+	return r.Result, nil
+}
+
 func truncateUTF16(s string, max int) string {
 	if len(s) <= max { // bytes >= UTF-16 units, so this is a safe fast path
 		return s

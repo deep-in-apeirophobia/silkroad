@@ -77,6 +77,8 @@ type config struct {
 	saAuth         string
 	telegramToken  string
 	ownerChat      string
+	ownerTGUser    string
+	tgCommands     string
 	emailProvider  string
 	emailToken     string
 	emailFrom      string
@@ -122,6 +124,8 @@ func loadConfig() config {
 		saAuth:         get("AP_SA_AUTH", "auto"),
 		telegramToken:  get("AP_TELEGRAM_BOT_TOKEN", ""),
 		ownerChat:      get("AP_OWNER_TELEGRAM_CHAT_ID", ""),
+		ownerTGUser:    get("AP_OWNER_TELEGRAM_USER_ID", ""),
+		tgCommands:     get("AP_TELEGRAM_COMMANDS", "on"),
 		emailProvider:  get("AP_EMAIL_PROVIDER", "postmark"),
 		emailToken:     get("AP_EMAIL_TOKEN", ""),
 		emailFrom:      get("AP_EMAIL_FROM", ""),
@@ -167,6 +171,8 @@ func run(log *slog.Logger) error {
 
 	providers := provider.Registry{}
 	owner := map[string]string{}
+	var bot *provider.Telegram
+	var botOwner int64
 	if cfg.telegramToken != "" {
 		// Bot tokens look like 123456:ABC-def_789. Reject anything else at
 		// startup: a mis-pasted token (stray quotes, whitespace) would be
@@ -182,6 +188,10 @@ func run(log *slog.Logger) error {
 				return fmt.Errorf("AP_OWNER_TELEGRAM_CHAT_ID: %w", err)
 			}
 			owner["telegram"] = addr
+		}
+		var err error
+		if bot, botOwner, err = telegramCommands(cfg, tg, log); err != nil {
+			return err
 		}
 	}
 	if cfg.emailToken != "" {
@@ -312,6 +322,13 @@ func run(log *slog.Logger) error {
 		srv.RunSender(ctx)
 		close(senderDone)
 	}()
+	botDone := make(chan struct{})
+	go func() {
+		if bot != nil {
+			srv.RunTelegramCommands(ctx, bot, botOwner)
+		}
+		close(botDone)
+	}()
 	sweeperDone := make(chan struct{})
 	go func() {
 		srv.RunSweeper(ctx)
@@ -339,7 +356,7 @@ func run(log *slog.Logger) error {
 	log.Info("gateway listening", "addr", ln.Addr().String(), "db", cfg.dbPath, "channels", channels,
 		"default_channel", defaultChannel, "sa_auth", reviewer != nil, "storage", objects.pages != nil,
 		"services", services.Repo != nil, "cluster", cluster != nil, "postgres", services.Databases != nil,
-		"viewers", len(viewers))
+		"viewers", len(viewers), "telegram_commands", bot != nil)
 
 	select {
 	case err := <-errc:
@@ -353,7 +370,35 @@ func run(log *slog.Logger) error {
 	srv.WaitBackground()
 	<-senderDone
 	<-sweeperDone
+	<-botDone
 	return err
+}
+
+// telegramCommands decides whether the bot answers the owner's commands and
+// who the owner is: AP_OWNER_TELEGRAM_USER_ID, or else the owner's chat when
+// it is a private chat (a positive id, which is the user's id).
+func telegramCommands(cfg config, tg *provider.Telegram, log *slog.Logger) (*provider.Telegram, int64, error) {
+	switch cfg.tgCommands {
+	case "off":
+		return nil, 0, nil
+	case "on":
+	default:
+		return nil, 0, fmt.Errorf("AP_TELEGRAM_COMMANDS must be on or off, got %q", cfg.tgCommands)
+	}
+	id := cfg.ownerTGUser
+	if id != "" {
+		if n, err := strconv.ParseInt(id, 10, 64); err != nil || n <= 0 {
+			return nil, 0, errors.New("AP_OWNER_TELEGRAM_USER_ID must be a positive numeric Telegram user id")
+		}
+	} else {
+		id = cfg.ownerChat
+	}
+	owner, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || owner <= 0 {
+		log.Info("telegram commands off: AP_OWNER_TELEGRAM_CHAT_ID is not a private chat, so set AP_OWNER_TELEGRAM_USER_ID")
+		return nil, 0, nil
+	}
+	return tg, owner, nil
 }
 
 type objectStorage struct {

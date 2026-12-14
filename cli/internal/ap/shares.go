@@ -1,6 +1,7 @@
 package ap
 
 import (
+	"flag"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 type share struct {
 	ID        string `json:"id"`
 	Page      string `json:"page"`
+	Slug      string `json:"slug"`
 	URL       string `json:"url"`
 	ExpiresAt string `json:"expires_at"`
 }
@@ -30,30 +32,57 @@ func (c *cmd) share(args []string) error {
 	}
 	fs := c.flags("share")
 	ttl := fs.Int("ttl-days", 7, "")
+	slug := fs.String("slug", "", "")
+	permanent := fs.Bool("permanent", false, "")
 	pos, err := c.parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(pos) != 1 || *ttl < 1 || *ttl > 30 {
-		return usagef("usage: ap share <page> [--ttl-days 1-30]")
+	ttlSet, slugSet := false, false
+	fs.Visit(func(f *flag.Flag) {
+		ttlSet = ttlSet || f.Name == "ttl-days"
+		slugSet = slugSet || f.Name == "slug"
+	})
+	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) || (slugSet && *slug == "") {
+		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent]]")
 	}
 	if err := checkPageName(pos[0]); err != nil {
 		return err
+	}
+	path := "/v1/pages/" + pos[0] + "/shares?ttl_days=" + strconv.Itoa(*ttl)
+	if *permanent {
+		path = "/v1/pages/" + pos[0] + "/shares?permanent=true"
+	}
+	if *slug != "" {
+		if !slugPattern.MatchString(*slug) || *slug == "healthz" || *slug == "metrics" {
+			return usagef("invalid slug %q: lowercase letters, digits and -, starting with a letter or digit, at most 63 characters", *slug)
+		}
+		path += "&slug=" + *slug
 	}
 	cl, err := c.client()
 	if err != nil {
 		return err
 	}
 	var v share
-	data, err := cl.DoJSON(http.MethodPost, "/v1/pages/"+pos[0]+"/shares?ttl_days="+strconv.Itoa(*ttl), nil, &v)
+	data, err := cl.DoJSON(http.MethodPost, path, nil, &v)
 	if err != nil {
 		return err
+	}
+	// A gateway that predates slugs ignores the parameters and makes a
+	// token share: never hand that out as if it were what was asked for.
+	if v.Slug != *slug || (*permanent && v.ExpiresAt != "") {
+		return fmt.Errorf("the gateway made a different share than asked (slug %q, expires %q): it may predate slug or permanent shares; revoke it with `ap share revoke %s`",
+			v.Slug, v.ExpiresAt, v.ID)
 	}
 	if c.json {
 		c.writeRaw(data)
 	} else {
 		fmt.Fprintln(c.stdout, v.URL)
-		fmt.Fprintf(c.stderr, "share %s expires %s\n", v.ID, v.ExpiresAt)
+		if v.ExpiresAt == "" {
+			fmt.Fprintf(c.stderr, "share %s never expires; after a republish of %s it serves this version for 7 more days\n", v.ID, v.Page)
+		} else {
+			fmt.Fprintf(c.stderr, "share %s expires %s\n", v.ID, v.ExpiresAt)
+		}
 	}
 	return nil
 }
@@ -96,12 +125,19 @@ func (c *cmd) shareList(args []string) error {
 		if url == "" {
 			url = "-" // only the owner's key gets URLs
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", v.ID, v.Page, v.ExpiresAt, url)
+		expires := v.ExpiresAt
+		if expires == "" {
+			expires = "never"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", v.ID, v.Page, expires, url)
 	}
 	return tw.Flush()
 }
 
-var shareID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var (
+	shareID     = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+)
 
 func (c *cmd) shareRevoke(args []string) error {
 	pos, err := c.parse(c.flags("share revoke"), args)

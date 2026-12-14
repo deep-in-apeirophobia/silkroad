@@ -23,7 +23,7 @@ func publicHarness(t *testing.T) *harness {
 func TestPublicAuthenticationBeforeStorage(t *testing.T) {
 	h := publicHarness(t)
 	h.expectBody("/healthz", 200, "ok\n")
-	for _, p := range []string{"/", "/site", "/site/", "/metrics", "/1" + testToken[1:] + "/", "/" + strings.Replace(testToken, "1800", "1900", 1) + "/", "/" + testToken[:len(testToken)-1] + "8/"} {
+	for _, p := range []string{"/", "/metrics", "/Site/", "/1" + testToken[1:] + "/", "/" + strings.Replace(testToken, "1800", "1900", 1) + "/", "/" + testToken[:len(testToken)-1] + "8/"} {
 		h.expectBody(p, 404, "404 not found\n")
 	}
 	if w := h.do("POST", "/"+testToken+"/"); w.Code != 404 {
@@ -79,4 +79,75 @@ func TestPublicGenerationAndExpiry(t *testing.T) {
 	h = publicHarness(t)
 	h.store.fail = errors.New("offline")
 	h.expectBody(root, 404, "404 not found\n")
+}
+
+func TestPublicSlug(t *testing.T) {
+	h := publicHarness(t)
+	h.store.put("slugs/report.json", testRecord)
+	for _, p := range []string{"/report/", "/report/img/file"} {
+		w := h.do("GET", p)
+		if w.Code != 200 || w.Header().Get("X-Robots-Tag") != "" || w.Header().Get("Content-Security-Policy") != publicCSP || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(p, w.Code, w.Header())
+		}
+	}
+	if w := h.do("GET", "/report"); w.Code != 301 || w.Header().Get("Location") != "/report/" {
+		t.Fatal(w)
+	}
+	// A page name is not a slug unless the owner made it one.
+	h.expectBody("/site/", 404, "404 not found\n")
+	if w := h.expectBody("/report/missing", 404, "404 not found\n"); w.Header().Get("X-Robots-Tag") != "noindex" {
+		t.Fatal(w.Header())
+	}
+	h.expectBody("/healthz/", 404, "404 not found\n")
+	h.store.del("slugs/")
+	h.clock.advance(5 * time.Second)
+	h.expectBody("/report/", 404, "404 not found\n")
+
+	h = publicHarness(t)
+	h.store.put("slugs/report.json", testRecord)
+	h.store.publish("site", "g2", nil, map[string]string{"index.html": "private"})
+	h.expectBody("/report/", 404, "404 not found\n")
+
+	h = publicHarness(t)
+	h.store.put("slugs/report.json", testRecord)
+	h.clock.t = time.Date(2027, 1, 15, 8, 0, 0, 0, time.UTC)
+	h.expectBody("/report/", 404, "404 not found\n")
+}
+
+func TestPublicHeldGeneration(t *testing.T) {
+	h := publicHarness(t)
+	h.store.put("slugs/home.json", `{"page":"site","generation":"g1","expires_at":null,"holds_generation":true}`)
+	h.store.put("slugs/plain.json", `{"page":"site","generation":"g1","expires_at":null}`)
+	h.clock.t = time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)
+	h.expectBody("/home/", 200, "report")
+	h.expectBody("/plain/", 200, "report")
+	// Republished, and later gone entirely: the held link still serves g1.
+	h.store.publish("site", "g2", nil, map[string]string{"index.html": "new"})
+	h.clock.advance(5 * time.Second)
+	h.expectBody("/home/", 200, "report")
+	h.expectBody("/home/img/file", 200, "asset")
+	h.expectBody("/plain/", 404, "404 not found\n")
+	h.store.del("sites/site/current.json")
+	h.clock.advance(5 * time.Second)
+	h.expectBody("/home/", 200, "report")
+	// A token record cannot claim to hold its generation.
+	h = publicHarness(t)
+	h.store.put("shares/"+testID+".json", `{"page":"site","generation":"g1","expires_at":"2027-01-15T08:00:00Z","holds_generation":true}`)
+	h.store.publish("site", "g2", nil, map[string]string{"index.html": "new"})
+	h.expectBody("/"+testToken+"/", 404, "404 not found\n")
+}
+
+func TestPublicRobotsAndSitemap(t *testing.T) {
+	h := publicHarness(t)
+	h.expectBody("https://share.atrin.dev/robots.txt", 200, "User-agent: *\nAllow: /\nSitemap: https://share.atrin.dev/sitemap.xml\n")
+	h.expectBody("/sitemap.xml", 404, "404 not found\n")
+	const sitemap = `<urlset><url><loc>https://share.atrin.dev/home/</loc></url></urlset>`
+	h.store.put("sitemap.xml", sitemap)
+	if w := h.expectBody("/sitemap.xml", 200, sitemap); w.Header().Get("Content-Type") != "application/xml" {
+		t.Fatal(w.Header())
+	}
+	// The tailnet server has neither.
+	h.srv = New(Config{Store: h.store, Now: h.clock.now})
+	h.expectBody("/robots.txt", 404, "404 not found\n")
+	h.expectBody("/sitemap.xml", 404, "404 not found\n")
 }

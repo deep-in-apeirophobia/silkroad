@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"agent-platform/gateway/internal/kube"
+	"agent-platform/gateway/internal/provider"
 )
 
 func TestStorageConfig(t *testing.T) {
@@ -98,6 +99,29 @@ func TestParseViewers(t *testing.T) {
 	for _, v := range []string{"admin", "sa:x", "Panel", "a b"} {
 		if _, err := parseViewers(v); err == nil {
 			t.Errorf("parseViewers(%q) accepted", v)
+		}
+	}
+}
+
+func TestTelegramCommandsOwner(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tg := provider.NewTelegram("1:x")
+	for _, c := range []struct {
+		chat, user, mode string
+		want             int64
+		err              bool
+	}{
+		{"555", "", "on", 555, false},
+		{"555", "", "off", 0, false},
+		{"-100200", "", "on", 0, false},
+		{"@channel", "", "on", 0, false},
+		{"@channel", "777", "on", 777, false},
+		{"555", "-1", "on", 0, true},
+		{"555", "", "yes", 0, true},
+	} {
+		bot, owner, err := telegramCommands(config{ownerChat: c.chat, ownerTGUser: c.user, tgCommands: c.mode}, tg, log)
+		if (err != nil) != c.err || owner != c.want || (bot != nil) != (c.want != 0) {
+			t.Error(c, owner, err)
 		}
 	}
 }
