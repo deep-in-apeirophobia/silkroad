@@ -12,7 +12,7 @@ func TestShareCommands(t *testing.T) {
 		"POST /v1/pages/site/shares": {200, one}, "POST /v1/pages/list/shares": {200, one},
 		"POST /v1/pages/slugged/shares": {200, `{"id":"` + id + `","page":"slugged","slug":"q4-report","url":"https://share.example/q4-report/","expires_at":"2027-01-03T00:00:00Z"}`},
 		"POST /v1/pages/held/shares":    {200, `{"id":"` + id + `","page":"held","slug":"home","url":"https://share.example/home/","expires_at":null,"holds_generation":true}`},
-		"GET /v1/shares": {200, `{"shares":[` + one + `]}`}, "DELETE /v1/shares/" + id: {204, ""},
+		"GET /v1/shares":                {200, `{"shares":[` + one + `]}`}, "DELETE /v1/shares/" + id: {204, ""},
 		"POST /v1/pages/other/shares": {403, `{"error":{"code":"grant_required","message":"owner only","owner_command":"ap share other --ttl-days 7","owner_notified":true}}`},
 	})
 	if r := g.run(t, "", "share", "site", "--ttl-days", "2"); r.code != ExitOK || r.stdout != "https://share.example/token/\n" || g.requests[0].Query != "ttl_days=2" {
