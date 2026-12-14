@@ -91,6 +91,10 @@ func TestOverviewRendersEverySection(t *testing.T) {
 	pages := section(t, body, "pages")
 	mustContain(t, pages, "report-x", "121 KiB", "3 files", `class="warn">`, "in 24h", "pinned",
 		`href="https://pages.`+testDomain+`/report-x/"`)
+	mustContain(t, pages, "public ×2", "Public links", "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210")
+	if strings.Count(pages, `class="tag">public`) != 1 {
+		t.Error("only report-x has public links")
+	}
 
 	ids := section(t, body, "identities")
 	mustContain(t, ids, "admin", "ci-bot", "sa:services:thing", "email → email:bob@example.com", "owner only")
@@ -399,4 +403,14 @@ func TestTailnetLink(t *testing.T) {
 	if l := tailnetLink("https://"+svc+"/x/", ""); l.Href != "" {
 		t.Error("linked with no configured domain")
 	}
+}
+
+func TestOverviewWithoutSharing(t *testing.T) {
+	f := newFakes(t)
+	f.set(func(f *fakes) { f.noShares = true })
+	s := newServer(t, f)
+	_, body := get(t, s.Tailnet(), "GET", "panel."+testDomain, "/")
+	pages := section(t, body, "pages")
+	mustContain(t, pages, "report-x", "no public links")
+	mustNotContain(t, pages, "unavailable", `class="tag">public`)
 }

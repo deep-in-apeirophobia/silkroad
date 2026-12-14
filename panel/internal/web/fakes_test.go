@@ -46,6 +46,7 @@ type fakes struct {
 	vlDown     bool
 	errQDown   bool // only the error-rate query fails
 	noMessages bool // gateway without GET /v1/messages
+	noShares   bool // gateway without GET /v1/shares
 	hostile    bool
 	badMethods []string
 	badAuth    int
@@ -76,7 +77,7 @@ func (f *fakes) set(fn func(f *fakes)) {
 func (f *fakes) state() fakes {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return fakes{gwDown: f.gwDown, vmDown: f.vmDown, vlDown: f.vlDown, errQDown: f.errQDown, noMessages: f.noMessages, hostile: f.hostile}
+	return fakes{gwDown: f.gwDown, vmDown: f.vmDown, vlDown: f.vlDown, errQDown: f.errQDown, noMessages: f.noMessages, noShares: f.noShares, hostile: f.hostile}
 }
 
 func (f *fakes) config() Config {
@@ -157,6 +158,19 @@ func (f *fakes) gateway(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "gateway log line one\n%s\n", s("gateway log line two"))
 	case "/v1/pages":
 		writeJSON(w, 200, map[string]any{"pages": pages})
+	case "/v1/shares":
+		if st.noShares {
+			writeJSON(w, 404, map[string]any{"error": map[string]string{"code": "not_found", "message": "no route"}})
+			return
+		}
+		shares := []map[string]any{
+			{"id": "0123456789abcdef0123456789abcdef", "page": "report-x", "generation": "g1", "expires_at": "2026-12-09T12:00:00Z"},
+			{"id": "fedcba9876543210fedcba9876543210", "page": "report-x", "generation": "g1", "expires_at": "2026-12-20T12:00:00Z"},
+		}
+		if st.hostile {
+			shares = append(shares, map[string]any{"id": hostile, "page": hostile, "expires_at": hostile})
+		}
+		writeJSON(w, 200, map[string]any{"shares": shares})
 	case "/v1/identities":
 		writeJSON(w, 200, map[string]any{"identities": []map[string]any{
 			{"name": "admin", "kind": "admin", "created_at": "2026-01-01T00:00:00Z"},
@@ -293,7 +307,7 @@ var (
 // The tags the templates use; an injected tag would show up as another.
 var allowedTags = map[string]bool{
 	"html": true, "head": true, "meta": true, "title": true, "link": true, "body": true, "header": true,
-	"main": true, "nav": true, "section": true, "h1": true, "h2": true, "p": true, "a": true, "span": true,
+	"main": true, "nav": true, "section": true, "h1": true, "h2": true, "h3": true, "p": true, "a": true, "span": true,
 	"div": true, "table": true, "thead": true, "tbody": true, "tr": true, "th": true, "td": true,
 	"small": true, "time": true, "b": true, "form": true, "input": true, "button": true, "dl": true,
 	"dt": true, "dd": true, "pre": true, "!doctype": true,

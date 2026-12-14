@@ -10,6 +10,8 @@ main{max-width:1200px;margin:0 auto;padding:0 16px 2rem}
 nav{display:flex;flex-wrap:wrap;gap:.25rem .75rem;padding:.5rem 0;font-size:13px}
 h1{font-size:1.2rem;margin:.75rem 0 .5rem;overflow-wrap:anywhere}
 h2{font-size:1rem;margin:1.25rem 0 .4rem}
+h3{font-size:13px;margin:.9rem 0 .3rem}
+.mono{font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 a{color:var(--link)}
 p{margin:.3rem 0}
 .muted,.sub{color:var(--muted)}

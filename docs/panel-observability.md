@@ -113,7 +113,11 @@ It shows:
 - Services: name, owner, status, protected, public, memory against limit,
   restarts, request rate and error rate when the service exposes metrics, a
   log tail, the tailnet link.
-- Pages: name, owner, size, expiry or pinned, link.
+- Pages: name, owner, size, expiry or pinned, link, and a `public` tag on
+  pages with active share links. Below it, the active public links from
+  `GET /v1/shares` (page, share id, expiry). The signed URLs are never listed,
+  so the panel cannot show or leak them. A gateway without sharing (404) shows
+  "no public links".
 - Identities and their grants.
 - Recent messages: time, sender, channel, recipient, status. Bodies are shown
   truncated.

@@ -71,6 +71,15 @@ type Page struct {
 	Pinned      bool    `json:"pinned"`
 }
 
+// Share is an active public link from GET /v1/shares (docs/pages-api.md).
+// The signed URL itself is never listed.
+type Share struct {
+	ID         string `json:"id"`
+	Page       string `json:"page"`
+	Generation string `json:"generation"`
+	ExpiresAt  string `json:"expires_at"`
+}
+
 type Identity struct {
 	Name      string `json:"name"`
 	Kind      string `json:"kind"`
@@ -120,6 +129,16 @@ func (g *Gateway) Pages(ctx context.Context) ([]Page, error) {
 	}
 	err := g.getJSON(ctx, "/v1/pages", nil, &v)
 	return v.Pages, err
+}
+
+// Shares lists active public links. A gateway without sharing support
+// answers 404 (ErrNotFound).
+func (g *Gateway) Shares(ctx context.Context) ([]Share, error) {
+	var v struct {
+		Shares []Share `json:"shares"`
+	}
+	err := g.getJSON(ctx, "/v1/shares", nil, &v)
+	return v.Shares, err
 }
 
 func (g *Gateway) Identities(ctx context.Context) ([]Identity, error) {

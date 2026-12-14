@@ -42,11 +42,21 @@
 <div class="scroll"><table>
 <thead><tr><th>name</th><th class="num">size</th><th>expires</th><th class="w">owner</th><th>link</th></tr></thead>
 <tbody>{{range .Rows}}<tr>
-<td>{{.Name}}</td>
+<td>{{.Name}}{{if .Shares}} <span class="tag">public{{if gt .Shares 1}} ×{{.Shares}}{{end}}</span>{{end}}</td>
 <td class="num">{{.Size}}<div class="sub">{{.Files}} files</div></td>
 <td>{{if .Pinned}}<span class="tag">pinned</span>{{else}}<span class="{{if .Soon}}warn{{end}}">{{template "stamp" .Expires}}</span>{{end}}</td>
 <td class="w">{{.Owner}}</td>
 <td>{{template "link" .Link}}</td>
+</tr>{{end}}</tbody>
+</table></div>{{end}}
+<h3>Public links</h3>
+{{if .SharesErr}}{{template "unavailable" .SharesErr}}{{else if not .Shares}}<p class="muted">no public links</p>{{else}}
+<div class="scroll"><table>
+<thead><tr><th>page</th><th>share id</th><th>expires</th></tr></thead>
+<tbody>{{range .Shares}}<tr>
+<td>{{.Page}}</td>
+<td class="mono">{{.ID}}</td>
+<td><span class="{{if .Soon}}warn{{end}}">{{template "stamp" .Expires}}</span></td>
 </tr>{{end}}</tbody>
 </table></div>{{end}}{{end}}
 </section>

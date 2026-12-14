@@ -104,11 +104,20 @@ type PageRow struct {
 	Soon                     bool // expires within 3 days
 	Link                     Link
 	Published                Stamp
+	Shares                   int // active public links
+}
+
+type ShareRow struct {
+	Page, ID string
+	Expires  Stamp
+	Soon     bool // expires within 3 days
 }
 
 type PagesView struct {
-	Err  string
-	Rows []PageRow
+	Err       string
+	Rows      []PageRow
+	SharesErr string
+	Shares    []ShareRow
 }
 
 type GrantRow struct{ Channel, To string }
@@ -403,6 +412,8 @@ func (s *Server) overview(ctx context.Context) *Overview {
 		servErr  error
 		pages    []source.Page
 		pagesErr error
+		shares   []source.Share
+		shareErr error
 		idents   []source.Identity
 		identErr error
 		grants   []source.Grant
@@ -422,6 +433,7 @@ func (s *Server) overview(ctx context.Context) *Overview {
 	}
 	call(func(c context.Context) { services, servErr = s.gateway.Services(c) })
 	call(func(c context.Context) { pages, pagesErr = s.gateway.Pages(c) })
+	call(func(c context.Context) { shares, shareErr = s.gateway.Shares(c) })
 	call(func(c context.Context) { idents, identErr = s.gateway.Identities(c) })
 	call(func(c context.Context) { grants, grantErr = s.gateway.Grants(c) })
 	call(func(c context.Context) { msgs, msgErr = s.gateway.Messages(c, messagesShown) })
@@ -487,6 +499,29 @@ func (s *Server) overview(ctx context.Context) *Overview {
 	}
 
 	// Pages.
+	perPage := map[string]int{}
+	switch {
+	case errors.Is(shareErr, source.ErrNotFound):
+		// A gateway without public sharing: nothing to show.
+	case shareErr != nil:
+		ov.Pages.SharesErr = s.sourceErr("gateway", shareErr)
+	default:
+		for _, sh := range shares {
+			row := ShareRow{Page: text(sh.Page, 64), ID: text(sh.ID, 64), Expires: stamp(sh.ExpiresAt, now)}
+			if t, err := time.Parse(time.RFC3339Nano, sh.ExpiresAt); err == nil && t.Sub(now) < 72*time.Hour {
+				row.Soon = true
+			}
+			perPage[sh.Page]++
+			ov.Pages.Shares = append(ov.Pages.Shares, row)
+		}
+		sort.SliceStable(ov.Pages.Shares, func(i, j int) bool {
+			a, b := ov.Pages.Shares[i], ov.Pages.Shares[j]
+			if a.Page != b.Page {
+				return a.Page < b.Page
+			}
+			return a.ID < b.ID
+		})
+	}
 	if pagesErr != nil {
 		ov.Pages.Err = s.sourceErr("gateway", pagesErr)
 	} else {
@@ -499,6 +534,7 @@ func (s *Server) overview(ctx context.Context) *Overview {
 				Pinned:    p.Pinned || p.ExpiresAt == nil,
 				Link:      tailnetLink(p.URL, s.pagesHost),
 				Published: stamp(p.PublishedAt, now),
+				Shares:    perPage[p.Name],
 			}
 			if !row.Pinned {
 				row.Expires = stamp(*p.ExpiresAt, now)
