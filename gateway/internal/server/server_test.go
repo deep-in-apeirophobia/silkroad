@@ -113,7 +113,7 @@ func newEnv(t *testing.T, opts ...func(*Config)) *env {
 		Store:          st,
 		Auth:           auth.NewAuthenticator(st, auth.HashKey(e.adminKey), e.reviewer),
 		Providers:      providers,
-		Owner:          map[string]string{"telegram": ownerChat, "email": "owner@example.com"},
+		Owner:          map[string][]string{"telegram": {ownerChat}, "email": {"owner@example.com", "owner@example.org"}},
 		DefaultChannel: "telegram",
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:            func() time.Time { return e.clock },
@@ -330,11 +330,19 @@ func TestOwnerAlwaysAllowed(t *testing.T) {
 	if r := e.do("POST", "/v1/messages", key, send("hi", "channel", "email", "subject", "Report")); r.code != 202 {
 		t.Fatalf("owner email: %d %s", r.code, r.raw)
 	}
-	if m := e.mail.messages(); len(m) != 1 || m[0].To != "owner@example.com" || m[0].Subject != "[builder] Report" {
+	// Every owner email address gets the one message.
+	if m := e.mail.messages(); len(m) != 1 || m[0].To != "owner@example.com,owner@example.org" || m[0].Subject != "[builder] Report" {
 		t.Errorf("email sends %+v", m)
 	}
 	if r := e.do("POST", "/v1/messages", key, send("hi", "to", "telegram:"+ownerChat)); r.code != 202 {
 		t.Errorf("explicit owner address: %d %s", r.code, r.raw)
+	}
+	// Any one of the owner's email addresses is still the owner.
+	if r := e.do("POST", "/v1/messages", key, send("hi", "to", "email:Owner@Example.org")); r.code != 202 {
+		t.Errorf("explicit second owner email: %d %s", r.code, r.raw)
+	}
+	if m := e.mail.messages(); len(m) != 2 || m[1].To != "owner@example.org" {
+		t.Errorf("email sends %+v", m)
 	}
 }
 
@@ -667,7 +675,7 @@ func TestTelegramEndToEnd(t *testing.T) {
 		Store:          st,
 		Auth:           auth.NewAuthenticator(st, auth.HashKey(adminKey), nil),
 		Providers:      provider.Registry{"telegram": tg},
-		Owner:          map[string]string{"telegram": "42"},
+		Owner:          map[string][]string{"telegram": {"42"}},
 		DefaultChannel: "telegram",
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})

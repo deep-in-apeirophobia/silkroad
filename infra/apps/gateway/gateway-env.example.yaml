@@ -23,6 +23,7 @@ stringData:
   AP_OWNER_DEFAULT_CHANNEL: "telegram"
   AP_OWNER_TELEGRAM_CHAT_ID: "REPLACE_ME"
   AP_TELEGRAM_BOT_TOKEN: "REPLACE_ME"
+  # One address, or several separated by commas.
   AP_OWNER_EMAIL: "REPLACE_ME"
   AP_EMAIL_FROM: "REPLACE_ME"
   # Postmark server token (the default provider), or the SMTP password.

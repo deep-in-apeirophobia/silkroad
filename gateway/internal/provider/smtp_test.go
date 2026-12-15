@@ -42,7 +42,8 @@ type fakeSMTP struct {
 	auth     string // decoded AUTH PLAIN payload
 	authTLS  bool   // AUTH arrived on an encrypted connection
 	mailFrom string
-	rcptTo   string
+	rcptTo   string   // last RCPT TO
+	rcpts    []string // every RCPT TO
 	data     string
 }
 
@@ -147,6 +148,7 @@ func (f *fakeSMTP) serve(conn net.Conn) {
 		case strings.HasPrefix(verb, "RCPT TO:"):
 			f.mu.Lock()
 			f.rcptTo = line[len("RCPT TO:"):]
+			f.rcpts = append(f.rcpts, f.rcptTo)
 			f.mu.Unlock()
 			say(or(f.rcptReply, "250 ok"))
 		case verb == "DATA":
@@ -239,6 +241,32 @@ func TestSMTPSend(t *testing.T) {
 	for _, line := range strings.Split(f.data, "\r\n") {
 		if len(line) > 998 {
 			t.Errorf("line of %d bytes exceeds the SMTP limit", len(line))
+		}
+	}
+}
+
+func TestSMTPSendSeveralRecipients(t *testing.T) {
+	f := startFakeSMTP(t, &fakeSMTP{})
+	s := f.provider(t)
+	if _, err := s.Send(context.Background(), Message{To: "a@example.com,b@example.org", Body: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.rcpts) != 2 || !strings.HasPrefix(f.rcpts[0], "<a@example.com>") || !strings.HasPrefix(f.rcpts[1], "<b@example.org>") {
+		t.Errorf("RCPT TO %q", f.rcpts)
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(f.data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := msg.Header.AddressList("To")
+	if err != nil || len(to) != 2 || to[0].Address != "a@example.com" || to[1].Address != "b@example.org" {
+		t.Errorf("To %q (%v)", msg.Header.Get("To"), err)
+	}
+	for _, bad := range []string{"a@example.com,", ",a@example.com", "a@example.com, b@example.org"} {
+		if _, err := s.Send(context.Background(), Message{To: bad, Body: "x"}); !IsPermanent(err) {
+			t.Errorf("To %q: want permanent error, got %v", bad, err)
 		}
 	}
 }

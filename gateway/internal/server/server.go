@@ -26,8 +26,11 @@ type Config struct {
 	Store     *store.Store
 	Auth      *auth.Authenticator
 	Providers provider.Registry
-	// Owner maps channel to the owner's provider-native address on it.
-	Owner map[string]string
+	// Owner maps channel to the owner's provider-native addresses on it.
+	// A message to the owner goes to all of them as one delivery, so a
+	// channel with several addresses must accept a comma-separated To
+	// (email does; Telegram takes one chat).
+	Owner map[string][]string
 	// DefaultChannel is used when a request omits "channel" for the owner.
 	DefaultChannel string
 	Logger         *slog.Logger
@@ -108,7 +111,7 @@ func New(cfg Config) *Server {
 		cfg.SendTimeout = 20 * time.Second
 	}
 	if cfg.Owner == nil {
-		cfg.Owner = map[string]string{}
+		cfg.Owner = map[string][]string{}
 	}
 	if cfg.ArtifactMaxBytes <= 0 {
 		cfg.ArtifactMaxBytes = DefaultArtifactMaxBytes

@@ -170,7 +170,7 @@ func run(log *slog.Logger) error {
 	}
 
 	providers := provider.Registry{}
-	owner := map[string]string{}
+	owner := map[string][]string{}
 	var bot *provider.Telegram
 	var botOwner int64
 	if cfg.telegramToken != "" {
@@ -187,7 +187,7 @@ func run(log *slog.Logger) error {
 			if err != nil {
 				return fmt.Errorf("AP_OWNER_TELEGRAM_CHAT_ID: %w", err)
 			}
-			owner["telegram"] = addr
+			owner["telegram"] = []string{addr}
 		}
 		var err error
 		if bot, botOwner, err = telegramCommands(cfg, tg, log); err != nil {
@@ -222,11 +222,11 @@ func run(log *slog.Logger) error {
 			return fmt.Errorf("AP_EMAIL_PROVIDER %q is not supported (want postmark or smtp)", cfg.emailProvider)
 		}
 		if cfg.ownerEmail != "" {
-			addr, err := provider.NormalizeEmail(cfg.ownerEmail)
+			addrs, err := parseOwnerEmails(cfg.ownerEmail)
 			if err != nil {
 				return fmt.Errorf("AP_OWNER_EMAIL: %w", err)
 			}
-			owner["email"] = addr
+			owner["email"] = addrs
 		}
 	}
 	defaultChannel := cfg.defaultChannel
@@ -549,4 +549,29 @@ func parseViewers(v string) ([]string, error) {
 		out = append(out, n)
 	}
 	return out, nil
+}
+
+// parseOwnerEmails reads AP_OWNER_EMAIL: one address, or several separated by
+// commas. Messages to the owner by email go to all of them at once.
+func parseOwnerEmails(v string) ([]string, error) {
+	var addrs []string
+	seen := map[string]bool{}
+	for _, part := range strings.Split(v, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		addr, err := provider.NormalizeEmail(part)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[addr] {
+			seen[addr] = true
+			addrs = append(addrs, addr)
+		}
+	}
+	if len(addrs) == 0 {
+		return nil, errors.New("no address given")
+	}
+	return addrs, nil
 }

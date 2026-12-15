@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -234,11 +235,11 @@ func (s *Server) resolveTarget(channel, to string) (target, *httpErr) {
 		if _, ok := s.cfg.Providers[channel]; !ok {
 			return bad("channel_unavailable", fmt.Sprintf("channel %q is not configured on the gateway", channel))
 		}
-		addr, ok := s.cfg.Owner[channel]
-		if !ok {
+		addrs := s.cfg.Owner[channel]
+		if len(addrs) == 0 {
 			return bad("channel_unavailable", fmt.Sprintf("the owner has no %s address configured", channel))
 		}
-		return target{channel: channel, recipient: "owner", address: addr, toOwner: true}, nil
+		return target{channel: channel, recipient: "owner", address: strings.Join(addrs, ","), toOwner: true}, nil
 	}
 
 	prefix, addr, ok := strings.Cut(to, ":")
@@ -263,7 +264,7 @@ func (s *Server) resolveTarget(channel, to string) (target, *httpErr) {
 		recipient: channel + ":" + addr,
 		address:   addr,
 		// Addressing the owner explicitly is still messaging the owner.
-		toOwner: s.cfg.Owner[channel] == addr,
+		toOwner: slices.Contains(s.cfg.Owner[channel], addr),
 	}, nil
 }
 

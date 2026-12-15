@@ -130,7 +130,8 @@ cluster-internal only).
   answered (default: `AP_OWNER_TELEGRAM_CHAT_ID` when it is a private chat).
   `AP_TELEGRAM_COMMANDS`: `on` (default) | `off`. See "Telegram command" in
   `docs/pages-api.md`.
-- `AP_OWNER_EMAIL`, `AP_EMAIL_FROM`, `AP_EMAIL_PROVIDER` (`postmark` |
+- `AP_OWNER_EMAIL` (one address, or several separated by commas: an owner
+  email goes to all of them), `AP_EMAIL_FROM`, `AP_EMAIL_PROVIDER` (`postmark` |
   `smtp`), `AP_EMAIL_TOKEN` (Postmark server token or SMTP password).
 - With `smtp`: `AP_SMTP_HOST`, `AP_SMTP_PORT` (default `587`),
   `AP_SMTP_USERNAME` (default: the address in `AP_EMAIL_FROM`).
