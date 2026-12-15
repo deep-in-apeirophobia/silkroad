@@ -13,7 +13,8 @@ import (
 // Message is one outbound message, already addressed for the provider.
 type Message struct {
 	// To is the provider-native address: a Telegram chat id, an email
-	// address, a Slack channel id.
+	// address, a Slack channel id. Email providers also accept several
+	// addresses separated by commas, without spaces.
 	To string
 	// Subject is optional; providers without subjects may fold it into the
 	// text or ignore it.

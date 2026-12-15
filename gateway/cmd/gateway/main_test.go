@@ -125,3 +125,15 @@ func TestTelegramCommandsOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestParseOwnerEmails(t *testing.T) {
+	got, err := parseOwnerEmails(" Hi@Example.dev , other@example.com,hi@example.dev,")
+	if err != nil || strings.Join(got, ",") != "hi@example.dev,other@example.com" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	for _, bad := range []string{",", " , ", "hi@example.dev, not an address"} {
+		if _, err := parseOwnerEmails(bad); err == nil {
+			t.Errorf("%q: want error", bad)
+		}
+	}
+}

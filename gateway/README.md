@@ -87,7 +87,7 @@ rotate it, change the env var and restart. Keys created through
 | `AP_SMTP_PORT` | `587` | `465` uses implicit TLS; every other port requires STARTTLS and refuses a server without it |
 | `AP_SMTP_USERNAME` | the address in `AP_EMAIL_FROM` | SMTP user name (AUTH PLAIN) |
 | `AP_EMAIL_FROM` | none | sender, e.g. `Agents <agents@example.com>` (required with a token) |
-| `AP_OWNER_EMAIL` | none | owner's email address |
+| `AP_OWNER_EMAIL` | none | owner's email address, or several separated by commas; owner emails go to all of them |
 | `AP_OWNER_DEFAULT_CHANNEL` | first of telegram, email that has an owner address | channel used when a request omits `channel` |
 | `AP_S3_ENDPOINT` | none | S3 base URL, e.g. `http://garage.garage.svc:3900`; enables pages and artifacts |
 | `AP_S3_REGION` | `garage` | S3 region used for signing |

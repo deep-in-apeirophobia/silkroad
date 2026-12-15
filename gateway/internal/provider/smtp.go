@@ -79,10 +79,13 @@ func (s *SMTP) NormalizeAddress(addr string) (string, error) {
 }
 
 func (s *SMTP) Send(ctx context.Context, m Message) (string, error) {
-	if strings.ContainsAny(m.To, "\r\n<> ") {
-		return "", Permanentf("smtp: invalid recipient")
+	rcpts := strings.Split(m.To, ",")
+	for _, r := range rcpts {
+		if r == "" || strings.ContainsAny(r, "\r\n<> ") {
+			return "", Permanentf("smtp: invalid recipient")
+		}
 	}
-	id, msg, err := s.compose(m)
+	id, msg, err := s.compose(m, rcpts)
 	if err != nil {
 		return "", Permanentf("smtp: %v", err)
 	}
@@ -147,8 +150,10 @@ func (s *SMTP) Send(ctx context.Context, m Message) (string, error) {
 	if err := c.Mail(s.envelope); err != nil {
 		return "", s.fail("MAIL FROM", err)
 	}
-	if err := c.Rcpt(m.To); err != nil {
-		return "", s.fail("RCPT TO", err)
+	for _, r := range rcpts {
+		if err := c.Rcpt(r); err != nil {
+			return "", s.fail("RCPT TO", err)
+		}
 	}
 	w, err := c.Data()
 	if err != nil {
@@ -169,7 +174,7 @@ func (s *SMTP) Send(ctx context.Context, m Message) (string, error) {
 
 // compose returns the Message-ID (without angle brackets) and the message in
 // wire format.
-func (s *SMTP) compose(m Message) (string, []byte, error) {
+func (s *SMTP) compose(m Message, rcpts []string) (string, []byte, error) {
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return "", nil, err
@@ -185,7 +190,8 @@ func (s *SMTP) compose(m Message) (string, []byte, error) {
 
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "From: %s\r\n", s.header)
-	fmt.Fprintf(&b, "To: <%s>\r\n", m.To)
+	// One recipient per line keeps the header under the 998-byte line limit.
+	fmt.Fprintf(&b, "To: <%s>\r\n", strings.Join(rcpts, ">,\r\n <"))
 	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", subject))
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
 	fmt.Fprintf(&b, "Message-ID: <%s>\r\n", id)
