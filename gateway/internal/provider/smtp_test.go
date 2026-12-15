@@ -16,6 +16,7 @@ import (
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -248,15 +249,26 @@ func TestSMTPSend(t *testing.T) {
 func TestSMTPSendSeveralRecipients(t *testing.T) {
 	f := startFakeSMTP(t, &fakeSMTP{})
 	s := f.provider(t)
-	if _, err := s.Send(context.Background(), Message{To: "a@example.com,b@example.org", Body: "hi"}); err != nil {
-		t.Fatal(err)
+	// send delivers one message and returns its RCPT TO lines and data,
+	// read under the lock and never held across a Send.
+	send := func(to string) ([]string, string) {
+		t.Helper()
+		f.mu.Lock()
+		before := len(f.rcpts)
+		f.mu.Unlock()
+		if _, err := s.Send(context.Background(), Message{To: to, Body: "hi"}); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return slices.Clone(f.rcpts[before:]), f.data
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.rcpts) != 2 || !strings.HasPrefix(f.rcpts[0], "<a@example.com>") || !strings.HasPrefix(f.rcpts[1], "<b@example.org>") {
-		t.Errorf("RCPT TO %q", f.rcpts)
+
+	rcpts, data := send("a@example.com,b@example.org")
+	if len(rcpts) != 2 || !strings.HasPrefix(rcpts[0], "<a@example.com>") || !strings.HasPrefix(rcpts[1], "<b@example.org>") {
+		t.Errorf("RCPT TO %q", rcpts)
 	}
-	msg, err := mail.ReadMessage(strings.NewReader(f.data))
+	msg, err := mail.ReadMessage(strings.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,20 +279,19 @@ func TestSMTPSendSeveralRecipients(t *testing.T) {
 
 	// Four 250-byte addresses on one line would pass the 998-byte limit.
 	long := strings.Repeat("a", 64) + "@" + strings.Repeat(strings.Repeat("b", 60)+".", 3) + "example.com"
-	rcpts := []string{long, "x" + long, "y" + long, "z" + long}
-	f.mu.Unlock()
-	if _, err := s.Send(context.Background(), Message{To: strings.Join(rcpts, ","), Body: "hi"}); err != nil {
-		t.Fatal(err)
+	addrs := []string{long, "x" + long, "y" + long, "z" + long}
+	rcpts, data = send(strings.Join(addrs, ","))
+	if len(rcpts) != 4 {
+		t.Errorf("RCPT TO %q", rcpts)
 	}
-	f.mu.Lock()
-	for _, line := range strings.Split(f.data, "\r\n") {
+	for _, line := range strings.Split(data, "\r\n") {
 		if len(line) > 998 {
 			t.Errorf("line of %d bytes", len(line))
 		}
 	}
-	if msg, err := mail.ReadMessage(strings.NewReader(f.data)); err != nil {
+	if msg, err := mail.ReadMessage(strings.NewReader(data)); err != nil {
 		t.Fatal(err)
-	} else if to, err := msg.Header.AddressList("To"); err != nil || len(to) != 4 || to[3].Address != rcpts[3] {
+	} else if to, err := msg.Header.AddressList("To"); err != nil || len(to) != 4 || to[3].Address != addrs[3] {
 		t.Errorf("long To %q (%v)", msg.Header.Get("To"), err)
 	}
 
