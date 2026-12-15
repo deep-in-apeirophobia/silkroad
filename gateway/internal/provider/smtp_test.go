@@ -277,9 +277,14 @@ func TestSMTPSendSeveralRecipients(t *testing.T) {
 		t.Errorf("To %q (%v)", msg.Header.Get("To"), err)
 	}
 
-	// Four 250-byte addresses on one line would pass the 998-byte limit.
-	long := strings.Repeat("a", 64) + "@" + strings.Repeat(strings.Repeat("b", 60)+".", 3) + "example.com"
-	addrs := []string{long, "x" + long, "y" + long, "z" + long}
+	// Four valid 254-byte addresses on one line would pass the 998-byte limit.
+	long := strings.Repeat("a", 61) + "@" + strings.Repeat(strings.Repeat("b", 59)+".", 3) + "example.com"
+	addrs := []string{"w" + long, "x" + long, "y" + long, "z" + long}
+	for _, a := range addrs {
+		if _, err := NormalizeEmail(a); err != nil || len(a) != 254 {
+			t.Fatalf("test address of %d bytes: %v", len(a), err)
+		}
+	}
 	rcpts, data = send(strings.Join(addrs, ","))
 	if len(rcpts) != 4 {
 		t.Errorf("RCPT TO %q", rcpts)
