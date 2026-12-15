@@ -264,6 +264,26 @@ func TestSMTPSendSeveralRecipients(t *testing.T) {
 	if err != nil || len(to) != 2 || to[0].Address != "a@example.com" || to[1].Address != "b@example.org" {
 		t.Errorf("To %q (%v)", msg.Header.Get("To"), err)
 	}
+
+	// Four 250-byte addresses on one line would pass the 998-byte limit.
+	long := strings.Repeat("a", 64) + "@" + strings.Repeat(strings.Repeat("b", 60)+".", 3) + "example.com"
+	rcpts := []string{long, "x" + long, "y" + long, "z" + long}
+	f.mu.Unlock()
+	if _, err := s.Send(context.Background(), Message{To: strings.Join(rcpts, ","), Body: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	for _, line := range strings.Split(f.data, "\r\n") {
+		if len(line) > 998 {
+			t.Errorf("line of %d bytes", len(line))
+		}
+	}
+	if msg, err := mail.ReadMessage(strings.NewReader(f.data)); err != nil {
+		t.Fatal(err)
+	} else if to, err := msg.Header.AddressList("To"); err != nil || len(to) != 4 || to[3].Address != rcpts[3] {
+		t.Errorf("long To %q (%v)", msg.Header.Get("To"), err)
+	}
+
 	for _, bad := range []string{"a@example.com,", ",a@example.com", "a@example.com, b@example.org"} {
 		if _, err := s.Send(context.Background(), Message{To: bad, Body: "x"}); !IsPermanent(err) {
 			t.Errorf("To %q: want permanent error, got %v", bad, err)

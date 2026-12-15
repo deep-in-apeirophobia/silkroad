@@ -190,7 +190,8 @@ func (s *SMTP) compose(m Message, rcpts []string) (string, []byte, error) {
 
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "From: %s\r\n", s.header)
-	fmt.Fprintf(&b, "To: <%s>\r\n", strings.Join(rcpts, ">, <"))
+	// One recipient per line keeps the header under the 998-byte line limit.
+	fmt.Fprintf(&b, "To: <%s>\r\n", strings.Join(rcpts, ">,\r\n <"))
 	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", subject))
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
 	fmt.Fprintf(&b, "Message-ID: <%s>\r\n", id)
