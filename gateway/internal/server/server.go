@@ -50,6 +50,8 @@ type Config struct {
 	SweepInterval time.Duration
 	// Services configures the service deployment API (docs/deploy-api.md).
 	Services ServicesConfig
+	// GitHub configures the GitHub App token broker (docs/github-app.md).
+	GitHub GitHubConfig
 	// Now and SendTimeout are overridable for tests.
 	Now         func() time.Time
 	SendTimeout time.Duration
@@ -98,6 +100,8 @@ type Server struct {
 	mFluxPokes      *metrics.CounterVec
 	mKubeErrors     *metrics.CounterVec
 	mCommitChecks   *metrics.CounterVec
+
+	mGitHubTokens *metrics.CounterVec
 }
 
 func New(cfg Config) *Server {
@@ -169,6 +173,8 @@ func New(cfg Config) *Server {
 	s.mKubeErrors = m.Counter("ap_gateway_kube_errors_total", "Kubernetes API failures by operation.", "op")
 	s.mCommitChecks = m.Counter("ap_gateway_commit_checks_total",
 		"Protected-service commit checks by result (on_default_branch, refused, error).", "result")
+	s.mGitHubTokens = m.Counter("ap_gateway_github_tokens_total",
+		"GitHub App token requests by result (ok, invalid, forbidden, unavailable, error).", "result")
 	m.GaugeFunc("ap_gateway_services", "Services with an owner on record (deployed, or deleted without purge).", func() (float64, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -262,6 +268,8 @@ func (s *Server) routes() {
 	s.handle("GET", "/v1/services/{name}/secrets", authenticated, s.handleListSecrets)
 	s.handle("PUT", "/v1/services/{name}/secrets/{key}", adminOnly, s.handleSetSecret)
 	s.handle("DELETE", "/v1/services/{name}/secrets/{key}", adminOnly, s.handleDeleteSecret)
+
+	s.handle("POST", "/v1/github/token", authenticated, s.handleGitHubToken)
 
 	s.mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint", "")

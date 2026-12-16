@@ -74,6 +74,11 @@ Agent commands:
                                    give an existing service a database and redeploy it
   ap secret list <service>         names of the secrets set for a service
 
+  ap github token <owner/repo>     print a GitHub token for one repository (contents
+                                   and pull requests, 1 hour); do not save it
+  ap github credential <operation> git credential helper for https://github.com
+                                   (needs credential.useHttpPath; see docs/github-app.md)
+
 Owner commands (admin key required):
   ap share <page> [--ttl-days N] [--slug NAME [--permanent]]
                                    public link for this generation, 1-30 days (default 7);
@@ -144,7 +149,7 @@ type cmd struct {
 	getenv         func(string) string
 	httpClient     *http.Client
 	json           bool
-	// stdoutIsData is set when stdout carries a download, so --json errors
+	// stdoutIsData is set when stdout carries a download or a credential, so --json errors
 	// are written to stderr instead.
 	stdoutIsData bool
 }
@@ -207,6 +212,10 @@ func run(args []string, c *cmd) int {
 	case "secret":
 		err = c.sub("secret", rest, map[string]func([]string) error{
 			"set": c.secretSet, "rm": c.secretRm, "list": c.secretList, "ls": c.secretList,
+		})
+	case "github":
+		err = c.sub("github", rest, map[string]func([]string) error{
+			"token": c.githubTokenCmd, "credential": c.githubCredential,
 		})
 	case "protect":
 		err = c.protect(rest, true)

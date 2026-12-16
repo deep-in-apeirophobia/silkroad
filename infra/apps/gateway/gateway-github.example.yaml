@@ -1,0 +1,20 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# The GitHub App that gives cluster-main its tokens (docs/github-app.md).
+# Edit the real one, for example to add a repository, with
+#
+#   cd infra/apps/gateway && sops edit gateway-github.enc.yaml
+#
+# then restart the gateway after Flux applies it.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gateway-github
+  namespace: agent-platform
+type: Opaque
+stringData:
+  AP_GITHUB_APP_ID: "REPLACE_ME"
+  # {"owner/repo": installation id}. Never list AP_SERVICES_REPO.
+  AP_GITHUB_APP_REPOSITORIES: '{"REPLACE_ME_OWNER/REPLACE_ME_REPO": 12345678}'
+  AP_GITHUB_APP_PRIVATE_KEY: |
+    REPLACE_ME

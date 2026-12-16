@@ -1,6 +1,10 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"io"
 	"log/slog"
 	"strings"
@@ -86,6 +90,41 @@ func TestServicesConfig(t *testing.T) {
 		mutate(&c)
 		_, err := servicesConfig(c, nil, log)
 		if err == nil || !strings.Contains(err.Error(), strings.TrimSpace(want)) || strings.Contains(err.Error(), "secretpw") {
+			t.Errorf("%s: err = %v", want, err)
+		}
+	}
+}
+
+func TestGitHubAppConfig(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	rk, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rk)}))
+	const repos = `{"alice/one": 1, "bob/two": 2}`
+
+	// The broker is off without credentials, even if repositories are listed.
+	for _, c := range []config{{}, {githubAppRepos: repos}} {
+		if got, err := githubAppConfig(c, log); err != nil || got.App != nil {
+			t.Fatalf("off: %+v %v", got, err)
+		}
+	}
+	got, err := githubAppConfig(config{githubAppID: "7", githubAppKey: key, githubAppRepos: repos, servicesRepo: "alice/services"}, log)
+	if err != nil || got.App == nil || got.Installations["bob/two"] != 2 {
+		t.Fatalf("full: %+v %v", got, err)
+	}
+	if got, err := githubAppConfig(config{githubAppID: "7", githubAppKey: key}, log); err != nil || len(got.Installations) != 0 {
+		t.Fatalf("no repositories: %+v %v", got, err)
+	}
+	for want, c := range map[string]config{
+		"AP_GITHUB_APP_PRIVATE_KEY":   {githubAppID: "7", githubAppRepos: repos},
+		"AP_GITHUB_APP_ID":            {githubAppKey: key, githubAppRepos: repos},
+		"AP_GITHUB_APP_PRIVATE_KEY ":  {githubAppID: "7", githubAppKey: "garbage"},
+		"AP_GITHUB_APP_REPOSITORIES":  {githubAppID: "7", githubAppKey: key, githubAppRepos: "alice/one"},
+		"must not list AP_SERVICES_R": {githubAppID: "7", githubAppKey: key, githubAppRepos: repos, servicesRepo: "Alice/One"},
+	} {
+		if _, err := githubAppConfig(c, log); err == nil || !strings.Contains(err.Error(), strings.TrimSpace(want)) || strings.Contains(err.Error(), "garbage") {
 			t.Errorf("%s: err = %v", want, err)
 		}
 	}
