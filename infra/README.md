@@ -757,9 +757,10 @@ There are three platform Secrets, and three for step 3:
 | `infrastructure/controllers/tailscale-operator/operator-oauth.enc.yaml` | `tailscale/operator-oauth` (`client_id`, `client_secret`) | Tailscale operator |
 | `apps/gateway/gateway-env.enc.yaml` | `agent-platform/gateway-env` (gateway env vars) | gateway (`envFrom`) |
 | `apps/garage/garage-credentials.enc.yaml` | `agent-platform/garage-credentials` (RPC secret, admin token, two S3 key pairs) | Garage, `garage-init`, gateway and pages (each reads only its keys) |
-| `agents/cluster-main/agent-model.enc.yaml` | `agents-main/agent-model` (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) | `cluster-main` (`envFrom`) |
-| `agents/cluster-main/agent-github.enc.yaml` | `agents-main/agent-github` (`GH_TOKEN`) | `cluster-main` only |
-| `agents/cluster-untrusted/agent-model.enc.yaml` | `agents-untrusted/agent-model` (one of the same two keys) | `cluster-untrusted` (`envFrom`) |
+| `agents/cluster-main/agent-model.enc.yaml` | `agents-main/agent-model` (`CLAUDE_CODE_OAUTH_TOKEN`, optional `CLAUDE_API_FALLBACK_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`) | `cluster-main` (`envFrom`) |
+| `apps/gateway/gateway-github.enc.yaml` | `agent-platform/gateway-github` (GitHub App ID, private key, repository list) | gateway (`envFrom`) |
+| `agents/cluster-main/agent-github-ssh.enc.yaml` | `agents-main/agent-github-ssh` (`id_ed25519`, git over SSH to github.com) | `cluster-main` only |
+| `agents/cluster-untrusted/agent-model.enc.yaml` | `agents-untrusted/agent-model` (separate credentials, no fallback key) | `cluster-untrusted` (`envFrom`) |
 
 `scripts/validate.sh` also checks that every `secretKeyRef` and `secretRef`
 in `apps/` and `agents/` names a Secret and key that exist in a template for
@@ -812,7 +813,7 @@ years old, with Traefik on public 80/443, cert-manager, `portfolio`
 | The `tailnet` Traefik entry point comes from `services/traefik-tailnet.yaml` | It is in the node's `traefik-config.yaml`; `services/traefik-node-config.yaml` is a copy for `validate.sh` | k3s already owns HelmChartConfig `kube-system/traefik` on this server (image pin, ports). Two owners would overwrite each other. |
 | Flux reads the services repository over HTTPS with a token | SSH with a read-only deploy key (`services-repo-auth`: `identity`, `identity.pub`, `known_hosts`) | A deploy key is limited to one repository and can be created with `gh`. Fine-grained tokens can only be created in the browser. |
 | The panel waits for owner values | `panel-env` sets `PANEL_PUBLIC_ADDR: ""`, so only the tailnet listener runs | Without the Secret the panel pod cannot start, `apps` (`wait: true`) never becomes Ready, and `agents` and `observability` wait on `apps` |
-| Step 13, agent Secrets exist before the environments start | `agent-model` and `agent-github` are referenced with `optional: true`; neither exists yet | The environments start and can be paired without them. Add the Secrets later, or sign the provider in from T3 on `cluster-main` |
+| Step 13, agent Secrets exist before the environments start | `agent-model` and `agent-github-ssh` are referenced with `optional: true`; neither exists yet | The environments start and can be paired without them. Add the Secrets later, or sign the provider in from T3 on `cluster-main` |
 | Email through Postmark | Proton SMTP: `AP_EMAIL_PROVIDER: smtp`, `smtp.protonmail.ch:587`, token in `gateway-env` | The owner's mail for `atrin.dev` is on Proton. `hello-world-nginx` was removed on 2026-12-10 at the owner's request |
 
 **User namespace.** Without `hostUsers: false`, uid 1000 in the
@@ -1208,16 +1209,16 @@ in place it stays not Ready, and nothing else is affected.
 3. **OWNER** Tailnet policy: if it is not allow-all, grant your devices
    `tag:k8s` on `tcp:443` (as for the gateway), and give `tag:k8s` no other
    access.
-4. **OWNER** Model credentials, one per environment, separate from your
-   laptop login and from each other (a spend-limited API key for
-   `cluster-untrusted`). GitHub: a fine-grained token for `cluster-main` as
-   described in `agents/cluster-main/agent-github.example.yaml`, and
-   protection on each repo's default branch.
+4. **OWNER** Model credentials, one set per environment, separate from your
+   laptop login and from each other (spend-limited API keys for
+   `cluster-untrusted`). GitHub access for `cluster-main`: a GitHub
+   App (`docs/github-app.md`), optionally the SSH key in
+   `agents/cluster-main/agent-github-ssh.example.yaml`, and protection on
+   each repo's default branch.
 
    ```sh
    cd infra/agents/cluster-main
-   sops edit agent-model.enc.yaml      # paste agent-model.example.yaml, keep one key, fill it
-   sops edit agent-github.enc.yaml     # paste agent-github.example.yaml, fill GH_TOKEN
+   sops edit agent-model.enc.yaml      # paste agent-model.example.yaml, fill the keys in use
    cd ../cluster-untrusted
    sops edit agent-model.enc.yaml
    cd -
@@ -1225,6 +1226,11 @@ in place it stays not Ready, and nothing else is affected.
 
    Uncomment the matching lines in `agents/cluster-main/kustomization.yaml`
    and `agents/cluster-untrusted/kustomization.yaml`.
+
+   After rotating keys, restart the affected StatefulSet so it reads the
+   updated Secret. Codex stores a login under `/data/home/.codex`. When
+   removing its key, revoke it at the provider and run `codex logout` in
+   the pod as well.
 5. Gateway-side state: none. The identities `sa:agents-main:agent` and
    `sa:agents-untrusted:agent` are created on their first call and may message
    only the owner. Grant `cluster-main` more later with `ap grant` if needed;
@@ -1820,7 +1826,7 @@ datreeio/CRDs-catalog). It checks that every Secret key the apps and agents
 reference exists in a template for the same namespace, checks the step 3
 isolation invariants with jq (no RBAC for `agents-*` ServiceAccounts, no API
 token or host access in the agent pods, memory limits as in the contract,
-`GH_TOKEN` in `agents-main` only, default deny and the exact ingress/egress
+GitHub access in `agents-main` only, default deny and the exact ingress/egress
 rules in both agent namespaces, Garage closed to other namespaces, the
 recycler's Role limited to scaling `t3`, no Role or ClusterRole granting
 `pods/exec`, `pods/attach` or `pods/portforward`, no init containers and no

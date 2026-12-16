@@ -80,7 +80,7 @@ Then pair with it as below, using `http://127.0.0.1:3773` as the address.
 | `T3_HOST` | `0.0.0.0` | Address the T3 server binds. |
 | `ANTHROPIC_API_KEY` | unset | Claude Code credential (Anthropic Console API key). Set this or the next one, from a Secret. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | unset | Claude Code credential (subscription token from `claude setup-token`). |
-| `GH_TOKEN` | unset | GitHub token for `gh`; when set, git also uses it for `https://github.com`. `cluster-main` only. |
+| `AGENT_GITHUB_APP` | unset | `1` makes `git` (over HTTPS) and `gh` use GitHub App tokens from the gateway ([docs/github-app.md](../docs/github-app.md)). `cluster-main` only. |
 | `AP_GATEWAY_URL` | `http://gateway.agent-platform.svc.cluster.local:8080` | Gateway for `ap`. Leave unset in the cluster. |
 | `AP_SA_TOKEN_FILE` | `/var/run/secrets/agent-platform/token` | ServiceAccount token `ap` presents. Leave unset in the cluster. |
 | `AP_API_KEY` | unset | API key for `ap` outside the cluster (local testing). |
@@ -107,9 +107,9 @@ On every start:
 4. Copies the `ap` skill to `$HOME/.claude/skills/ap`, replacing an older
    copy.
 5. Sets a git identity (`<label> agent`, `agent@<label>.invalid`) if none is
-   configured, and with `GH_TOKEN` set, makes git use `gh` for GitHub
-   credentials. Change either with `git config --global` in the pod; the
-   change is kept on the volume.
+   configured. Change it with `git config --global` in the pod; the change is
+   kept on the volume. With `AGENT_GITHUB_APP=1`, also points git at
+   `ap github credential` for `https://github.com`, again on every start.
 6. Runs `t3 serve --host $T3_HOST --port $T3_PORT --base-dir /data/t3
    --no-browser` in `/data/repos`, with its output passed through a filter
    that removes the startup pairing token, URL and QR code.

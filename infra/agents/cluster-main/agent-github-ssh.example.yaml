@@ -1,0 +1,24 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# SSH key that lets git in cluster-main reach github.com. The public half is
+# registered on the owner's GitHub account, so this key can push to every
+# repository that account can: protect the default branches.
+#
+# To rotate: create a key with `ssh-keygen -t ed25519 -N ''` in a directory on
+# tmpfs ($XDG_RUNTIME_DIR), add the .pub file with `gh ssh-key add`, then
+#
+#   cd infra/agents/cluster-main
+#   sops edit agent-github-ssh.enc.yaml   # replace id_ed25519, save
+#
+# Merge, check that git works in the pod, then delete the old key on GitHub
+# and the plaintext files. The pod sees the new key without a restart, a
+# minute or two after Flux applies the Secret.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: agent-github-ssh
+  namespace: agents-main
+type: Opaque
+stringData:
+  id_ed25519: |
+    REPLACE_ME

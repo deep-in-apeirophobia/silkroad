@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: agent-github-ssh
+    namespace: agents-main
+type: Opaque
+stringData:
+    id_ed25519: ENC[AES256_GCM,data:xjCvqQOXLWd/cj9Kct7QQ4yVqGL3Yd1s52ASIUvJZsJS9RGsMqZrUv35V5XV3tu2tc5Ab0dup/gwo9JUdZn+0U5QR0cZ8EC2YV9k2BO2K1x8II4c5l38bBEP6VG7KhER548VzbSy+jsovipeUCn6KippHQarK2//6jwQRj6Y4PtSbrFO0eE0k3/CVZiS2OXRMYN1WvU/+/ceef3YqleRv+j2aGncoB8069lEfDhVdftHapdlm0FvLJRTOZ6TIrE0Vf2GQ2GazB0YctSYdEhbnAjZBDUX6DbxDCeVv/MXtOmpPybF80FWzMKDa0TEVUy4e6lBr+ilXmnAOP6BUu5ZboImLWBYYyMNyBkejDkXv8XoWj+89slOm5SUxvfbsmidZXitjCMzqWT5ZT+hvOU+00izC1b8YQ0jauAfSzg6lcWsENoHHh/pkZZ/uV6m/arQCbVg8+2b23TSilYPlvMZzks+0F2JIEjHmmHid9StHDbdrqNKGM/Fk03Lj6AAAOSAs3hdLW+R7LARIoqEZ3OroA43bRp6V8OkjEGZ,iv:f1N2qstXZwKdKbtCl2QNEf3lHLm/tXLIXMKCyRW9k6c=,tag:D1JU1eaJuw9Dz0G7qn3lLA==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSB3ZVJQMVBVT3VacTgzdjFB
+            S0x4Z0dCY1hlY3c2QzAvNlpNeWkwWDhId1hJCnRuTVBsQ25yNUlQUTNoQTVabmVE
+            Si93Mm40M0piL24vbFhaOGhraHVhWk0KLS0tIHFPNitPeXIxdkkrZHpydEZUNXdK
+            L281b28rdEJWMG8ydmxKd3NucUZiV3cKIF8FkVNKphUkeuCHNZPJOyIpsBX2g/mX
+            n/NXeJagaByiHLf6FsXsdQAt0Vi7qZZmhRT0fhTCeVKVklMkZ72qOw==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1ntqk2s76xcdde8tnnpu46rycg5sml4jy2etrulns380z00wmsglqk40ydf
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-16T09:56:51Z"
+    mac: ENC[AES256_GCM,data:qykMfYfLUmcg2AWy6jivtYoXtJ+jIBKJSJ/MqbW0CEaEQuAxh2Iuu3Mvb6tRQElVlTonNTSO+2pZVNA/V3Ky+JJx48njQ75o678Cehp2BNJrqGurcKvg+rncH0Rxbt1TeyinSCwgEDCDxr5sB71n4rIUUIrLRvCSH/4DtYrcDk4=,iv:D88vdoKg/P9zQbk5aaBrIDbbs6wJFYfPv8U4o2w5rUE=,tag:Tdf0DcJ0ydEF84OyFY6PUg==,type:str]
+    version: 3.13.3
