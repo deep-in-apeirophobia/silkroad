@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -26,6 +29,7 @@ type Telegram struct {
 	Token   string
 	BaseURL string // defaults to TelegramAPI; tests point it at a fake
 	Client  *http.Client
+	Log     *slog.Logger // defaults to slog.Default()
 }
 
 func NewTelegram(token string) *Telegram {
@@ -63,6 +67,22 @@ type telegramResponse struct {
 }
 
 func (t *Telegram) Send(ctx context.Context, m Message) (string, error) {
+	id, status, err := t.send(ctx, m)
+	if err != nil && status == http.StatusBadRequest && len(m.Buttons) > 0 {
+		// Buttons are extras: never lose the message over them.
+		log := t.Log
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("telegram: message refused with buttons, sending it without them", "to", m.To, "err", err)
+		m.Buttons = nil
+		id, _, err = t.send(ctx, m)
+	}
+	return id, err
+}
+
+// send makes one sendMessage call and returns the HTTP status, 0 if none.
+func (t *Telegram) send(ctx context.Context, m Message) (string, int, error) {
 	text := m.Body
 	if m.Subject != "" {
 		text = m.Subject + "\n\n" + text
@@ -73,11 +93,15 @@ func (t *Telegram) Send(ctx context.Context, m Message) (string, error) {
 		suffix = "\n\nThread: " + m.Link
 	}
 	text = truncateUTF16(text, telegramMaxText-len(utf16.Encode([]rune(suffix)))) + suffix
-	payload, _ := json.Marshal(map[string]any{
+	body := map[string]any{
 		"chat_id":                  m.To,
 		"text":                     text,
 		"disable_web_page_preview": true,
-	})
+	}
+	if kb := inlineKeyboard(m.Buttons); kb != nil {
+		body["reply_markup"] = kb
+	}
+	payload, _ := json.Marshal(body)
 	base := t.BaseURL
 	if base == "" {
 		base = TelegramAPI
@@ -86,25 +110,25 @@ func (t *Telegram) Send(ctx context.Context, m Message) (string, error) {
 		strings.TrimRight(base, "/")+"/bot"+t.Token+"/sendMessage", bytes.NewReader(payload))
 	if err != nil {
 		// The error quotes the URL, which holds the bot token.
-		return "", Permanentf("telegram: %s", redact(err.Error(), t.Token))
+		return "", 0, Permanentf("telegram: %s", redact(err.Error(), t.Token))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := t.Client.Do(req)
 	if err != nil {
 		// The URL holds the bot token; never surface it.
-		return "", Transientf("telegram: request failed: %s", redact(err.Error(), t.Token))
+		return "", 0, Transientf("telegram: request failed: %s", redact(err.Error(), t.Token))
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var tr telegramResponse
 	decodeErr := json.Unmarshal(data, &tr)
 	if resp.StatusCode == http.StatusOK && decodeErr == nil && tr.OK {
-		return strconv.FormatInt(tr.Result.MessageID, 10), nil
+		return strconv.FormatInt(tr.Result.MessageID, 10), resp.StatusCode, nil
 	}
 	if resp.StatusCode == http.StatusOK {
 		// Unreadable success response: we can't tell whether it was sent.
 		// Retry; at-least-once beats silently losing the message.
-		return "", Transientf("telegram: HTTP 200 with unreadable response: %s", truncate(string(data), 200))
+		return "", resp.StatusCode, Transientf("telegram: HTTP 200 with unreadable response: %s", truncate(string(data), 200))
 	}
 	desc := tr.Description
 	if desc == "" {
@@ -113,72 +137,219 @@ func (t *Telegram) Send(ctx context.Context, m Message) (string, error) {
 	msg := fmt.Sprintf("telegram: HTTP %d: %s", resp.StatusCode, desc)
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
-		return "", &Error{Msg: msg, RetryAfter: time.Duration(tr.Parameters.RetryAfter) * time.Second}
+		return "", resp.StatusCode, &Error{Msg: msg, RetryAfter: time.Duration(tr.Parameters.RetryAfter) * time.Second}
 	case resp.StatusCode >= 500:
-		return "", Transientf("%s", msg)
+		return "", resp.StatusCode, Transientf("%s", msg)
 	default: // 400 chat not found, 401 bad token, 403 bot blocked: retrying will not help
-		return "", Permanentf("%s", msg)
+		return "", resp.StatusCode, Permanentf("%s", msg)
 	}
 }
 
 // TelegramUpdate is the part of a Bot API update the gateway reads: text
-// messages, with who sent them and in which chat.
+// messages and button presses, with who sent them and in which chat.
 type TelegramUpdate struct {
-	UpdateID int64            `json:"update_id"`
-	Message  *TelegramMessage `json:"message"`
+	UpdateID      int64             `json:"update_id"`
+	Message       *TelegramMessage  `json:"message"`
+	CallbackQuery *TelegramCallback `json:"callback_query"`
+}
+
+type TelegramUser struct {
+	ID int64 `json:"id"`
+}
+
+type TelegramChat struct {
+	ID   int64  `json:"id"`
+	Type string `json:"type"` // private, group, supergroup or channel
 }
 
 type TelegramMessage struct {
-	Date int64  `json:"date"` // Unix seconds
-	Text string `json:"text"`
-	From *struct {
-		ID int64 `json:"id"`
-	} `json:"from"` // absent for channel posts
-	Chat struct {
-		ID   int64  `json:"id"`
-		Type string `json:"type"` // private, group, supergroup or channel
-	} `json:"chat"`
+	MessageID       int64            `json:"message_id"`
+	Date            int64            `json:"date"`      // Unix seconds; 0 for a message the bot can no longer see
+	EditDate        int64            `json:"edit_date"` // Unix seconds of the last edit, if any
+	Text            string           `json:"text"`
+	Entities        []TelegramEntity `json:"entities"`
+	Caption         string           `json:"caption"`
+	CaptionEntities []TelegramEntity `json:"caption_entities"`
+	From            *TelegramUser    `json:"from"` // absent for channel posts
+	Chat            TelegramChat     `json:"chat"`
+	ReplyTo         *TelegramMessage `json:"reply_to_message"`
 }
 
-// GetUpdates long-polls for messages sent to the bot, waiting up to wait
-// for one. offset confirms every update below it, so Telegram stops
-// returning them. Keep wait under the client's timeout.
+// TelegramEntity marks a span of a message's text. The gateway reads only
+// the URLs of text_link entities: links whose text differs from the URL.
+type TelegramEntity struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+// TelegramCallback is a press on an inline keyboard button: Data is the
+// button's, Message the message it sits under.
+type TelegramCallback struct {
+	ID      string           `json:"id"`
+	From    TelegramUser     `json:"from"`
+	Message *TelegramMessage `json:"message"`
+	Data    string           `json:"data"`
+}
+
+// Links returns the message's text (or caption) and the targets of its
+// text links, where page URLs may hide behind other words.
+func (m *TelegramMessage) Links() (text string, urls []string) {
+	text, ents := m.Text, m.Entities
+	if text == "" {
+		text, ents = m.Caption, m.CaptionEntities
+	}
+	for _, e := range ents {
+		if e.Type == "text_link" && e.URL != "" {
+			urls = append(urls, e.URL)
+		}
+	}
+	return text, urls
+}
+
+// GetUpdates long-polls for messages and button presses sent to the bot,
+// waiting up to wait for one. offset confirms every update below it, so
+// Telegram stops returning them. Keep wait under the client's timeout.
 func (t *Telegram) GetUpdates(ctx context.Context, offset int64, wait time.Duration) ([]TelegramUpdate, error) {
-	payload, _ := json.Marshal(map[string]any{
+	var updates []TelegramUpdate
+	err := t.call(ctx, "getUpdates", map[string]any{
 		"offset":          offset,
 		"timeout":         int(wait / time.Second),
-		"allowed_updates": []string{"message"},
-	})
+		"allowed_updates": []string{"message", "callback_query"},
+	}, &updates)
+	// 409 means a webhook is set or another process polls this bot.
+	return updates, err
+}
+
+// TelegramReply is a message the bot sends, or an edit of one it sent.
+type TelegramReply struct {
+	ChatID int64
+	Text   string // plain text, no parse_mode
+	// Buttons replace the message's inline keyboard; none removes it.
+	Buttons [][]Button
+	// ReplyTo quotes a message in the chat; if it is gone, the reply is
+	// sent anyway. Ignored for edits.
+	ReplyTo int64
+	// Edit replaces the text and buttons of this message instead of
+	// sending a new one.
+	Edit int64
+}
+
+// Reply sends r, or edits the message r.Edit names.
+func (t *Telegram) Reply(ctx context.Context, r TelegramReply) error {
+	text := truncateUTF16(r.Text, telegramMaxText)
+	body := map[string]any{
+		"chat_id":                  r.ChatID,
+		"text":                     text,
+		"disable_web_page_preview": true,
+	}
+	// An edit without reply_markup would keep the old buttons.
+	kb := inlineKeyboard(r.Buttons)
+	if kb == nil && r.Edit != 0 {
+		kb = map[string]any{"inline_keyboard": [][]any{}}
+	}
+	if kb != nil {
+		body["reply_markup"] = kb
+	}
+	method := "sendMessage"
+	if r.Edit != 0 {
+		method = "editMessageText"
+		body["message_id"] = r.Edit
+	} else if r.ReplyTo != 0 {
+		body["reply_parameters"] = map[string]any{"message_id": r.ReplyTo, "allow_sending_without_reply": true}
+	}
+	return t.call(ctx, method, body, nil)
+}
+
+// AnswerCallback acknowledges a button press, which stops the button's
+// spinner, with an optional short notice. Telegram refuses answers to
+// presses older than a few minutes.
+func (t *Telegram) AnswerCallback(ctx context.Context, id, text string) error {
+	body := map[string]any{"callback_query_id": id}
+	if text != "" {
+		body["text"] = text
+	}
+	return t.call(ctx, "answerCallbackQuery", body, nil)
+}
+
+// BotCommand is an entry in the bot's command menu.
+type BotCommand struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
+}
+
+// SetCommands sets the command menu Telegram shows in one private chat.
+func (t *Telegram) SetCommands(ctx context.Context, chatID int64, cmds []BotCommand) error {
+	return t.call(ctx, "setMyCommands", map[string]any{
+		"commands": cmds,
+		"scope":    map[string]any{"type": "chat", "chat_id": chatID},
+	}, nil)
+}
+
+// call invokes a Bot API method and decodes its result into out, if given.
+func (t *Telegram) call(ctx context.Context, method string, payload, out any) error {
+	data, _ := json.Marshal(payload)
 	base := t.BaseURL
 	if base == "" {
 		base = TelegramAPI
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		strings.TrimRight(base, "/")+"/bot"+t.Token+"/getUpdates", bytes.NewReader(payload))
+		strings.TrimRight(base, "/")+"/bot"+t.Token+"/"+method, bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("telegram: %s", redact(err.Error(), t.Token))
+		return fmt.Errorf("telegram: %s", redact(err.Error(), t.Token))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := t.Client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("telegram: getUpdates failed: %s", redact(err.Error(), t.Token))
+		// The URL holds the bot token; never surface it, nor wrap err.
+		var ne net.Error
+		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+			return fmt.Errorf("telegram: %s timed out: %w", method, context.DeadlineExceeded)
+		}
+		return fmt.Errorf("telegram: %s failed: %s", method, redact(err.Error(), t.Token))
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	var r struct {
-		OK          bool             `json:"ok"`
-		Description string           `json:"description"`
-		Result      []TelegramUpdate `json:"result"`
+		OK          bool            `json:"ok"`
+		Description string          `json:"description"`
+		Result      json.RawMessage `json:"result"`
 	}
-	if err := json.Unmarshal(data, &r); err != nil || !r.OK {
+	if err := json.Unmarshal(body, &r); err != nil || !r.OK {
 		desc := r.Description
 		if desc == "" {
-			desc = strings.TrimSpace(truncate(string(data), 200))
+			desc = strings.TrimSpace(truncate(string(body), 200))
 		}
-		// 409 here means a webhook is set or another process polls this bot.
-		return nil, fmt.Errorf("telegram: getUpdates: HTTP %d: %s", resp.StatusCode, desc)
+		return fmt.Errorf("telegram: %s: HTTP %d: %s", method, resp.StatusCode, desc)
 	}
-	return r.Result, nil
+	if out != nil {
+		if err := json.Unmarshal(r.Result, out); err != nil {
+			return fmt.Errorf("telegram: %s: unreadable result: %v", method, err)
+		}
+	}
+	return nil
+}
+
+// inlineKeyboard renders buttons as a Bot API InlineKeyboardMarkup, or nil
+// for none.
+func inlineKeyboard(rows [][]Button) map[string]any {
+	var kb [][]map[string]string
+	for _, row := range rows {
+		var r []map[string]string
+		for _, b := range row {
+			if b.URL != "" {
+				r = append(r, map[string]string{"text": b.Text, "url": b.URL})
+			} else {
+				r = append(r, map[string]string{"text": b.Text, "callback_data": b.Data})
+			}
+		}
+		if len(r) > 0 {
+			kb = append(kb, r)
+		}
+	}
+	if kb == nil {
+		return nil
+	}
+	return map[string]any{"inline_keyboard": kb}
 }
 
 func truncateUTF16(s string, max int) string {

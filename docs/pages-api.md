@@ -182,14 +182,46 @@ share host they are cross-host entries that search engines ignore.
 
 ### Telegram command
 
-The gateway long-polls its Telegram bot (`getUpdates`) and answers
-`/share <page> [days]` with a token link, as `ap share <page> --ttl-days
-<days>` would. Only private messages from the owner's Telegram user are acted
-on; everything else is ignored without a reply. The owner is
+The gateway long-polls its Telegram bot (`getUpdates`, for messages and
+button presses) and answers the owner:
+
+- `/share <page> [days]` creates a token link, as `ap share <page>
+  --ttl-days <days>` would (default 7, at most 30).
+- `/share [days]` in reply to a message shares the page that message links:
+  a `<AP_PAGES_BASE_URL>/<page>` URL in its text or caption, or behind a text
+  link. A page URL ends at `/`, `?`, `#`, the end, or a character that cannot
+  continue a path segment (`site.html` and `site_2` are not page `site`).
+  If it links several pages, the reply offers a button for each (up to
+  eight). A
+  numeric argument in a reply is days, so an all-digit page is shared by
+  reply only without one (or with `/share <page> <days>`).
+- `/share` alone offers the eight most recently published live pages.
+- `/shares` lists the active links. Token links have a Revoke button; slug
+  links show the `ap share revoke <id>` command instead, since a named or
+  permanent link is not one tap to lose.
+- `/help`, `/start`: usage. At startup the bot sets these commands as the
+  owner chat's command menu.
+
+A message from an agent to the owner's Telegram chat that links pages has a
+Share button per page (up to three), when the owner chat is the owner's
+private chat. Share asks how long (1, 7 or 30 days); the answer becomes the
+link, with Open and Revoke buttons. A question answers once: a second press
+makes no second link. A new message (an agent's, or the bot's own reply)
+refused with HTTP 400 is sent again without buttons. An edit refused for its
+buttons is made again without them; an edit that fails otherwise comes as a
+new message instead. Nothing is sent again after a timeout, since the first
+try may have landed. Button data is at most 64 bytes, so a button names a
+page or share ID, or else the page is read back from the page
+URL in the message the button sits under.
+
+Only private messages and button presses from the owner's Telegram user are
+acted on; everything else is ignored without a reply. The owner is
 `AP_OWNER_TELEGRAM_USER_ID`, or `AP_OWNER_TELEGRAM_CHAT_ID` when that is a
 positive (private chat) id. Commands older than ten minutes are dropped, so a
-backlog after downtime creates nothing. `AP_TELEGRAM_COMMANDS=off` turns the
-poller off; it must be off if anything else reads this bot's updates, since
+backlog after downtime creates nothing. Presses carry no date, so a duration
+press on a question sent or turned into one more than ten minutes ago makes
+no link; the bot says the question expired. `AP_TELEGRAM_COMMANDS=off` turns the poller and the
+buttons off; it must be off if anything else reads this bot's updates, since
 Telegram allows one poller per bot and none while a webhook is set.
 
 ### Serving

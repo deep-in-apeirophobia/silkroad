@@ -43,6 +43,9 @@ type Config struct {
 	PagesBaseURL string
 	ShareBaseURL string
 	ShareKey     string
+	// TelegramOwner is the owner's Telegram user id when the bot answers
+	// the owner's commands and buttons (RunTelegramCommands), else 0.
+	TelegramOwner int64
 	// ArtifactMaxBytes caps one artifact. Default DefaultArtifactMaxBytes.
 	ArtifactMaxBytes int64
 	// SweepInterval is how often expired pages are deleted. Default
@@ -85,6 +88,11 @@ type Server struct {
 	mStorageErrors *metrics.CounterVec
 
 	mTelegramCommands *metrics.CounterVec
+	// tgAnswered holds the duration questions already answered with a
+	// link, by message id, so a second press makes no second link.
+	tgMu       sync.Mutex
+	tgAnswered map[int64]time.Time
+	tgAsked    map[int64]time.Time // lists turned into questions, by message id
 
 	sitemapMu   sync.Mutex
 	sitemapLast []byte // last sitemap written, to skip identical rewrites
@@ -149,7 +157,7 @@ func New(cfg Config) *Server {
 	s.mArtifactBytes = m.Counter("ap_gateway_artifact_bytes_total", "Artifact bytes transferred, by direction (in, out).", "direction")
 	s.mStorageErrors = m.Counter("ap_gateway_storage_errors_total", "Object storage failures by operation.", "op")
 	s.mTelegramCommands = m.Counter("ap_gateway_telegram_commands_total",
-		"Telegram bot messages by result (ok, help, invalid, error, stale, refused: not from the owner).", "result")
+		"Telegram bot commands and button presses by result (ok, help, invalid, error, stale, refused: not from the owner).", "result")
 	m.GaugeFunc("ap_gateway_messages_queued", "Messages waiting for delivery or retry.", func() (float64, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()

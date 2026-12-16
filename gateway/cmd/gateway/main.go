@@ -189,6 +189,7 @@ func run(log *slog.Logger) error {
 			return errors.New("AP_TELEGRAM_BOT_TOKEN is malformed: want <digits>:<letters, digits, _ or ->")
 		}
 		tg := provider.NewTelegram(cfg.telegramToken)
+		tg.Log = log
 		providers.Add(tg)
 		if cfg.ownerChat != "" {
 			addr, err := tg.NormalizeAddress(cfg.ownerChat)
@@ -321,6 +322,7 @@ func run(log *slog.Logger) error {
 		PagesBaseURL:     cfg.pagesBaseURL,
 		ShareBaseURL:     cfg.shareBaseURL,
 		ShareKey:         cfg.shareKey,
+		TelegramOwner:    botOwner,
 		ArtifactMaxBytes: objects.artifactMax,
 
 		Services: services,
@@ -338,7 +340,7 @@ func run(log *slog.Logger) error {
 	botDone := make(chan struct{})
 	go func() {
 		if bot != nil {
-			srv.RunTelegramCommands(ctx, bot, botOwner)
+			srv.RunTelegramCommands(ctx, bot)
 		}
 		close(botDone)
 	}()

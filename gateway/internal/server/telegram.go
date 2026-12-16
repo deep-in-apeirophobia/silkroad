@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,25 +13,64 @@ import (
 	"agent-platform/gateway/internal/store"
 )
 
-// TelegramUpdates is the bot's inbound side; *provider.Telegram implements it.
-type TelegramUpdates interface {
+// TelegramBot is the bot's inbound side and its replies; *provider.Telegram
+// implements it.
+type TelegramBot interface {
 	GetUpdates(ctx context.Context, offset int64, wait time.Duration) ([]provider.TelegramUpdate, error)
+	Reply(ctx context.Context, r provider.TelegramReply) error
+	AnswerCallback(ctx context.Context, id, text string) error
+	SetCommands(ctx context.Context, chatID int64, cmds []provider.BotCommand) error
 }
 
 const (
 	telegramPollWait = 10 * time.Second // under the provider client's 15 s timeout
 	// Commands older than this are dropped: after downtime, a /share sent
-	// hours ago should not suddenly create a link.
+	// hours ago should not suddenly create a link. Presses carry no date, so
+	// a duration press is dropped when its question is older than this.
 	telegramMaxCommandAge = 10 * time.Minute
+
+	// Buttons offered at once: share buttons under an agent's message, and
+	// pages or links in a list.
+	telegramMaxShareButtons = 3
+	telegramMaxListed       = 8
 )
 
-const telegramUsage = `Commands:
-/share <page> [days] - public link to the page's current generation, 1-30 days (default 7)`
+const telegramUsage = `Share a page publicly:
+- Press Share under a message that links a page, or reply /share to it (/share 30 for 30 days).
+- /share <page> [days] - link a page for 1-30 days (default 7).
+- /share - pick one of the latest pages.
+- /shares - your public links, with buttons to revoke them.
+
+A link shows the page as it is now; later publishes do not change it.`
+
+var telegramCommands = []provider.BotCommand{
+	{Command: "share", Description: "Share a page: reply to its message, or /share <page> [days]"},
+	{Command: "shares", Description: "Public links, with buttons to revoke them"},
+	{Command: "help", Description: "What the bot can do"},
+}
+
+// Button data, at most 64 bytes: one letter, then an argument. Pages come
+// from the button's message, which links them, when they do not fit.
+const (
+	btnPick       = 'p' // p<page>: ask how long to share, in a new message
+	btnPickHere   = 'P' // P<page>: the same, replacing the list it sits in
+	btnDays       = 'd' // d<days>: share the page the message links
+	btnCancel     = 'x' // x: drop the question
+	btnRevoke     = 'r' // r<share id>: revoke, under that share's link
+	btnRevokeList = 'R' // R<share id>: revoke, then redraw /shares
+)
 
 // RunTelegramCommands long-polls the bot and answers the owner's commands
-// until ctx ends. Only private messages from ownerID are acted on; anyone
-// else can message the bot, so everything else is ignored without a reply.
-func (s *Server) RunTelegramCommands(ctx context.Context, bot TelegramUpdates, ownerID int64) {
+// and button presses until ctx ends. Only private messages from
+// cfg.TelegramOwner are acted on; anyone can message the bot, so everything
+// else is ignored without a reply.
+func (s *Server) RunTelegramCommands(ctx context.Context, bot TelegramBot) {
+	owner := s.cfg.TelegramOwner
+	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
+	if err := bot.SetCommands(sctx, owner, telegramCommands); err != nil && ctx.Err() == nil {
+		s.log.Warn("telegram: set the command menu", "err", err)
+	}
+	cancel()
 	var offset int64
 	backoff := time.Second
 	for ctx.Err() == nil {
@@ -51,17 +91,33 @@ func (s *Server) RunTelegramCommands(ctx context.Context, bot TelegramUpdates, o
 		backoff = time.Second
 		for _, u := range updates {
 			offset = u.UpdateID + 1
-			s.handleTelegramUpdate(ctx, u, ownerID)
+			s.handleTelegramUpdate(ctx, bot, u)
 		}
 	}
 }
 
-func (s *Server) handleTelegramUpdate(ctx context.Context, u provider.TelegramUpdate, ownerID int64) {
+// telegramButtons reports whether a message to the Telegram chat addr can
+// carry share buttons: the bot answers them there and sharing works.
+func (s *Server) telegramButtons(addr string) bool {
+	return s.cfg.TelegramOwner != 0 && addr == strconv.FormatInt(s.cfg.TelegramOwner, 10) &&
+		s.sharingConfigured() && s.cfg.PagesBaseURL != ""
+}
+
+func (s *Server) fromTelegramOwner(user int64, chat provider.TelegramChat) bool {
+	owner := s.cfg.TelegramOwner
+	return owner != 0 && user == owner && chat.Type == "private" && chat.ID == owner
+}
+
+func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u provider.TelegramUpdate) {
+	if q := u.CallbackQuery; q != nil {
+		s.handleTelegramButton(ctx, bot, q)
+		return
+	}
 	m := u.Message
 	if m == nil || m.From == nil || m.Text == "" {
 		return
 	}
-	if m.Chat.Type != "private" || m.From.ID != ownerID || m.Chat.ID != ownerID {
+	if !s.fromTelegramOwner(m.From.ID, m.Chat) {
 		s.mTelegramCommands.Inc("refused")
 		s.log.Info("telegram: ignored a message from someone other than the owner", "from", m.From.ID, "chat", m.Chat.ID)
 		return
@@ -70,73 +126,502 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, u provider.TelegramUp
 		s.mTelegramCommands.Inc("stale")
 		return
 	}
-	reply := s.telegramCommand(ctx, m.Text)
-	tg := s.cfg.Providers["telegram"]
-	if tg == nil {
+	r := s.telegramCommand(ctx, m)
+	r.ReplyTo = m.MessageID // tie the answer to its command
+	s.telegramReply(ctx, bot, r)
+}
+
+func (s *Server) handleTelegramButton(ctx context.Context, bot TelegramBot, q *provider.TelegramCallback) {
+	if q.Message == nil || !s.fromTelegramOwner(q.From.ID, q.Message.Chat) {
+		s.mTelegramCommands.Inc("refused")
+		s.log.Info("telegram: ignored a button press from someone other than the owner", "from", q.From.ID)
 		return
 	}
-	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
-	defer cancel()
-	if _, err := tg.Send(sctx, provider.Message{To: strconv.FormatInt(ownerID, 10), Body: reply}); err != nil {
+	// The answer only stops the button's spinner. Telegram refuses it for
+	// old presses; telegramButton checks age itself where it matters.
+	actx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
+	if err := bot.AnswerCallback(actx, q.ID, ""); err != nil {
+		s.log.Info("telegram: could not answer a button press", "err", err)
+	}
+	cancel()
+	s.telegramReply(ctx, bot, s.telegramButton(ctx, q.Data, q.Message))
+}
+
+func (s *Server) telegramReply(ctx context.Context, bot TelegramBot, r provider.TelegramReply) {
+	r.ChatID = s.cfg.TelegramOwner
+	try := func() error {
+		sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
+		defer cancel()
+		err := bot.Reply(sctx, r)
+		if err != nil && strings.Contains(err.Error(), "message is not modified") {
+			return nil // pressed again: it already shows this
+		}
+		return err
+	}
+	err := try()
+	// Each fallback keeps a link or a revocation from going unseen: first
+	// without the buttons, then as a new message if the edit itself failed.
+	// None after a timeout: the reply may have landed. A new message refused
+	// with a 400 was not delivered, so it is resent without buttons whatever
+	// the reason, as agent messages are; an edit only when Telegram refused
+	// the buttons, else it falls back to a new message with them.
+	dropButtons := func() {
+		refused := err != nil && strings.Contains(err.Error(), "HTTP 400")
+		if r.Edit != 0 {
+			refused = err != nil && buttonsRefused(err)
+		}
+		if refused && len(r.Buttons) > 0 {
+			s.log.Warn("telegram: reply refused with buttons, sending it without them", "err", err)
+			r.Buttons = nil
+			err = try()
+		}
+	}
+	dropButtons()
+	if err != nil && r.Edit != 0 && !errors.Is(err, context.DeadlineExceeded) {
+		// The message is gone or too old to edit: say it in a new one.
+		s.log.Info("telegram: edit failed, sending a new message", "err", err)
+		r.Edit = 0
+		err = try()
+		dropButtons()
+	}
+	if err != nil {
 		s.log.Error("telegram: reply to the owner", "err", err)
 	}
 }
 
-// telegramCommand runs one owner command and returns the reply text.
-func (s *Server) telegramCommand(ctx context.Context, text string) string {
-	args := strings.Fields(text)
+// buttonsRefused reports whether Telegram refused a message for its
+// keyboard (BUTTON_URL_INVALID, BUTTON_DATA_INVALID, reply markup errors).
+func buttonsRefused(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "http 400") && (strings.Contains(msg, "button") || strings.Contains(msg, "markup"))
+}
+
+// tgText is a reply without buttons.
+func tgText(text string) provider.TelegramReply { return provider.TelegramReply{Text: text} }
+
+// telegramCommand runs one owner command and returns the reply.
+func (s *Server) telegramCommand(ctx context.Context, m *provider.TelegramMessage) provider.TelegramReply {
+	args := strings.Fields(m.Text)
 	if len(args) == 0 {
 		s.mTelegramCommands.Inc("invalid")
-		return telegramUsage
+		return tgText(telegramUsage)
 	}
 	cmd, _, _ := strings.Cut(args[0], "@") // "/share@SomeBot" in clients that add it
 	switch cmd {
 	case "/share":
+		return s.telegramShareCommand(ctx, m, args[1:])
+	case "/shares":
+		return s.telegramShares(ctx, 0)
 	case "/start", "/help":
 		s.mTelegramCommands.Inc("help")
-		return telegramUsage
+		return tgText(telegramUsage)
 	default:
 		s.mTelegramCommands.Inc("invalid")
-		return "Unknown command.\n\n" + telegramUsage
+		return tgText("Unknown command.\n\n" + telegramUsage)
 	}
-	days := 7
-	if len(args) == 3 {
-		n, err := strconv.Atoi(args[2])
-		if err != nil || n < 1 || n > maxTTLDays {
-			n = 0
-		}
-		days = n
-	}
-	if (len(args) != 2 && len(args) != 3) || days == 0 {
-		s.mTelegramCommands.Inc("invalid")
-		return "Usage: /share <page> [days], days from 1 to 30."
-	}
-	name := args[1]
-	if !pageName.MatchString(name) || reservedPageName(name) {
-		s.mTelegramCommands.Inc("invalid")
-		return fmt.Sprintf("%q is not a page name.", name)
-	}
+}
+
+const telegramShareUsage = "Usage: /share <page> [days], days from 1 to 30, or reply /share [days] to a message that links a page."
+
+func parseShareDays(arg string) (int, bool) {
+	n, err := strconv.Atoi(arg)
+	return n, err == nil && n >= 1 && n <= maxTTLDays
+}
+
+func isDigits(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}
+
+func (s *Server) telegramShareCommand(ctx context.Context, m *provider.TelegramMessage, args []string) provider.TelegramReply {
 	if !s.sharingConfigured() {
 		s.mTelegramCommands.Inc("error")
-		return "Public sharing is not configured on this gateway."
+		return tgText("Public sharing is not configured on this gateway.")
+	}
+	days := 7
+	// "/share" or "/share <days>" in reply to a message shares the page
+	// that message links.
+	if m.ReplyTo != nil && (len(args) == 0 || (len(args) == 1 && isDigits(args[0]))) {
+		if len(args) == 1 {
+			var ok bool
+			if days, ok = parseShareDays(args[0]); !ok {
+				s.mTelegramCommands.Inc("invalid")
+				return tgText(telegramShareUsage)
+			}
+		}
+		pages := s.linkedPages(m.ReplyTo.Links())
+		switch len(pages) {
+		case 0:
+			s.mTelegramCommands.Inc("invalid")
+			return tgText("That message links no page. Reply to a message with a page link (" +
+				strings.TrimRight(s.cfg.PagesBaseURL, "/") + "/<page>/), or send /share <page>.")
+		case 1:
+			r, _ := s.telegramShare(ctx, pages[0], days)
+			return r
+		default:
+			s.mTelegramCommands.Inc("help")
+			return provider.TelegramReply{
+				Text:    "That message links several pages. Which one do you want to share?",
+				Buttons: shareButtons(pages[:min(len(pages), telegramMaxListed)], "P"),
+			}
+		}
+	}
+	if len(args) == 0 {
+		return s.telegramLatestPages(ctx)
+	}
+	if len(args) > 2 {
+		s.mTelegramCommands.Inc("invalid")
+		return tgText(telegramShareUsage)
+	}
+	if len(args) == 2 {
+		var ok bool
+		if days, ok = parseShareDays(args[1]); !ok {
+			s.mTelegramCommands.Inc("invalid")
+			return tgText(telegramShareUsage)
+		}
+	}
+	name := args[0]
+	if !validSlug(name) {
+		s.mTelegramCommands.Inc("invalid")
+		return tgText(fmt.Sprintf("%q is not a page name.", name))
+	}
+	r, _ := s.telegramShare(ctx, name, days)
+	return r
+}
+
+// telegramLatestPages offers the most recently published live pages.
+func (s *Server) telegramLatestPages(ctx context.Context) provider.TelegramReply {
+	pages, err := s.st.ListPages(ctx, "")
+	if err != nil {
+		s.log.Error("telegram: list pages", "err", err)
+		s.mTelegramCommands.Inc("error")
+		return tgText("Could not list pages (internal error).")
+	}
+	now := s.now()
+	pages = slices.DeleteFunc(pages, func(p store.Page) bool { return p.Expired(now) })
+	slices.SortStableFunc(pages, func(a, b store.Page) int { return b.PublishedAt.Compare(a.PublishedAt) })
+	s.mTelegramCommands.Inc("help")
+	if len(pages) == 0 {
+		return tgText("There are no pages yet.\n\n" + telegramUsage)
+	}
+	var rows [][]provider.Button
+	for _, p := range pages[:min(len(pages), telegramMaxListed)] {
+		rows = append(rows, []provider.Button{{
+			Text: p.Name + " · " + p.PublishedAt.UTC().Format("Jan 2"),
+			Data: string(btnPickHere) + p.Name,
+		}})
+	}
+	return provider.TelegramReply{Text: "Which page do you want to share? The latest:", Buttons: rows}
+}
+
+// telegramShare creates a token link to the page and returns the reply
+// that shows it, and whether it was created.
+func (s *Server) telegramShare(ctx context.Context, name string, days int) (provider.TelegramReply, bool) {
+	if !s.sharingConfigured() {
+		s.mTelegramCommands.Inc("error")
+		return tgText("Public sharing is not configured on this gateway."), false
 	}
 	v, err := s.createShare(context.WithoutCancel(ctx), shareRequest{Page: name, Days: days})
 	var se storageFailure
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		s.mTelegramCommands.Inc("invalid")
-		return fmt.Sprintf("No page %q.", name)
+		return tgText(fmt.Sprintf("No page %q: it may have expired.", name)), false
 	case errors.As(err, &se):
 		s.mStorageErrors.Inc("share_put")
 		s.log.Error("storage", "op", "share_put", "err", err)
 		s.mTelegramCommands.Inc("error")
-		return "Object storage is unavailable; try again later."
+		return tgText("Object storage is unavailable; try again later."), false
 	case err != nil:
 		s.log.Error("telegram: create share", "err", err)
 		s.mTelegramCommands.Inc("error")
-		return "Could not create the link (internal error)."
+		return tgText("Could not create the link (internal error)."), false
 	}
 	s.mTelegramCommands.Inc("ok")
-	return fmt.Sprintf("%s\n\nPage %s, expires %s.\nRevoke: ap share revoke %s",
-		s.shareJSON(v).URL, name, v.ExpiresAt.UTC().Format("2006-01-02 15:04 MST"), v.ID)
+	link := s.shareJSON(v).URL
+	return provider.TelegramReply{
+		Text: fmt.Sprintf("%s\n\nPublic link to %s, until %s. It shows the page as it is now.\nPage: %s",
+			link, name, v.ExpiresAt.UTC().Format("2006-01-02 15:04 MST"), s.pageURL(name)),
+		Buttons: [][]provider.Button{
+			{{Text: "Open link", URL: link}},
+			{{Text: "Revoke", Data: string(btnRevoke) + v.ID}},
+		},
+	}, true
+}
+
+// telegramDurations asks how long to share a page. Its text links the page,
+// which is how its buttons find it.
+func (s *Server) telegramDurations(name string) provider.TelegramReply {
+	d := func(n int, label string) provider.Button {
+		return provider.Button{Text: label, Data: string(btnDays) + strconv.Itoa(n)}
+	}
+	return provider.TelegramReply{
+		Text: fmt.Sprintf("Share %s publicly? Anyone with the link can see the page as it is now.\n%s", name, s.pageURL(name)),
+		Buttons: [][]provider.Button{
+			{d(1, "1 day"), d(7, "7 days"), d(maxTTLDays, strconv.Itoa(maxTTLDays)+" days")},
+			{{Text: "Cancel", Data: string(btnCancel)}},
+		},
+	}
+}
+
+// telegramShares lists the active links, each with a revoke button. Edit,
+// if set, is the list message to redraw.
+func (s *Server) telegramShares(ctx context.Context, edit int64) provider.TelegramReply {
+	if !s.sharingConfigured() {
+		s.mTelegramCommands.Inc("error")
+		return tgText("Public sharing is not configured on this gateway.")
+	}
+	shares, err := s.st.Shares(ctx, "", s.now(), true)
+	if err != nil {
+		s.log.Error("telegram: list shares", "err", err)
+		s.mTelegramCommands.Inc("error")
+		return tgText("Could not list the links (internal error).")
+	}
+	if edit == 0 { // a redraw after a revoke is counted there
+		s.mTelegramCommands.Inc("help")
+	}
+	r := provider.TelegramReply{Edit: edit}
+	if len(shares) == 0 {
+		r.Text = "No public links. Share a page with /share."
+		return r
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Public links (%d):", len(shares))
+	for i, v := range shares {
+		if i == telegramMaxListed {
+			fmt.Fprintf(&b, "\n\n…and %d more: ap share list", len(shares)-i)
+			break
+		}
+		until := "permanent"
+		if v.ExpiresAt != nil {
+			until = "until " + v.ExpiresAt.UTC().Format("2006-01-02 15:04 MST")
+		}
+		fmt.Fprintf(&b, "\n\n%s, %s\n%s", v.Page, until, s.shareJSON(v).URL)
+		if v.Slug != "" {
+			// A named link may be printed or linked from elsewhere, and a
+			// permanent one may hold a version nothing else has: no
+			// one-tap revoke.
+			fmt.Fprintf(&b, "\nRevoke with: ap share revoke %s", v.ID)
+			continue
+		}
+		label := "Revoke " + v.Page
+		if v.ExpiresAt != nil {
+			label += " (" + v.ExpiresAt.UTC().Format("Jan 2") + ")"
+		}
+		r.Buttons = append(r.Buttons, []provider.Button{{Text: label, Data: string(btnRevokeList) + v.ID}})
+	}
+	r.Text = b.String()
+	return r
+}
+
+// telegramButton acts on a press of one of the bot's buttons under m.
+func (s *Server) telegramButton(ctx context.Context, data string, m *provider.TelegramMessage) provider.TelegramReply {
+	if data == "" {
+		s.mTelegramCommands.Inc("invalid")
+		return tgText("That button no longer works.\n\n" + telegramUsage)
+	}
+	arg := data[1:]
+	switch data[0] {
+	case btnPick, btnPickHere:
+		if !validSlug(arg) {
+			break
+		}
+		s.mTelegramCommands.Inc("help")
+		r := s.telegramDurations(arg)
+		if data[0] == btnPickHere {
+			r.Edit = m.MessageID
+			// Telegram may not report the bot's own edits (edit_date), so
+			// the question's age counts from here.
+			s.noteAsked(m.MessageID)
+		} else {
+			r.ReplyTo = m.MessageID
+		}
+		return r
+	case btnDays:
+		days, ok := parseShareDays(arg)
+		pages := s.linkedPages(m.Links())
+		if !ok || len(pages) != 1 {
+			break
+		}
+		asked := time.Unix(max(m.Date, m.EditDate), 0)
+		if at := s.askedAt(m.MessageID); at.After(asked) {
+			asked = at
+		}
+		if s.now().Sub(asked) > telegramMaxCommandAge {
+			s.mTelegramCommands.Inc("stale")
+			return tgText("That question has expired. Press Share again, or send /share " + pages[0] + ".")
+		}
+		if !s.claimQuestion(m.MessageID) {
+			s.mTelegramCommands.Inc("invalid")
+			return tgText("That page is already shared from this question. See /shares.")
+		}
+		r, ok := s.telegramShare(ctx, pages[0], days)
+		if !ok {
+			s.releaseQuestion(m.MessageID) // let the owner try again
+			return r
+		}
+		r.Edit = m.MessageID // the question becomes the answer
+		return r
+	case btnCancel:
+		s.mTelegramCommands.Inc("help")
+		return provider.TelegramReply{Text: "Not shared.", Edit: m.MessageID}
+	case btnRevoke, btnRevokeList:
+		if !shareID.MatchString(arg) {
+			break
+		}
+		return s.telegramRevoke(ctx, arg, data[0] == btnRevokeList, m)
+	}
+	s.mTelegramCommands.Inc("invalid")
+	return tgText("That button no longer works.\n\n" + telegramUsage)
+}
+
+// claimQuestion marks a duration question answered, and reports false if
+// it already was. Entries outlive the questions' own expiry, then go.
+func (s *Server) claimQuestion(id int64) bool {
+	s.tgMu.Lock()
+	defer s.tgMu.Unlock()
+	now := s.now()
+	if s.tgAnswered == nil {
+		s.tgAnswered = map[int64]time.Time{}
+	}
+	for k, at := range s.tgAnswered {
+		if now.Sub(at) > 2*telegramMaxCommandAge {
+			delete(s.tgAnswered, k)
+		}
+	}
+	if _, done := s.tgAnswered[id]; done {
+		return false
+	}
+	s.tgAnswered[id] = now
+	return true
+}
+
+// noteAsked records when a message became a duration question by an edit.
+func (s *Server) noteAsked(id int64) {
+	s.tgMu.Lock()
+	defer s.tgMu.Unlock()
+	now := s.now()
+	if s.tgAsked == nil {
+		s.tgAsked = map[int64]time.Time{}
+	}
+	for k, at := range s.tgAsked {
+		if now.Sub(at) > 2*telegramMaxCommandAge {
+			delete(s.tgAsked, k)
+		}
+	}
+	s.tgAsked[id] = now
+}
+
+func (s *Server) askedAt(id int64) time.Time {
+	s.tgMu.Lock()
+	defer s.tgMu.Unlock()
+	return s.tgAsked[id]
+}
+
+func (s *Server) releaseQuestion(id int64) {
+	s.tgMu.Lock()
+	defer s.tgMu.Unlock()
+	delete(s.tgAnswered, id)
+}
+
+func (s *Server) telegramRevoke(ctx context.Context, id string, list bool, m *provider.TelegramMessage) provider.TelegramReply {
+	if !s.sharingConfigured() {
+		s.mTelegramCommands.Inc("error")
+		return tgText("Public sharing is not configured on this gateway.")
+	}
+	ctx = context.WithoutCancel(ctx)
+	v, err := s.st.GetShare(ctx, id)
+	if err == nil {
+		err = s.removeShare(ctx, v)
+	}
+	var se storageFailure
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		// Revoked or expired already: the outcome the owner wants.
+	case errors.As(err, &se):
+		s.mStorageErrors.Inc("share_delete")
+		s.log.Error("storage", "op", "share_delete", "err", err)
+		s.mTelegramCommands.Inc("error")
+		return tgText("Object storage is unavailable, so the link still works; try again later.")
+	case err != nil:
+		s.log.Error("telegram: revoke share", "err", err)
+		s.mTelegramCommands.Inc("error")
+		return tgText("Could not revoke the link (internal error).")
+	}
+	s.mTelegramCommands.Inc("ok")
+	if list {
+		return s.telegramShares(ctx, m.MessageID)
+	}
+	text := "Link revoked."
+	if pages := s.linkedPages(m.Links()); len(pages) == 1 {
+		text = fmt.Sprintf("Public link to %s revoked.\nPage: %s", pages[0], s.pageURL(pages[0]))
+	}
+	return provider.TelegramReply{Text: text, Edit: m.MessageID}
+}
+
+// shareButtons puts a share button for each page on its own row. kind is
+// "p" (ask in a new message) or "P" (ask in place of this message).
+func shareButtons(pages []string, kind string) [][]provider.Button {
+	var rows [][]provider.Button
+	for i, p := range pages {
+		if kind == "p" && i == telegramMaxShareButtons {
+			break
+		}
+		text := p
+		if kind == "p" {
+			text = "Share " + p
+		}
+		rows = append(rows, []provider.Button{{Text: text, Data: kind + p}})
+	}
+	return rows
+}
+
+func (s *Server) pageURL(name string) string {
+	return strings.TrimRight(s.cfg.PagesBaseURL, "/") + "/" + name + "/"
+}
+
+// linkedPages finds the pages that text, or any of urls, links:
+// <PagesBaseURL>/<name>, then the end or a character that cannot continue a
+// URL path segment. It returns each page name once, in order.
+func (s *Server) linkedPages(text string, urls []string) []string {
+	if s.cfg.PagesBaseURL == "" {
+		return nil
+	}
+	base := strings.TrimRight(s.cfg.PagesBaseURL, "/") + "/"
+	var out []string
+	for _, t := range append([]string{text}, urls...) {
+		for rest := t; ; {
+			i := strings.Index(rest, base)
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(base):]
+			n := 0
+			for n < len(rest) && (rest[n] >= 'a' && rest[n] <= 'z' || rest[n] >= '0' && rest[n] <= '9' || rest[n] == '-') {
+				n++
+			}
+			name := rest[:n]
+			if validSlug(name) && pageNameEnds(rest[n:]) && !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+			rest = rest[n:]
+		}
+	}
+	return out
+}
+
+// pageNameEnds reports whether a page name followed by rest is the whole
+// path segment: "site/", "site", "site?x", "(site)", "site." at the end of
+// a sentence; not "Site", "site_2" or "site.html".
+func pageNameEnds(rest string) bool {
+	if rest == "" {
+		return true
+	}
+	if rest[0] == '.' {
+		return len(rest) == 1 || !urlSegmentByte(rest[1])
+	}
+	return !urlSegmentByte(rest[0])
+}
+
+func urlSegmentByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-._~%+", c) >= 0
 }
