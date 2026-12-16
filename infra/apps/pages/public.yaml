@@ -37,6 +37,10 @@ spec:
             # neither the readiness probe nor the Service can reach them.
             - name: PAGES_PUBLIC_LISTEN_ADDR
               value: ":8081"
+            # host=slug: the slug share at the root of its own hostname,
+            # unsandboxed (docs/pages-api.md, "App hosts").
+            - name: PAGES_APP_HOSTS
+              value: nightsky.atrin.dev=nightsky
             - name: PAGES_SHARE_KEY
               valueFrom:
                 secretKeyRef:

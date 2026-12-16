@@ -1,0 +1,37 @@
+# nightsky.atrin.dev: the slug share "nightsky" on its own origin, so it can be
+# installed and work offline. PAGES_APP_HOSTS in public.yaml maps the host.
+# It has its own certificate, so a failed issuance here cannot hold up the
+# share hosts' renewal.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: pages-app-nightsky-tls
+spec:
+  secretName: pages-app-nightsky-tls
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt
+  dnsNames:
+    - nightsky.atrin.dev
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: pages-app-nightsky
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: Host(`nightsky.atrin.dev`)
+      observability:
+        accessLogs: false
+      middlewares:
+        - name: pages-public-limit
+      services:
+        - name: pages-public
+          port: 8081
+  tls:
+    secretName: pages-app-nightsky-tls
+    # Only Cloudflare may connect (public-origin-pull.yaml).
+    options:
+      name: cloudflare-origin-pull

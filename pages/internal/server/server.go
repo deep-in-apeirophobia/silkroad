@@ -30,6 +30,9 @@ type Store interface {
 type Config struct {
 	Public   bool
 	ShareKey string
+	// AppHosts maps a public hostname to the slug share served at its root,
+	// without the sandbox. Public mode only; see ParseAppHosts.
+	AppHosts map[string]string
 	Store    Store
 	Logger   *slog.Logger
 	// CacheTTL bounds how long current.json is cached. The contract caps it
@@ -48,6 +51,7 @@ type Server struct {
 	cache    *currentCache
 	shares   *currentCache // share records by bucket key; non-nil only on the public listener
 	shareKey string
+	appHosts map[string]string
 
 	metrics  *pmetrics.Registry
 	mHTTP    *pmetrics.CounterVec
@@ -91,6 +95,7 @@ func New(cfg Config) *Server {
 	}
 	if cfg.Public {
 		s.shareKey = cfg.ShareKey
+		s.appHosts = cfg.AppHosts
 		lookups := m.Counter("ap_pages_share_lookups_total", "Share record cache lookups.", "result")
 		s.shares = &currentCache{
 			key:        func(key string) string { return key }, // shares/<id>.json or slugs/<slug>.json
@@ -167,7 +172,14 @@ const publicCSP = "sandbox allow-scripts allow-forms allow-popups allow-popups-t
 // ServeHTTP routes without http.ServeMux on purpose: the mux cleans and
 // redirects paths, and the page path rules must not depend on that.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.shares != nil {
+	app := s.appHosts[strings.ToLower(r.Host)]
+	if app != "" {
+		// One page has this origin to itself, so storage and service workers
+		// are safe to allow: an installable app needs both.
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Robots-Tag", "noindex") // dropped for served files
+		w.Header().Set("Cache-Control", "no-cache")
+	} else if s.shares != nil {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Robots-Tag", "noindex")
 		w.Header().Set("Cache-Control", "no-store")
@@ -192,7 +204,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/metrics":
 		route = "metrics"
 	case "/robots.txt", "/sitemap.xml":
-		if s.shares != nil { // tailnet pages are never crawled
+		if s.shares != nil && app == "" { // tailnet pages are never crawled
 			route = strings.TrimPrefix(r.URL.Path, "/")
 		}
 	}
@@ -214,7 +226,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "sitemap.xml":
 			s.handleSitemap(rec, r)
 		default:
-			s.handlePage(rec, r)
+			s.handlePage(rec, r, app)
 		}
 	}
 	s.mHTTP.Inc(route, strconv.Itoa(rec.code))
@@ -242,8 +254,13 @@ func (s *Server) Metrics(w http.ResponseWriter, r *http.Request) {
 	_ = s.metrics.Write(w)
 }
 
-func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
+// handlePage serves "/<name>/<path>", or "/<path>" of the slug share app on
+// an app host.
+func (s *Server) handlePage(w http.ResponseWriter, r *http.Request, app string) {
 	name, rest, hasSlash, ok := splitRequestPath(r.URL.Path)
+	if app != "" {
+		name, rest, hasSlash = app, strings.TrimPrefix(r.URL.Path, "/"), true
+	}
 	var share *current
 	if s.shares != nil && strings.HasPrefix(r.URL.Path, "/") {
 		share = s.resolveShare(r.Context(), name)

@@ -240,6 +240,23 @@ throw. Pages that need storage do not work when shared. CORS `*` lets the
 opaque origin load its own module scripts, fonts and `fetch()` data. Metrics
 use a separate pod port, 9090.
 
+### App hosts
+
+A page that needs storage or a service worker (an installable, offline app)
+needs an origin of its own. `PAGES_APP_HOSTS=host=slug,...` on the public
+server puts a slug share at the root of a dedicated hostname:
+`https://<host>/<path>` serves what `/<slug>/<path>` does, under the same
+expiry, revocation and generation rules, so a republish still reaches the
+public only after the owner shares the page again. There is no sandbox CSP and
+no CORS header, `Cache-Control` is `no-cache`, and `/robots.txt` and
+`/sitemap.xml` are the page's own files. The share hosts keep serving the same
+slug sandboxed.
+
+One host per slug and one slug per host. Without the sandbox, the page can set
+cookies for the parent domain, so map only pages whose code you trust with
+that. Share the slug with `--permanent`; otherwise the host returns `404` from
+each republish until the page is shared again.
+
 ## Artifacts
 
 Private files an agent keeps between tasks. Keys are namespaced by identity:

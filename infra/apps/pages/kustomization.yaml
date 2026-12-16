@@ -10,6 +10,9 @@ resources:
   - public-ingress.yaml
   - public-cert.yaml
   - public-origin-pull.yaml
+  # App hosts. Uncomment once the pages image below supports PAGES_APP_HOSTS
+  # and the host has a DNS record (infra/README.md, "App hosts").
+  # - public-app-nightsky.yaml
 # S3 credentials come from Secret garage-credentials (apps/garage).
 secretGenerator:
   # Cloudflare's public origin-pull CA, for TLSOption cloudflare-origin-pull

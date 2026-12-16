@@ -100,6 +100,8 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
 - A shared page runs sandboxed in an opaque origin: cookies, `localStorage`,
   `sessionStorage`, IndexedDB and service workers do not work there. Keep
   pages you expect to be shared static, with relative paths for their files.
+  An installable or offline app needs its own hostname: see "App hosts" in
+  `docs/pages-api.md` in the silkroad repository.
 - A page expires 30 days after its last publish (`--ttl-days 1-30` for less).
   Republishing the same `--name` replaces it and resets the clock. Only the
   owner can keep a page longer (`ap page pin`); if it must outlive 30 days, ask.

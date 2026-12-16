@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -17,6 +18,26 @@ import (
 )
 
 var publicHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+
+// ParseAppHosts reads "host=slug,host=slug". A host may appear once, and so
+// may a slug: an app's origin is its identity in the browser.
+func ParseAppHosts(v string) (map[string]string, error) {
+	hosts, slugs := map[string]string{}, map[string]bool{}
+	for entry := range strings.SplitSeq(v, ",") {
+		if entry = strings.TrimSpace(entry); entry == "" {
+			continue
+		}
+		host, slug, _ := strings.Cut(entry, "=")
+		if !publicHost.MatchString(host) || !validName(slug) {
+			return nil, fmt.Errorf("app host %q must be host=slug", entry)
+		}
+		if hosts[host] != "" || slugs[slug] {
+			return nil, fmt.Errorf("app host %q repeats a host or slug", entry)
+		}
+		hosts[host], slugs[slug] = slug, true
+	}
+	return hosts, nil
+}
 
 // handleRobots allows crawling and points at this host's sitemap. Token
 // links are still kept out of indexes by X-Robots-Tag: noindex.

@@ -151,3 +151,52 @@ func TestPublicRobotsAndSitemap(t *testing.T) {
 	h.expectBody("/robots.txt", 404, "404 not found\n")
 	h.expectBody("/sitemap.xml", 404, "404 not found\n")
 }
+
+func TestPublicAppHost(t *testing.T) {
+	h := newHarness(t)
+	h.srv = New(Config{Store: h.store, Public: true, ShareKey: strings.Repeat("x", 32), Now: h.clock.now,
+		AppHosts: map[string]string{"sky.atrin.dev": "sky"}})
+	h.store.publish("site", "g1", nil, map[string]string{"index.html": "app", "sw.js": "worker", "docs/index.html": "docs"})
+	h.store.put("slugs/sky.json", testRecord)
+	h.store.put("slugs/other.json", testRecord)
+	const root = "https://sky.atrin.dev"
+	for path, body := range map[string]string{"/": "app", "/sw.js": "worker", "/docs/": "docs"} {
+		w := h.expectBody(root+path, 200, body)
+		for _, k := range []string{"Content-Security-Policy", "Access-Control-Allow-Origin", "X-Robots-Tag"} {
+			if v := w.Header().Get(k); v != "" {
+				t.Fatal(path, k, v)
+			}
+		}
+		if w.Header().Get("Cache-Control") != "no-cache" {
+			t.Fatal(w.Header())
+		}
+	}
+	if w := h.do("GET", root+"/docs"); w.Code != 301 || w.Header().Get("Location") != "/docs/" {
+		t.Fatal(w)
+	}
+	// Only the mapped slug, and never the share host's own routes.
+	h.store.put("sitemap.xml", "share host")
+	for _, p := range []string{"/sky/", "/other/", "/site/", "//docs", "/%2e%2e/g1/index.html", "/robots.txt", "/sitemap.xml", "/metrics"} {
+		h.expectBody(root+p, 404, "404 not found\n")
+	}
+	// The share host still sandboxes the same slug.
+	if w := h.expectBody("https://share.atrin.dev/sky/", 200, "app"); w.Header().Get("Content-Security-Policy") != publicCSP {
+		t.Fatal(w.Header())
+	}
+	// A republish is not public until the owner shares it again.
+	h.store.publish("site", "g2", nil, map[string]string{"index.html": "new"})
+	h.clock.advance(5 * time.Second)
+	h.expectBody(root+"/", 404, "404 not found\n")
+}
+
+func TestParseAppHosts(t *testing.T) {
+	m, err := ParseAppHosts(" a.example=one, b.example=two,")
+	if err != nil || len(m) != 2 || m["a.example"] != "one" || m["b.example"] != "two" {
+		t.Fatal(m, err)
+	}
+	for _, v := range []string{"a.example", "a.example=", "=one", "A.example=one", "a.example=healthz", "a.example=one,a.example=two", "a.example=one,b.example=one"} {
+		if _, err := ParseAppHosts(v); err == nil {
+			t.Error(v)
+		}
+	}
+}

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -36,12 +37,17 @@ func run(log *slog.Logger) error {
 	mode := get("PAGES_MODE", "tailnet")
 	listen := get("PAGES_LISTEN_ADDR", ":8080")
 	key := get("PAGES_SHARE_KEY", "")
+	var appHosts map[string]string
 	switch mode {
 	case "public":
 		if len(key) < 32 {
 			return errors.New("public mode requires PAGES_SHARE_KEY of at least 32 bytes")
 		}
 		listen = get("PAGES_PUBLIC_LISTEN_ADDR", ":8081")
+		var err error
+		if appHosts, err = server.ParseAppHosts(get("PAGES_APP_HOSTS", "")); err != nil {
+			return fmt.Errorf("PAGES_APP_HOSTS: %w", err)
+		}
 	case "tailnet":
 	default:
 		return errors.New("PAGES_MODE must be tailnet or public")
@@ -65,7 +71,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
-	srv := server.New(server.Config{Store: client, Logger: log, Public: mode == "public", ShareKey: key})
+	srv := server.New(server.Config{Store: client, Logger: log, Public: mode == "public", ShareKey: key, AppHosts: appHosts})
 	httpSrv := &http.Server{
 		Addr:              listen,
 		Handler:           srv,

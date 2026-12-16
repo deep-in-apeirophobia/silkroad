@@ -882,6 +882,20 @@ reach the solver pods). Each zone has a Cloudflare Configuration Rule for its
    both hosts, then run `ap share revoke <id>`. Both must return 404 after
    five seconds.
 
+#### App hosts
+
+A slug share can have its own hostname, where service workers and storage work
+(`docs/pages-api.md`, "App hosts"). `nightsky.atrin.dev` is the first. For each:
+
+1. **OWNER** Share the page: `ap share <page> --slug <slug> --permanent`.
+2. **OWNER** In Cloudflare, create a proxied A record for the host to
+   `185.216.26.125`, and extend the `share` Configuration Rule (Full (strict)
+   origin TLS) to the host once its certificate is issued.
+3. Map it in `PAGES_APP_HOSTS` in `apps/pages/public.yaml`, and add a
+   `public-app-<slug>.yaml` with its Certificate and IngressRoute to
+   `apps/pages/kustomization.yaml`. The pinned pages image must support
+   `PAGES_APP_HOSTS`; an older one ignores it and answers 404 at the root.
+
 ### Other france01 settings
 
 **Services (step 14).** Repository `deep-in-apeirophobia/silkroad-services`
