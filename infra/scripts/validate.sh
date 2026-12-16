@@ -596,7 +596,7 @@ for f in "$S4_CHART"/test-values/valid/*.yaml; do
         | select(. != {"entryPoints": ["websecure"],
             "routes": [{"kind": "Rule", "match": "Host(`\($v.public_host)`)", "priority": 1,
               "middlewares": [{"name": "platform.public-limit"}], "services": [{"kind": "Service", "name": $n, "port": $v.port}]}],
-            "tls": {"options": {"name": "platform.cloudflare-origin-pull"}}}) | "public route \(.)"),
+            "tls": {"options": {"name": "platform-cloudflare-origin-pull"}}}) | "public route \(.)"),
       (.[] | select(.kind == "IngressRoute" and .metadata.name != "\($n).public")
         | (if .spec.entryPoints != ["tailnet"] then "IngressRoute entryPoints \(.spec.entryPoints) (must be [tailnet] only)" else empty end),
           (.spec.routes[] | (if .match != "Path(`/\($n)`) || PathPrefix(`/\($n)/`)" then "route match \(.match)" else empty end),
@@ -620,7 +620,7 @@ s4_check "namespace services enforces Pod Security restricted" '
    | select(.metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted")]
   | if length != 1 then "missing" else empty end' "$S"
 s4_check "every platform object in services is named platform.<x> (no release can collide)" '
-  .[] | select(.metadata.namespace == "services") | select(.metadata.name | startswith("platform.") | not)
+  .[] | select(.metadata.namespace == "services" and .kind != "TLSOption") | select(.metadata.name | startswith("platform.") | not)
   | "\(.kind) \(.metadata.name)"' "$S"
 s4_check "quota: 1Gi memory limits, no NodePort or LoadBalancer; LimitRange gives every container a limit" '
   ([.[] | select(.kind == "ResourceQuota" and .metadata.namespace == "services") | .spec.hard]
@@ -642,8 +642,10 @@ s4_check "services: no other policy opens ingress or a CIDR" '
   .[] | select(.kind == "NetworkPolicy" and .metadata.namespace == "services")
   | select((.spec.ingress // []) != [] or (.metadata.name != "platform.egress-internet" and any(.spec.egress[]?.to[]?; has("ipBlock"))))
   | .metadata.name' "$S"
+s4_check "no TLSOption has a dot in its name (Traefik would not find it)" '
+  .[] | select(.kind == "TLSOption") | select(.metadata.name | contains(".")) | .metadata.name' "$S"
 s4_check "public services: only Cloudflare may connect, and clients are rate limited" '
-  ([.[] | select(.kind == "TLSOption" and .metadata.name == "platform.cloudflare-origin-pull" and .metadata.namespace == "services")
+  ([.[] | select(.kind == "TLSOption" and .metadata.name == "platform-cloudflare-origin-pull" and .metadata.namespace == "services")
     | select(.spec.clientAuth == {"secretNames": ["platform.cloudflare-origin-pull-ca"], "clientAuthType": "RequireAndVerifyClientCert"})]
    | if length != 1 then "TLSOption missing or changed" else empty end),
   ([.[] | select(.kind == "Secret" and .metadata.name == "platform.cloudflare-origin-pull-ca" and .metadata.namespace == "services" and .data["ca.crt"] != null)]

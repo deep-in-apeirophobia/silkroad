@@ -22,7 +22,11 @@ spec:
 apiVersion: traefik.io/v1alpha1
 kind: TLSOption
 metadata:
-  name: platform.cloudflare-origin-pull
+  # No dot, unlike the other platform objects: Traefik 3.7.16 looks a TLSOption
+  # up by its name with dots turned into dashes but registers it under the name
+  # as written, so a route using a dotted one is disabled. No release can
+  # collide with it: the installer may not write TLSOptions.
+  name: platform-cloudflare-origin-pull
   namespace: services
 spec:
   minVersion: VersionTLS12
