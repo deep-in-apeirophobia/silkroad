@@ -1231,6 +1231,25 @@ in place it stays not Ready, and nothing else is affected.
    updated Secret. Codex stores a login under `/data/home/.codex`. When
    removing its key, revoke it at the provider and run `codex logout` in
    the pod as well.
+
+   **Codex on a ChatGPT subscription** (`cluster-main`) is a sign-in made in
+   the pod, not a Secret. Leave `OPENAI_API_KEY` out: it bills the API. Turn
+   on device code sign-in in ChatGPT's security settings once, then, after
+   the pod runs (item 7), use **Settings → Providers → Add provider → Codex →
+   Sign in to Codex** in T3 on `cluster-main`, or:
+
+   ```sh
+   kubectl -n agents-main exec -it t3-0 -- \
+     /data/provider-cache/installed/bin/codex login --device-auth
+   kubectl -n agents-main exec t3-0 -- \
+     /data/provider-cache/installed/bin/codex login status
+   ```
+
+   The login is on the volume, so it survives restarts and image updates. Do
+   not copy `auth.json` from another machine: its refresh token rotates, so
+   the two copies can sign each other out. Do not sign in on
+   `cluster-untrusted`: code in that pod can read the login. If Codex is
+   needed there, use a separate, spend-limited `OPENAI_API_KEY`.
 5. Gateway-side state: none. The identities `sa:agents-main:agent` and
    `sa:agents-untrusted:agent` are created on their first call and may message
    only the owner. Grant `cluster-main` more later with `ap grant` if needed;

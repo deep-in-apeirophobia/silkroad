@@ -104,8 +104,8 @@ On every start:
 3. On first start only, copies `settings.json` to
    `/data/t3/userdata/settings.json` (worktree cleanup rules). Changes made
    later in T3 are kept.
-4. Copies the `ap` skill to `$HOME/.claude/skills/ap`, replacing an older
-   copy.
+4. Copies the `ap` skill to `$HOME/.claude/skills/ap` (Claude Code) and
+   `$HOME/.agents/skills/ap` (Codex), replacing older copies.
 5. Sets a git identity (`<label> agent`, `agent@<label>.invalid`) if none is
    configured. Change it with `git config --global` in the pod; the change is
    kept on the volume. With `AGENT_GITHUB_APP=1`, also points git at

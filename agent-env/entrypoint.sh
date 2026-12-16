@@ -28,12 +28,13 @@ if [[ ! -e "$T3CODE_HOME/userdata/settings.json" ]]; then
   echo "agent-env: seeded $T3CODE_HOME/userdata/settings.json"
 fi
 
-# Every start: install the `ap` skill where Claude Code loads user skills,
-# replacing any older copy so it always matches the `ap` in this image.
-skills="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
-mkdir -p "$skills"
-rm -rf "$skills/ap"
-cp -R /opt/agent-env/skills/ap "$skills/ap"
+# Every start: install the `ap` skill where Claude Code and Codex load user
+# skills, replacing any older copy so it always matches the `ap` in this image.
+for skills in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills" "$HOME/.agents/skills"; do
+  mkdir -p "$skills"
+  rm -rf "$skills/ap"
+  cp -R /opt/agent-env/skills/ap "$skills/ap"
+done
 
 # Git identity for agent commits, only if none is configured yet.
 if ! git config --global user.name >/dev/null; then
