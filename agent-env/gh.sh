@@ -16,7 +16,7 @@ esac
 # an optional path after the repository. Prints nothing for anything else.
 to_repo() {
   local r=$1
-  if [[ $r =~ ^((ssh|https)://)?([^@/:]+@)?github\.com[:/](.*)$ ]]; then
+  if [[ $r =~ ^((ssh|https)://)?([^@/]+@)?github\.com[:/](.*)$ ]]; then
     r=${BASH_REMATCH[4]}
   fi
   if [[ $r =~ ^([A-Za-z0-9-]+/[A-Za-z0-9._-]+)([/?#].*)?$ ]]; then
@@ -37,17 +37,20 @@ for ((i = 1; i < $#; i++)); do
     -R | --repo) flag=$(to_repo "${args[i + 1]:-}"); break ;;
     --repo=*) flag=$(to_repo "${arg#--repo=}"); break ;;
     -R?*) flag=$(to_repo "${arg#-R}"); break ;;
-    # Free text: a URL or flag inside it is not about this call.
-    -b | --body | -t | --title | --subject | --notes | -S | --search | -q | --jq | -T | --template)
+    # Values that are free text or a branch, not the repository of this call.
+    -b | --body | --branch | -t | --title | --subject | -n | --notes | --description | \
+      -S | --search | -q | --jq | -T | --template)
       ((++i)); continue ;;
     -f | -F | --field | --raw-field | -H | --header | -X | --method | --input)
       [[ $1 != api ]] || ((++i)); continue ;;
+    -s | --source)
+      [[ $1 != repo ]] || ((++i)); continue ;;
   esac
   [[ -z $named ]] || continue
   case $1 in
     api) [[ ! $arg =~ ^/?repos/ ]] || named=$(to_repo "${arg#*repos/}") ;;
     repo) ((i < 2)) || named=$(to_repo "$arg") ;;
-    *) [[ $arg != https://github.com/* ]] || named=$(to_repo "$arg") ;;
+    *) [[ ! $arg =~ ^https://github\.com/[^[:space:]]+$ ]] || named=$(to_repo "$arg") ;;
   esac
 done
 repo=${flag:-$named}
