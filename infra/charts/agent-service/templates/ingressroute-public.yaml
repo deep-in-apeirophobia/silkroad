@@ -1,0 +1,37 @@
+{{- /*
+https://<public_host>/ -> this Service at its root, nothing stripped. The host
+has the origin to itself, so cookies, storage and service workers are the
+service's own. Only Cloudflare may connect (TLSOption
+platform.cloudflare-origin-pull); the certificate is whatever Traefik has for
+the host, else its default one (infra/README.md, "Public services").
+*/ -}}
+{{- with .Values.public_host }}
+{{- $name := include "svc.name" $ }}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$" .) }}
+{{- fail (printf "public_host %q is not a lowercase hostname" .) }}
+{{- end }}
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  # A dot: no service name has one, so this cannot be another service's route.
+  name: {{ printf "%s.public" $name }}
+  labels:
+    {{- include "svc.labels" $ | nindent 4 }}
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: {{ printf "Host(`%s`)" . | quote }}
+      # Lowest: a route the platform has for the same host always wins.
+      priority: 1
+      middlewares:
+        - name: platform.public-limit
+      services:
+        - kind: Service
+          name: {{ $name | quote }}
+          port: {{ include "svc.port" $ }}
+  tls:
+    options:
+      name: platform.cloudflare-origin-pull
+{{- end }}

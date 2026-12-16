@@ -273,6 +273,8 @@ func (s *Server) routes() {
 	s.handle("POST", "/v1/services/{name}/protect", adminOnly, s.handleProtect)
 	s.handle("DELETE", "/v1/services/{name}/protect", adminOnly, s.handleUnprotect)
 	s.handle("PUT", "/v1/services/{name}/repo", adminOnly, s.handleSetServiceRepo)
+	s.handle("PUT", "/v1/services/{name}/public", adminOnly, s.handleExpose)
+	s.handle("DELETE", "/v1/services/{name}/public", adminOnly, s.handleUnexpose)
 	s.handle("GET", "/v1/services/{name}/secrets", authenticated, s.handleListSecrets)
 	s.handle("PUT", "/v1/services/{name}/secrets/{key}", adminOnly, s.handleSetSecret)
 	s.handle("DELETE", "/v1/services/{name}/secrets/{key}", adminOnly, s.handleDeleteSecret)

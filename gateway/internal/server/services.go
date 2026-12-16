@@ -45,6 +45,9 @@ type ServicesConfig struct {
 	Commits CommitChecker
 	// ImageAllow is AP_IMAGE_ALLOW.
 	ImageAllow []string
+	// PublicDomains is AP_PUBLIC_DOMAINS: public hosts are one name under one
+	// of them. Empty: no service can be public.
+	PublicDomains []string
 	// BaseURL is AP_SERVICES_BASE_URL; url is <BaseURL>/<name>/.
 	BaseURL string
 }
@@ -77,6 +80,7 @@ type serviceView struct {
 	Public      bool         `json:"public"`
 	Spec        service.Spec `json:"spec"`
 	URL         string       `json:"url"`
+	PublicURL   string       `json:"public_url,omitempty"`
 	InternalURL string       `json:"internal_url"`
 	Status      string       `json:"status"`
 	Message     string       `json:"message"`
@@ -93,6 +97,10 @@ func (s *Server) serviceJSON(name string, rec *store.Service, spec service.Spec,
 	}
 	if s.svc.BaseURL != "" {
 		v.URL = strings.TrimRight(s.svc.BaseURL, "/") + "/" + name + "/"
+	}
+	if spec.PublicHost != "" {
+		v.Public = true
+		v.PublicURL = "https://" + spec.PublicHost + "/"
 	}
 	if rec != nil {
 		v.Owner = rec.Owner
@@ -387,6 +395,32 @@ func (s *Server) handlePutService(w http.ResponseWriter, r *http.Request) {
 	}
 	if rec != nil && rec.Protected {
 		if e := s.checkProtected(ctx, name, rec, spec); e != nil {
+			result = "protected"
+			if e.status != http.StatusForbidden {
+				result = "unavailable"
+			}
+			writeError(w, e.status, e.code, e.msg, "")
+			return
+		}
+	}
+
+	if spec.PublicHost != "" {
+		if err := service.CheckPublicHost(spec.PublicHost, s.svc.PublicDomains); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), "")
+			return
+		}
+		approved, err := s.st.GetServiceHost(ctx, name)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			result = "error"
+			s.internalError(w, "get service host", err)
+			return
+		}
+		if err != nil || approved.Host != spec.PublicHost {
+			result = "grant_required"
+			s.exposeRequired(w, r, id, name, spec)
+			return
+		}
+		if e := s.checkPublicImage(ctx, name, approved.Repo, spec); e != nil {
 			result = "protected"
 			if e.status != http.StatusForbidden {
 				result = "unavailable"
@@ -717,6 +751,9 @@ func (s *Server) purge(ctx context.Context, name string) error {
 		}
 	} else {
 		s.log.Warn("purge: no Kubernetes API; the service's Secret and volume are left in place", "service", name)
+	}
+	if err := s.st.DeleteServiceHost(ctx, name); err != nil {
+		return err
 	}
 	return s.st.DeleteService(ctx, name)
 }

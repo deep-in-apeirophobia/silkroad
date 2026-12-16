@@ -94,3 +94,33 @@ func (s *Store) ListServices(ctx context.Context) ([]Service, error) {
 	}
 	return out, rows.Err()
 }
+
+// ServiceHost is the owner's approval for one service to be public: at which
+// host, and the repository whose default branch its images must come from.
+type ServiceHost struct{ Service, Host, Repo string }
+
+func (s *Store) GetServiceHost(ctx context.Context, name string) (ServiceHost, error) {
+	v := ServiceHost{Service: name}
+	err := s.db.QueryRowContext(ctx, `SELECT host, repo FROM service_hosts WHERE service = ?`, name).Scan(&v.Host, &v.Repo)
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, ErrNotFound
+	}
+	return v, err
+}
+
+// SetServiceHost records or replaces a service's approval. ErrExists if
+// another service has the host.
+func (s *Store) SetServiceHost(ctx context.Context, v ServiceHost) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO service_hosts (service, host, repo) VALUES (?, ?, ?)
+		ON CONFLICT (service) DO UPDATE SET host = excluded.host, repo = excluded.repo`, v.Service, v.Host, v.Repo)
+	if isUnique(err) {
+		return ErrExists
+	}
+	return err
+}
+
+// DeleteServiceHost withdraws an approval. No error if absent.
+func (s *Store) DeleteServiceHost(ctx context.Context, name string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM service_hosts WHERE service = ?`, name)
+	return err
+}

@@ -63,6 +63,7 @@ type serviceSpec struct {
 	Sleep      bool              `json:"sleep"`
 	Metrics    bool              `json:"metrics"`
 	HealthPath string            `json:"health_path,omitempty"`
+	PublicHost string            `json:"public_host,omitempty"`
 }
 
 type service struct {
@@ -72,6 +73,7 @@ type service struct {
 	Public      bool        `json:"public"`
 	Spec        serviceSpec `json:"spec"`
 	URL         string      `json:"url"`
+	PublicURL   string      `json:"public_url,omitempty"`
 	InternalURL string      `json:"internal_url"`
 	Status      string      `json:"status"`
 	Message     string      `json:"message,omitempty"`
@@ -102,17 +104,33 @@ func (c *cmd) deploy(args []string) error {
 	fs.BoolVar(&spec.Sleep, "sleep", false, "")
 	fs.BoolVar(&spec.Metrics, "metrics", false, "")
 	fs.StringVar(&spec.HealthPath, "health-path", "", "")
+	fs.StringVar(&spec.PublicHost, "public-host", "", "")
 	fs.Var(&drops, "drop", "")
+	file := fs.String("file", "", "")
+	fs.StringVar(file, "f", "", "")
 	timeout := fs.Duration("timeout", 3*time.Minute, "")
 	noWait := fs.Bool("no-wait", false, "")
 	pos, err := c.parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(pos) != 1 || spec.Image == "" || spec.Port == 0 {
-		return usagef("usage: ap deploy <name> --image <ref> --port <n> [flags] (run 'ap help')")
+	var name string
+	if len(pos) == 0 {
+		if *file == "" {
+			*file = deployFile
+		}
+		if err := onlyWithFile(fs, *file); err != nil {
+			return err
+		}
+		if name, spec, err = c.loadDeployFile(*file, spec.Image); err != nil {
+			return err
+		}
+	} else {
+		if len(pos) != 1 || *file != "" || spec.Image == "" || spec.Port == 0 {
+			return usagef("usage: ap deploy [-f ap.yaml], or ap deploy <name> --image <ref> --port <n> [flags] (run 'ap help')")
+		}
+		name = pos[0]
 	}
-	name := pos[0]
 	if err := checkServiceName(name); err != nil {
 		return err
 	}
@@ -146,7 +164,7 @@ func (c *cmd) deploy(args []string) error {
 	}
 	var changes []string
 	if current != nil {
-		if err := checkDrops(name, args, current.Spec, spec, dropVolume, dropDatabase, dropSecrets); err != nil {
+		if err := checkDrops(name, *file, args, current.Spec, spec, dropVolume, dropDatabase, dropSecrets); err != nil {
 			return err
 		}
 		changes = specChanges(current.Spec, spec)
@@ -261,16 +279,19 @@ func parseDrops(drops multiFlag, spec *serviceSpec) (volume, database bool, secr
 // checkDrops refuses a redeploy that would remove the volume, the database
 // or a secret reference unless --drop says so. It returns a usage error
 // carrying a ready-to-run command that keeps them.
-func checkDrops(name string, args []string, cur, next serviceSpec, dropVolume, dropDatabase bool, dropSecrets []string) error {
+func checkDrops(name, file string, args []string, cur, next serviceSpec, dropVolume, dropDatabase bool, dropSecrets []string) error {
 	var lost, keep, drop []string
+	var keepYAML []string // the same as keep, as lines of the deploy file
 	if cur.Volume != "" && next.Volume == "" && !dropVolume {
 		lost = append(lost, fmt.Sprintf("volume %s at /data", cur.Volume))
 		keep = append(keep, "--volume", cur.Volume)
+		keepYAML = append(keepYAML, "volume: "+cur.Volume)
 		drop = append(drop, "--drop volume")
 	}
 	if cur.Database && !next.Database && !dropDatabase {
 		lost = append(lost, "database (DATABASE_URL)")
 		keep = append(keep, "--database")
+		keepYAML = append(keepYAML, "database: true")
 		drop = append(drop, "--drop database")
 	}
 	for _, s := range cur.Secrets {
@@ -282,6 +303,18 @@ func checkDrops(name string, args []string, cur, next serviceSpec, dropVolume, d
 	}
 	if len(lost) == 0 {
 		return nil
+	}
+	if file != "" {
+		if len(cur.Secrets) > 0 {
+			all := slices.Concat(cur.Secrets, next.Secrets)
+			sort.Strings(all)
+			keepYAML = append(keepYAML, "secrets: ["+strings.Join(slices.Compact(all), ", ")+"]")
+		}
+		return &usageError{code: "would_drop", msg: fmt.Sprintf(
+			"refusing to deploy %s: the running service has %s, and %s leaves them out.\n"+
+				"To keep them (the usual case), put in %s:\n\n    %s\n\n"+
+				"To remove them on purpose, add: %s",
+			name, strings.Join(lost, "; "), file, file, strings.Join(keepYAML, "\n    "), strings.Join(drop, " "))}
 	}
 	cmdline := append([]string{"ap", "deploy"}, args...)
 	cmdline = append(cmdline, keep...)
@@ -309,6 +342,7 @@ func specChanges(cur, next serviceSpec) []string {
 	diff("sleep", strconv.FormatBool(cur.Sleep), strconv.FormatBool(next.Sleep))
 	diff("metrics", strconv.FormatBool(cur.Metrics), strconv.FormatBool(next.Metrics))
 	diff("health_path", cur.HealthPath, next.HealthPath)
+	diff("public_host", cur.PublicHost, next.PublicHost)
 	var added, removed, changed []string
 	for k, v := range next.Env {
 		if old, ok := cur.Env[k]; !ok {
@@ -442,6 +476,9 @@ func (c *cmd) waitDeploy(cl *Client, name string, svc service, changes []string,
 			}
 			fmt.Fprintf(c.stderr, "%s is ready. Tailnet URL (the service sees paths without the /%s prefix); in-cluster: %s\n",
 				name, name, last.InternalURL)
+			if last.PublicURL != "" {
+				fmt.Fprintf(c.stderr, "public: %s\n", last.PublicURL)
+			}
 			fmt.Fprintln(c.stdout, last.URL)
 			return nil
 		case "failed":
@@ -688,6 +725,7 @@ func (c *cmd) printService(s service) {
 	row("status", s.Status)
 	row("message", s.Message)
 	row("url", s.URL)
+	row("public", s.PublicURL)
 	row("internal", s.InternalURL)
 	row("image", s.Spec.Image)
 	row("port", strconv.Itoa(s.Spec.Port))

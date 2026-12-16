@@ -1,0 +1,6 @@
+# Public at its own host.
+name: thing
+image: ghcr.io/owner/thing:0123456789abcdef0123456789abcdef01234567
+port: 8080
+health_path: /healthz
+public_host: thing.example.com

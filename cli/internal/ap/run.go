@@ -49,6 +49,10 @@ Agent commands:
   ap artifact ls [<prefix>]        list your artifacts
   ap artifact rm <key>             delete an artifact
 
+  ap deploy [-f FILE] [--image REF]
+                                   deploy what ap.yaml (or FILE) describes: name,
+                                   image, port and the flags below with _ for -.
+                                   An image without a tag gets the checked-out commit
   ap deploy <name> --image REF --port N [flags]
                                    create or update a service and wait until it is
                                    ready or failed. The flags are the whole spec: one
@@ -61,6 +65,8 @@ Agent commands:
       --database                   own Postgres database, as DATABASE_URL
       --sleep                      may sleep when idle (takes effect later)
       --metrics                    scrape /metrics on --port
+      --public-host HOST           also serve https://HOST/ on the internet, once the
+                                   owner approves it (ap expose)
       --health-path PATH           HTTP readiness/liveness path (default: TCP check)
       --drop volume|database|secret:KEY
                                    remove one of those on purpose; repeatable
@@ -103,6 +109,10 @@ Owner commands (admin key required):
   ap unprotect <service>
   ap service repo <service> <owner/name>
                                    record the GitHub repo a protected service builds from
+  ap expose <service> --host HOST --repo <owner/name>
+                                   let a service be public at HOST, with images built
+                                   from that repo's default branch
+  ap unexpose <service>            take a service off the internet
   ap service rm <name> --purge     remove a service and delete its volume, database
                                    and secrets
 
@@ -221,6 +231,10 @@ func run(args []string, c *cmd) int {
 		err = c.protect(rest, true)
 	case "unprotect":
 		err = c.protect(rest, false)
+	case "expose":
+		err = c.expose(rest)
+	case "unexpose":
+		err = c.unexpose(rest)
 	case "help", "-h", "--help":
 		fmt.Fprint(c.stdout, usageText)
 		return ExitOK

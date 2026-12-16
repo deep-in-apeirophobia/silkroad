@@ -82,6 +82,7 @@ func TestServicesConfig(t *testing.T) {
 		"AP_SERVICES_REPO_TOKEN":  func(c *config) { c.servicesToken = "" },
 		"AP_FLUX_RECEIVER_URL":    func(c *config) { c.fluxReceiverURL = "notification-controller/hook" },
 		"AP_IMAGE_ALLOW":          func(c *config) { c.imageAllow = "ghcr.io" },
+		"AP_PUBLIC_DOMAINS":       func(c *config) { c.publicDomains = "example.com,*.example.org" },
 		"AP_SERVICES_BASE_URL":    func(c *config) { c.servicesBaseURL = "svc.example" },
 		"AP_POSTGRES_ADMIN_URL":   func(c *config) { c.postgresAdminURL = "mysql://admin:secretpw@db/x" },
 	}

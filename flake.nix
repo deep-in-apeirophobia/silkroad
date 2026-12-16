@@ -18,8 +18,8 @@
             pname = "ap";
             inherit version;
             src = ./cli;
-            # Standard library only; update this if cli/go.mod gains dependencies.
-            vendorHash = null;
+            # As for the gateway below: update when cli/go.sum changes.
+            vendorHash = "sha256-i9/7BGDMvMIbVBaYM4cMUtLzK7m7ZEdsYuvOKlLzSAo=";
             subPackages = [ "cmd/ap" ];
             env.CGO_ENABLED = "0";
             ldflags = [ "-s" "-w" ];

@@ -104,6 +104,7 @@ type config struct {
 	servicesToken    string
 	fluxReceiverURL  string
 	imageAllow       string
+	publicDomains    string
 	servicesBaseURL  string
 	postgresAdminURL string
 	githubToken      string
@@ -155,6 +156,7 @@ func loadConfig() config {
 		servicesToken:    get("AP_SERVICES_REPO_TOKEN", ""),
 		fluxReceiverURL:  get("AP_FLUX_RECEIVER_URL", ""),
 		imageAllow:       get("AP_IMAGE_ALLOW", ""),
+		publicDomains:    get("AP_PUBLIC_DOMAINS", ""),
 		servicesBaseURL:  get("AP_SERVICES_BASE_URL", ""),
 		postgresAdminURL: get("AP_POSTGRES_ADMIN_URL", ""),
 		githubToken:      get("AP_GITHUB_TOKEN", ""),
@@ -518,6 +520,10 @@ func servicesConfig(cfg config, cluster kube.Cluster, log *slog.Logger) (server.
 		log.Warn("AP_IMAGE_ALLOW is not set: every image is refused")
 	}
 	out.ImageAllow = allow
+
+	if out.PublicDomains, err = service.ParsePublicDomains(cfg.publicDomains); err != nil {
+		return out, err
+	}
 
 	if cfg.servicesBaseURL != "" {
 		if u, err := url.Parse(cfg.servicesBaseURL); err != nil || !httpURL(cfg.servicesBaseURL) || u.RawQuery != "" || u.Fragment != "" {

@@ -557,16 +557,17 @@ for f in "$S4_CHART"/test-values/valid/*.yaml; do
   base="$(basename "$f" .yaml)"
   [[ -s "$s4/$base.yaml" ]] || continue
   yaml_to_json < "$s4/$base.yaml" > "$s4/$base.json"
-  yaml_to_json < "$f" | jq -c '{size: "small", env: {}, secrets: [], volume: "", database: false, metrics: false, health_path: ""} + .' > "$s4/$base.values.json"
+  yaml_to_json < "$f" | jq -c '{size: "small", env: {}, secrets: [], volume: "", database: false, metrics: false, health_path: "", public_host: ""} + .' > "$s4/$base.values.json"
   # shellcheck disable=SC2016  # jq variables
   s4_check "valid/$base: objects, security context, secrets, routes, network" '
     $v[0] as $v | $v.name as $n
     | ([.[] | .kind] | sort) as $kinds
     | (["Deployment","Middleware","NetworkPolicy","Service","ServiceAccount","IngressRoute"]
-       + (if $v.volume != "" then ["PersistentVolumeClaim"] else [] end) | sort) as $want
+       + (if $v.volume != "" then ["PersistentVolumeClaim"] else [] end)
+       + (if $v.public_host != "" then ["IngressRoute"] else [] end) | sort) as $want
     | (if $kinds != $want then "kinds \($kinds), want \($want)" else empty end),
       (.[] | select(.metadata.namespace != null) | "\(.kind) sets a namespace"),
-      (.[] | select(.metadata.name | test("^\($n)(-strip|-data)?$") | not) | "\(.kind) \(.metadata.name): name not derived from \($n)"),
+      (.[] | select(.metadata.name | test("^\($n)(-strip|-data|[.]public)?$") | not) | "\(.kind) \(.metadata.name): name not derived from \($n)"),
       (.[] | select(.kind == "ServiceAccount" and .automountServiceAccountToken != false) | "ServiceAccount automounts a token"),
       (.[] | select(.kind == "Service") | select(.spec.type != "ClusterIP" or any(.spec.ports[]; has("nodePort"))) | "Service not ClusterIP"),
       (.[] | select(.kind == "Deployment") | .spec.template as $t | $t.spec as $p | $p.containers[0] as $c
@@ -591,7 +592,12 @@ for f in "$S4_CHART"/test-values/valid/*.yaml; do
             | if . != "agent-platform-gateway" then "token audience \(.)" else empty end),
           (if ($t.metadata.labels["agent-platform/scrape"] == "true") != $v.metrics then "scrape label vs metrics" else empty end),
           (if ($t.metadata.labels["agent-platform/database"] == "true") != $v.database then "database label vs database" else empty end)),
-      (.[] | select(.kind == "IngressRoute")
+      (.[] | select(.kind == "IngressRoute" and .metadata.name == "\($n).public") | .spec
+        | select(. != {"entryPoints": ["websecure"],
+            "routes": [{"kind": "Rule", "match": "Host(`\($v.public_host)`)", "priority": 1,
+              "middlewares": [{"name": "platform.public-limit"}], "services": [{"kind": "Service", "name": $n, "port": $v.port}]}],
+            "tls": {"options": {"name": "platform.cloudflare-origin-pull"}}}) | "public route \(.)"),
+      (.[] | select(.kind == "IngressRoute" and .metadata.name != "\($n).public")
         | (if .spec.entryPoints != ["tailnet"] then "IngressRoute entryPoints \(.spec.entryPoints) (must be [tailnet] only)" else empty end),
           (.spec.routes[] | (if .match != "Path(`/\($n)`) || PathPrefix(`/\($n)/`)" then "route match \(.match)" else empty end),
             (if .middlewares != [{"name": "\($n)-strip"}] or ([.services[] | .name] != [$n]) then "route targets" else empty end))),
@@ -636,6 +642,17 @@ s4_check "services: no other policy opens ingress or a CIDR" '
   .[] | select(.kind == "NetworkPolicy" and .metadata.namespace == "services")
   | select((.spec.ingress // []) != [] or (.metadata.name != "platform.egress-internet" and any(.spec.egress[]?.to[]?; has("ipBlock"))))
   | .metadata.name' "$S"
+s4_check "public services: only Cloudflare may connect, and clients are rate limited" '
+  ([.[] | select(.kind == "TLSOption" and .metadata.name == "platform.cloudflare-origin-pull" and .metadata.namespace == "services")
+    | select(.spec.clientAuth == {"secretNames": ["platform.cloudflare-origin-pull-ca"], "clientAuthType": "RequireAndVerifyClientCert"})]
+   | if length != 1 then "TLSOption missing or changed" else empty end),
+  ([.[] | select(.kind == "Secret" and .metadata.name == "platform.cloudflare-origin-pull-ca" and .metadata.namespace == "services" and .data["ca.crt"] != null)]
+   | if length != 1 then "CA Secret missing" else empty end),
+  ([.[] | select(.kind == "Middleware" and .metadata.name == "platform.public-limit" and .spec.rateLimit.average > 0)]
+   | if length != 1 then "rate limit missing" else empty end)' "$S"
+if cmp -s "$INFRA/services/cloudflare-origin-pull-ca.crt" "$INFRA/apps/pages/cloudflare-origin-pull-ca.crt"; then
+  echo "ok  both copies of the Cloudflare origin-pull CA are the same"
+else echo "FAIL  the two copies of the Cloudflare origin-pull CA differ"; fail=1; fi
 s4_check "nothing cluster-wide is granted (no ClusterRole or ClusterRoleBinding in infra/services)" '
   .[] | select(.kind == "ClusterRole" or .kind == "ClusterRoleBinding") | "\(.kind) \(.metadata.name)"' "$S"
 s4_check "services-reconciler may manage HelmReleases in services and nothing else" '

@@ -882,6 +882,33 @@ reach the solver pods). Each zone has a Cloudflare Configuration Rule for its
    both hosts, then run `ap share revoke <id>`. Both must return 404 after
    five seconds.
 
+### Public services
+
+Agent services are on the tailnet only unless one has its own public hostname
+(`docs/deploy-api.md`, "Public services"). The app's repository asks for the
+host in `ap.yaml`; nothing about the app is configured here.
+
+Once per **domain** (the policy and the gateway allow `atrin.dev` and
+`atrin-hojjat.com`):
+
+1. **OWNER** Turn on Authenticated Origin Pulls in the Cloudflare zone, as for
+   the share hosts, and set the zone's SSL mode to Full. Without a certificate
+   for the host, Traefik serves its default one, which Full accepts and Full
+   (strict) does not. To use strict, put a Cloudflare Origin CA certificate for
+   `*.<domain>` in a TLS Secret that an IngressRoute or TLSStore refers to;
+   Traefik picks it by hostname.
+2. Add the domain to `AP_PUBLIC_DOMAINS` in `apps/gateway/deployment.yaml` and
+   to the `public_host` rule in `services/admission-policies.yaml`.
+
+Once per **host**:
+
+1. **OWNER** In Cloudflare, create a proxied A record for the host to
+   `185.216.26.125`.
+2. **OWNER** `ap expose <service> --host <host> --repo <owner/name>`.
+3. Deploy the app with `public_host: <host>` in its `ap.yaml`.
+
+To take one down: `ap unexpose <service>`, then delete the DNS record.
+
 ### Other france01 settings
 
 **Services (step 14).** Repository `deep-in-apeirophobia/silkroad-services`
@@ -1566,6 +1593,7 @@ server; the structure is also checked offline by `validate.sh`):
 | Taking over platform objects in `services` (Helm 4 takes ownership by default) | admission policy requires `disableTakeOwnership: true`; platform objects are named `platform.<x>`, which no release can render |
 | `values.name` of another service (its ServiceAccount, its Secret) | admission policy: `values.name == metadata.name`; the chart: release name == `values.name` |
 | An image from anywhere | admission policy: image under the allowed prefixes (same list as `AP_IMAGE_ALLOW`) |
+| `public_host` of the share hosts, a zone apex or a foreign domain | admission policy: one unreserved name under an allowed domain; the chart's public route has the lowest priority |
 | A chart object of another kind, namespace, or cluster-scoped | RBAC of `platform.agent-service-installer`: only the chart's kinds, in `services` |
 | The installer writing Secrets other than Helm's records | admission policy `agent-platform-installer-secrets` |
 | Host access, privileged pods | Pod Security `restricted` on `services` |

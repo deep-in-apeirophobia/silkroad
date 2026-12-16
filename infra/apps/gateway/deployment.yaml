@@ -84,6 +84,10 @@ spec:
                   name: postgres-admin
                   key: AP_POSTGRES_ADMIN_URL
                   optional: true
+            # Domains a service may be public under (docs/deploy-api.md). Keep
+            # the same as the policy in infra/services/admission-policies.yaml.
+            - name: AP_PUBLIC_DOMAINS
+              value: atrin.dev,atrin-hojjat.com
           envFrom:
             # AP_ADMIN_KEY_HASH, AP_OWNER_TELEGRAM_CHAT_ID, AP_TELEGRAM_BOT_TOKEN,
             # AP_OWNER_EMAIL, AP_EMAIL_FROM, AP_EMAIL_TOKEN, AP_EMAIL_PROVIDER
