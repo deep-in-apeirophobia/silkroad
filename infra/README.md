@@ -1234,9 +1234,10 @@ in place it stays not Ready, and nothing else is affected.
 
    **Codex on a ChatGPT subscription** (`cluster-main`) is a sign-in made in
    the pod, not a Secret. Leave `OPENAI_API_KEY` out: it bills the API. Turn
-   on device code sign-in in ChatGPT's security settings once, then, after
-   the pod runs (item 7), use **Settings → Providers → Add provider → Codex →
-   Sign in to Codex** in T3 on `cluster-main`, or:
+   on device code sign-in in ChatGPT's security settings once. After the pod
+   runs (item 7), open the existing Codex entry under **Settings →
+   Providers** in T3 on `cluster-main` and choose **Sign in** (**Add
+   provider** would create a second Codex entry), or:
 
    ```sh
    kubectl -n agents-main exec -it t3-0 -- \
