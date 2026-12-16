@@ -7,4 +7,4 @@ apiVersion: v2
 name: agent-service
 description: One agent service in namespace services, configured only by the deploy spec.
 type: application
-version: 0.1.0
+version: 0.2.0

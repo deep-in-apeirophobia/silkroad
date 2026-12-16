@@ -12,3 +12,5 @@ sleep: false
 metrics: false
 # "" means a TCP check on `port`.
 health_path: ""
+# "" means tailnet only.
+public_host: ""

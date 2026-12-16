@@ -1,0 +1,32 @@
+# What every public service's route uses (chart template
+# ingressroute-public.yaml, docs/deploy-api.md "Public services"). The share
+# hosts have their own copies in apps/pages: Traefik does not follow
+# references across namespaces.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: platform.public-limit
+  namespace: services
+spec:
+  rateLimit:
+    average: 30
+    period: 1s
+    burst: 60
+    # Only Cloudflare can connect (below), so the header is Cloudflare's.
+    sourceCriterion:
+      requestHeaderName: CF-Connecting-IP
+---
+# Cloudflare Authenticated Origin Pulls; apps/pages/public-origin-pull.yaml
+# explains it. The zone setting must be on for every domain in
+# AP_PUBLIC_DOMAINS.
+apiVersion: traefik.io/v1alpha1
+kind: TLSOption
+metadata:
+  name: platform.cloudflare-origin-pull
+  namespace: services
+spec:
+  minVersion: VersionTLS12
+  clientAuth:
+    secretNames:
+      - platform.cloudflare-origin-pull-ca
+    clientAuthType: RequireAndVerifyClientCert

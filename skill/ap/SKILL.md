@@ -190,6 +190,19 @@ The path from source to running:
    `failed` (exit 5), or `--timeout` (default 3m) runs out (exit 6). With
    `--json` you get one object: `{"result": "ready|failed|timeout|submitted",
    "service": {...}, "reason", "logs", "hints", "next", "exit_code"}`.
+   Better: keep the spec in the repository as `ap.yaml` and run `ap deploy`
+   with no name. Same fields, with `_` for `-`:
+
+   ```yaml
+   name: thing
+   image: ghcr.io/<owner>/thing   # no tag: the checked-out commit's SHA
+   port: 8080
+   health_path: /healthz
+   env: {LOG_LEVEL: info}
+   secrets: [STRIPE_KEY]
+   volume: 1Gi
+   ```
+
    Names: `a-z0-9-`, up to 40 chars, first come first served (a name another
    identity owns is exit 4 `forbidden`).
 
@@ -228,6 +241,15 @@ protected, and the owner may protect any service (`ap protect`). A branch
 image gets exit 4 `protected`: open a PR, get it merged, wait for CI to build
 the default-branch commit, and deploy that SHA. You cannot unprotect.
 
+**Public services.** `public_host: thing.example.com` (or `--public-host`)
+also serves the service at the root of that host on the internet. The first
+deploy exits 4 `grant_required` with an `ap expose ...` `owner_command`: check
+that its `--repo` is right, handle it as in "On `grant_required`" below, then
+deploy again. The owner also creates the DNS record. From then on every deploy
+must be a commit on that repository's default branch, as for protected
+services. Use a public service, not a shared page, for an app that needs
+storage, a service worker or installation.
+
 **Other commands.** `ap status` lists your services; `ap status thing` shows
 one (status, message, URL, in-cluster URL, spec). `ap logs thing [--tail 200]
 [--since 10m] [--previous]`; `--previous` is the crashed container. `ap
@@ -262,7 +284,7 @@ logs again or ask.
 Every identity may message **the owner only**. Any other recipient or channel
 needs a grant that only the owner can create. `ap whoami --json` shows your
 name and grants. The `ap identity`, `ap grant`, `ap secret set|rm`, `ap protect`,
-`ap unprotect`, `ap service repo` and `ap service rm --purge` commands are owner
+`ap unprotect`, `ap expose`, `ap unexpose`, `ap service repo` and `ap service rm --purge` commands are owner
 commands; running them with your credentials fails with exit 4.
 
 ## Exit codes

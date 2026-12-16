@@ -153,6 +153,13 @@ var migrations = []string{
 	DROP TABLE page_shares;
 	ALTER TABLE page_shares_new RENAME TO page_shares;
 	CREATE UNIQUE INDEX page_shares_slug ON page_shares (slug) WHERE slug IS NOT NULL;`,
+	// Public hosts the owner approved. A row may come before the service's
+	// first deploy, so it is not part of the services table.
+	`CREATE TABLE service_hosts (
+		service TEXT PRIMARY KEY,
+		host    TEXT NOT NULL UNIQUE,
+		repo    TEXT NOT NULL
+	);`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

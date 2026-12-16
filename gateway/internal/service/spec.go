@@ -90,6 +90,9 @@ type Spec struct {
 	Sleep      bool              `json:"sleep" yaml:"sleep"`
 	Metrics    bool              `json:"metrics" yaml:"metrics"`
 	HealthPath string            `json:"health_path,omitempty" yaml:"health_path,omitempty"`
+	// PublicHost serves the service at https://<host>/ on the internet. The
+	// owner approves the host first (`ap expose`).
+	PublicHost string `json:"public_host,omitempty" yaml:"public_host,omitempty"`
 }
 
 // ValidationError is a spec the gateway refuses. Forbidden marks a refusal
@@ -203,7 +206,63 @@ func (s Spec) Validate(allow []string) error {
 	if s.HealthPath != "" && (len(s.HealthPath) > MaxHealthPathByte || !healthPathRE.MatchString(s.HealthPath)) {
 		return invalid("health_path must be an absolute URL path of at most %d bytes", MaxHealthPathByte)
 	}
+	if s.PublicHost != "" && !domainRE.MatchString(s.PublicHost) {
+		return invalid("public_host must be a lowercase hostname such as app.example.com")
+	}
 	return nil
+}
+
+// domainRE: lowercase DNS labels, at least two. CheckPublicHost adds which domain.
+var domainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+
+// reservedHosts are first labels the platform keeps for itself. The admission
+// policy in infra/services/admission-policies.yaml refuses the same ones.
+var reservedHosts = []string{"api", "share", "www"}
+
+// CheckPublicHost reports why host may not be a service's public host, or
+// nil: exactly one unreserved label under one of the domains
+// (AP_PUBLIC_DOMAINS).
+func CheckPublicHost(host string, domains []string) error {
+	label, domain, _ := strings.Cut(host, ".")
+	switch {
+	case len(domains) == 0:
+		return invalid("public hosts are not configured on this gateway (AP_PUBLIC_DOMAINS)")
+	case !domainRE.MatchString(host) || !slices.Contains(domains, domain):
+		return invalid("host %q must be one name under %s", trunc(host), strings.Join(domains, " or "))
+	case slices.Contains(reservedHosts, label):
+		return invalid("host %q is reserved for the platform", host)
+	}
+	return nil
+}
+
+// ParsePublicDomains parses AP_PUBLIC_DOMAINS, comma-separated.
+func ParsePublicDomains(v string) ([]string, error) {
+	var out []string
+	for d := range strings.SplitSeq(v, ",") {
+		if d = strings.TrimSpace(d); d == "" {
+			continue
+		}
+		if !domainRE.MatchString(d) {
+			return nil, fmt.Errorf("AP_PUBLIC_DOMAINS entry %q must be a lowercase domain such as example.com", d)
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// ExposeCommand is the owner_command for a host that is not approved. The
+// repository is a guess from the image, left as a placeholder when the image
+// path does not name one.
+func ExposeCommand(service, host, image string) string {
+	repo := "<owner/name>"
+	if parts := strings.SplitN(image, "/", 4); len(parts) >= 3 {
+		name, _, _ := strings.Cut(parts[2], "@")
+		name, _, _ = strings.Cut(name, ":")
+		if r := parts[1] + "/" + name; ValidRepo(r) {
+			repo = r
+		}
+	}
+	return "ap expose " + service + " --host " + host + " --repo " + repo
 }
 
 // ImageAllowed reports whether image starts with one of the prefixes.

@@ -56,6 +56,8 @@ var routeSamples = map[string][]string{
 	"POST /v1/services/{name}/protect":         {"/v1/services/thing/protect"},
 	"DELETE /v1/services/{name}/protect":       {"/v1/services/thing/protect"},
 	"PUT /v1/services/{name}/repo":             {"/v1/services/thing/repo"},
+	"PUT /v1/services/{name}/public":           {"/v1/services/thing/public"},
+	"DELETE /v1/services/{name}/public":        {"/v1/services/thing/public"},
 	"GET /v1/services/{name}/secrets":          {"/v1/services/thing/secrets"},
 	"PUT /v1/services/{name}/secrets/{key}":    {"/v1/services/thing/secrets/STRIPE_KEY", "/v1/services/thing/secrets/NEW_KEY"},
 	"DELETE /v1/services/{name}/secrets/{key}": {"/v1/services/thing/secrets/STRIPE_KEY"},
@@ -71,6 +73,7 @@ var writeBodies = map[string]string{
 	"DELETE /v1/grants":                     `{"identity":"builder","channel":"email","to":"bob@example.com"}`,
 	"PUT /v1/services/{name}":               `{"image":"ghcr.io/owner/thing:v9","port":8080}`,
 	"PUT /v1/services/{name}/repo":          `{"repo":"owner/thing"}`,
+	"PUT /v1/services/{name}/public":        `{"host":"thing.example.com","repo":"owner/thing"}`,
 	"PUT /v1/services/{name}/secrets/{key}": `stolen`,
 	"POST /v1/github/token":                 `{"repository":"owner/repo"}`,
 }

@@ -15,6 +15,8 @@ resources:
   - flux.yaml
   # https://svc.<tailnet>.ts.net/<name>/ through Traefik.
   - traefik-tailnet.yaml
+  # Rate limit and Cloudflare-only TLS for public services.
+  - public.yaml
   # The shared Postgres, in agent-platform.
   - postgres
   # Owner-created, SOPS-encrypted (infra/README.md, step 14). Uncomment each
@@ -22,3 +24,12 @@ resources:
   - services-repo-auth.enc.yaml
   - services-receiver-token.enc.yaml
   # - ghcr-pull.enc.yaml
+# Cloudflare's public origin-pull CA (public.yaml). The same file as in
+# apps/pages. No hash suffix: kustomize does not rewrite names in a TLSOption.
+secretGenerator:
+  - name: platform.cloudflare-origin-pull-ca
+    namespace: services
+    files:
+      - ca.crt=cloudflare-origin-pull-ca.crt
+    options:
+      disableNameSuffixHash: true

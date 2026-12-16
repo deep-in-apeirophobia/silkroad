@@ -26,7 +26,9 @@
 #      another service's ServiceAccount or read its svc-<name> Secret;
 #    - the image starts with an allowed prefix (the same list as the
 #      gateway's AP_IMAGE_ALLOW), so a file written around the gateway cannot
-#      run an arbitrary image.
+#      run an arbitrary image;
+#    - public_host, if set, is one unreserved name under an allowed domain, so
+#      such a file cannot claim the share hosts or a zone's apex.
 #
 #    The annotation agent-platform/helmrelease-spec-fields-reviewed lists every
 #    field of HelmRelease v2 .spec that was considered here. validate.sh fails
@@ -106,6 +108,15 @@ spec:
         has(object.spec.values.image) && type(object.spec.values.image) == string
         && ['ghcr.io/deep-in-apeirophobia/', 'ghcr.io/hookgrab/'].exists(p, object.spec.values.image.startsWith(p))
       message: "spec.values.image is not under an allowed prefix (AP_IMAGE_ALLOW, infra/services/admission-policies.yaml)"
+    # The same domains and reserved names as the gateway (AP_PUBLIC_DOMAINS in
+    # apps/gateway/deployment.yaml, reservedHosts in service/spec.go).
+    - expression: >-
+        !has(object.spec.values.public_host)
+        || (type(object.spec.values.public_host) == string
+        && (object.spec.values.public_host == ''
+        || (object.spec.values.public_host.matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.](atrin[.]dev|atrin-hojjat[.]com)$')
+        && !object.spec.values.public_host.matches('^(api|share|www)[.]'))))
+      message: "spec.values.public_host must be one unreserved name under an allowed domain (AP_PUBLIC_DOMAINS, infra/services/admission-policies.yaml)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

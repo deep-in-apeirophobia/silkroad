@@ -163,6 +163,7 @@ echo
 echo "## Flux reconciler of the services repository"
 expect allow "valid HelmRelease (the contract's shape)" "${as_reconciler[@]}" create -f <(hr good) -o name
 expect allow "update it (new values, restart annotations)" "${as_reconciler[@]}" apply --server-side --field-manager t -f <(hr good '.spec.values.size = "medium" | .metadata.annotations = {"reconcile.fluxcd.io/requestedAt": "1", "reconcile.fluxcd.io/forceAt": "1"}')
+expect allow "make it public at an allowed host" "${as_reconciler[@]}" apply --server-side --force-conflicts --field-manager t -f <(hr good '.spec.values.public_host = "good.atrin.dev"')
 expect allow "delete it (prune)" "${as_reconciler[@]}" delete helmrelease.helm.toolkit.fluxcd.io -n services good
 expect deny "ConfigMap in services (not a HelmRelease)" "${as_reconciler[@]}" create configmap x -n services
 expect deny "Deployment in services" "${as_reconciler[@]}" create deployment x -n services --image=nginx
@@ -201,6 +202,13 @@ hostile=(
   "image outside the allow list|.spec.values.image = \"docker.io/library/alpine:3\""
   "image prefix trick|.spec.values.image = \"ghcr.io/owner.evil.example/x:1\""
   "image not a string|.spec.values.image = {repository: \"ghcr.io/owner/x\"}"
+  "public_host of the share host|.spec.values.public_host = \"share.atrin.dev\""
+  "public_host of a zone apex|.spec.values.public_host = \"atrin.dev\""
+  "public_host outside the allowed domains|.spec.values.public_host = \"x.evil.example\""
+  "public_host suffix trick|.spec.values.public_host = \"xatrin.dev\""
+  "public_host two levels down|.spec.values.public_host = \"a.b.atrin.dev\""
+  "public_host with a matcher|.spec.values.public_host = \"x.atrin.dev\`) or PathPrefix(\`/\""
+  "public_host not a string|.spec.values.public_host = [\"x.atrin.dev\"]"
   "interval 1s|.spec.interval = \"1s\""
 )
 for h in "${hostile[@]}"; do
@@ -221,8 +229,8 @@ else
 fi
 if helm upgrade thing "$INFRA/charts/agent-service" -n services \
      --kube-as-user system:serviceaccount:services:platform.agent-service-installer \
-     -f "$INFRA/charts/agent-service/test-values/valid/minimal.yaml" >"$work/helm.log" 2>&1; then
-  echo "ok    allow helm upgrade thing (volume removed: PVC kept)"
+     -f "$INFRA/charts/agent-service/test-values/valid/public.yaml" >"$work/helm.log" 2>&1; then
+  echo "ok    allow helm upgrade thing (now public; volume removed: PVC kept)"
   kubectl get pvc -n services thing-data -o name | sed 's/^/        /'
 else
   echo "FAIL  allow helm upgrade thing"; sed 's/^/        /' "$work/helm.log"; fail=1

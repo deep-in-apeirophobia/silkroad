@@ -103,7 +103,8 @@ Create or update a service.
   "database": false,
   "sleep": false,
   "metrics": false,
-  "health_path": "/healthz"
+  "health_path": "/healthz",
+  "public_host": "thing.example.com"
 }
 ```
 
@@ -129,6 +130,10 @@ Create or update a service.
 - `metrics`: `true` marks the pod for scraping at `/metrics` on `port`.
 - `health_path`: optional; used for readiness and liveness. Without it, a TCP
   check on `port`.
+- `public_host`: optional; also serve the service at `https://<host>/` on the
+  internet (below, "Public services"). Not approved by the owner:
+  `403 grant_required` with `owner_command` `ap expose <service> --host
+  <host> --repo <owner/name>`.
 - A **protected** service accepts only images built from the default branch
   (below). Otherwise: `403 forbidden`, code `protected`.
 - Response `202`: the service object (below) with `status: "pending"`.
@@ -159,7 +164,8 @@ Unknown fields are `400 invalid_request`.
 - After a `PUT`, `status` describes the spec just sent: it is `pending`
   until the cluster runs that spec, never the previous spec's `ready` or
   `failed`. Clients poll `GET` and rely on this.
-- `public` is always `false` in this step. Public exposure is step 5.
+- `public` is true when the spec has a `public_host`; `public_url` is then
+  `https://<host>/`, and absent otherwise.
 - A gateway that cannot read the cluster reports `pending` with a `message`
   saying so; a transient read error is also `pending`, never `failed`.
 
@@ -242,6 +248,35 @@ A protected service accepts an image only if:
 Known limit: a tag can be repointed by anyone who can push to the registry.
 Pinning by digest with provenance attestation is later work.
 
+## Public services
+
+A service can have a hostname of its own on the internet. This is opt-in and
+needs some manual setup per domain and host (`infra/README.md`, "Public
+services"); most services need only the tailnet.
+
+- The spec's `public_host` asks for it. The host is exactly one name under a
+  domain in `AP_PUBLIC_DOMAINS`, and not `api`, `share` or `www`.
+- The owner approves once per service: `PUT /v1/services/{name}/public`
+  (`admin` only), body `{"host": "...", "repo": "owner/name"}`, answers `200`
+  `{"name", "host", "repo"}`. It works before the first deploy and publishes
+  nothing itself; a deploy with that `public_host` does. `409 conflict` if
+  another service has the host, or if this one is public at a different host
+  (unexpose it first). If the service is public already, its current image
+  must qualify against `repo`.
+- Every deploy with a `public_host` is held to the protected-service rule
+  against the approved `repo`, whether or not the service is also protected.
+- `DELETE /v1/services/{name}/public` (`admin` only, `204`) takes the host out
+  of the release and withdraws the approval. The service keeps running on the
+  tailnet. So does leaving `public_host` out of a deploy, which keeps the
+  approval. `?purge=true` withdraws it too.
+
+The service is served at the root of the host, nothing stripped, and stays at
+its tailnet URL as well, so links it generates should be relative. The host is
+an origin of its own: storage, cookies and service workers work, which an
+installable app needs. Cloudflare is the only client that can connect; Traefik
+limits each visitor to 30 requests per second with a burst of 60. The route
+has the lowest priority, so it can never take a host from a platform route.
+
 ## Viewer identities
 
 A new identity kind, `viewer`: may call every `GET` endpoint in the API and
@@ -267,7 +302,8 @@ TokenReview it already has.
 `AP_FLUX_RECEIVER_URL` (optional; without it Flux picks changes up on its
 interval), `AP_IMAGE_ALLOW`, `AP_SERVICES_BASE_URL`
 (`https://svc.<tailnet>.ts.net`), `AP_POSTGRES_ADMIN_URL`, `AP_GITHUB_TOKEN`,
-`AP_VIEWER_IDENTITIES`. Without `AP_SERVICES_REPO` every service call returns
+`AP_VIEWER_IDENTITIES`, `AP_PUBLIC_DOMAINS` (comma-separated; without it no
+service can be public). Without `AP_SERVICES_REPO` every service call returns
 `400 storage_unavailable` and the rest of the gateway works.
 
 ## The release file
@@ -280,7 +316,7 @@ agent sends can add keys or leave `values`). The gateway also sets `timeout:
 
 `values` always carries `name`, `image`, `port`, `size`, `env` (`{}` when
 empty), `secrets` (`[]` when empty, sorted), `database`, `sleep` and
-`metrics`; `volume` and `health_path` only when set.
+`metrics`; `volume`, `health_path` and `public_host` only when set.
 
 ## Chart values
 
@@ -292,7 +328,8 @@ so a delete keeps it. The
 chart renders: ServiceAccount (no RBAC, token not auto-mounted, projected
 gateway token as in `infra/examples`), Deployment (Pod Security `restricted`,
 read-only root filesystem, `/tmp` emptyDir), Service, optional PVC, the
-Traefik route with prefix stripping, the scrape marking, and a NetworkPolicy
+Traefik route with prefix stripping, the public route when `public_host` is
+set, the scrape marking, and a NetworkPolicy
 (ingress from Traefik, from other `services` pods, and from namespace
 `observability` when `metrics` is true; egress to other `services` pods, the
 gateway, and Postgres only when `database` is true; DNS and the internet come
@@ -311,11 +348,37 @@ Namespace `services` has a ResourceQuota of 1Gi total memory limits, in line
 with the budget in `DESIGN.md`. A deploy that would exceed it fails with a
 clear `message`.
 
+## The deploy file
+
+A repository describes its service in `ap.yaml`, next to the code it deploys:
+the service's `name` plus the spec above, with the same field names.
+
+```yaml
+name: thing
+image: ghcr.io/owner/thing   # no tag: the checked-out commit
+port: 8080
+health_path: /healthz
+env:
+  LOG_LEVEL: info
+secrets: [STRIPE_KEY]
+public_host: thing.example.com
+```
+
+`ap deploy` without a name reads it (`-f <file>` for another path). Unknown
+fields are refused. An image without a tag or digest gets the full SHA of the
+commit checked out where the file is, which is what CI tags images with;
+`--image` replaces the image. Spec flags do not combine with a file. The file
+is read by the CLI only: the gateway sees an ordinary spec, and approvals
+(secrets, public hosts) are never taken from it.
+
 ## CLI
+
+- `ap deploy [-f <file>] [--image <ref>] [--drop ...] [--timeout 3m]
+  [--no-wait]`: deploys the deploy file.
 
 - `ap deploy <name> --image <ref> --port <n> [--size small|medium]
   [--env K=V ...] [--secret KEY ...] [--volume <size>] [--database]
-  [--sleep] [--metrics] [--health-path <path>] [--timeout 3m] [--no-wait]`.
+  [--sleep] [--metrics] [--health-path <path>] [--public-host <host>] [--timeout 3m] [--no-wait]`.
   Waits for `ready` or `failed`. On failure it prints `message` and the log
   tail, and exits non-zero. Before sending, it fetches the current spec and
   refuses a redeploy that would drop the volume, the database or a secret
@@ -327,4 +390,5 @@ clear `message`.
 - Owner only: `ap secret set <service> <KEY>` (value from stdin or a prompt,
   never from an argument), `ap secret rm`, `ap secret list`, `ap protect
   <service>`, `ap unprotect <service>`, `ap service repo <service>
-  <owner/name>`, `ap service rm <name> --purge`.
+  <owner/name>`, `ap expose <service> --host <host> --repo <owner/name>`,
+  `ap unexpose <service>`, `ap service rm <name> --purge`.
