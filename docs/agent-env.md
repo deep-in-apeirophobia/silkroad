@@ -114,17 +114,45 @@ Both run the same image. Differences are configuration only.
 - Contains: T3 Code 0.1.15 (the standalone Linux server, `t3`), Claude Code
   2.1.337 (native binary), git, gh 2.106.0, the `ap` binary from this repo,
   and small tools (curl, jq, make, unzip, xz, python3, openssh-client, less,
-  procps). No compilers, no Node.js, no Docker, no kubectl.
+  procps), and Nix for everything else (below). No compilers, no Node.js, no
+  Docker, no kubectl.
 - `ap` works with no configuration: the pod mounts a projected ServiceAccount
   token, audience `agent-platform-gateway`, at
   `/var/run/secrets/agent-platform/token`. Unchanged.
-- The `ap` skill from `skill/ap/` is copied at every start to
-  `$HOME/.claude/skills/ap` (`/data/home/.claude/skills/ap`), where Claude
+- The `ap` and `nix` skills from `skill/` are copied at every start to
+  `$HOME/.claude/skills/` (`/data/home/.claude/skills/`), where Claude
   Code and T3 load user skills (`docs/user/providers-claude.md`: "Loaded from
-  `<CLAUDE_CONFIG_DIR>/skills`"), and to `$HOME/.agents/skills/ap`, where
-  Codex loads them. It is copied rather than baked in because
-  `HOME` is on the volume; copying at every start keeps it in step with the
+  `<CLAUDE_CONFIG_DIR>/skills`"), and to `$HOME/.agents/skills/`, where
+  Codex loads them. They are copied rather than baked in because
+  `HOME` is on the volume; copying at every start keeps them in step with the
   image.
+
+## Nix
+
+Agents get compilers, runtimes and test databases from Nix: `nix develop -c`
+in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
+`skill/nix/` tells them how.
+
+- `/nix` is the directory `nix` of the environment's own volume (`subPath` in
+  `base/statefulset.yaml`). It survives restarts on `cluster-main` and goes
+  with the volume in the weekly recreation of `cluster-untrusted`. The two
+  environments never share a store.
+- The image carries the official Nix release in `/opt/nix-seed`. The
+  entrypoint copies it to the volume when that version is missing, so a new
+  volume needs no network for it. If the copy fails, T3 starts without Nix.
+- Single-user, no daemon, uid 1000, with no change to the pod's security
+  settings. The pod may not create namespaces, so `sandbox = false`: a build
+  can read and change whatever the agent can, including its credentials.
+  `nix develop` is a way to get tools, not a boundary.
+- `nixpkgs` is pinned to one commit in `agent-env/nix/registry.json`, so that
+  an unpinned `nix shell` gives the same versions each time. To update it, set
+  `rev` to a newer commit of the current NixOS release branch.
+- `max-jobs = 1` and `cores = 2` limit builds Nix does itself, not what a
+  project's own build tool starts. The pod's memory limit applies to both, and
+  reaching it kills every process in the pod, T3 included
+  (`memory.oom.group`).
+- Nothing cleans the store up. In the pod, `nix store gc` removes everything
+  that is not in use by a profile or a `result` link; Nix itself is kept.
 
 ## Configuration (environment)
 

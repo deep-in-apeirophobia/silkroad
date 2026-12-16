@@ -4,4 +4,5 @@
 !skill/
 !agent-env/entrypoint.sh
 !agent-env/gh.sh
+!agent-env/nix/
 !agent-env/settings.json
