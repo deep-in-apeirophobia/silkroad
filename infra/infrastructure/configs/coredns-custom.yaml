@@ -1,0 +1,16 @@
+# Upstream DNS for every pod. k3s's CoreDNS imports *.override from this
+# ConfigMap ahead of its own `forward . /etc/resolv.conf`, and the first
+# match wins.
+#
+# The node's resolv.conf also lists 9.9.9.9. Quad9 answers every query from
+# this server with REFUSED ("Service unavailable due to French legal
+# constraints"; the node is in France). CoreDNS spreads queries evenly and does
+# not retry a refusal, so one in three uncached lookups failed in pods.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  upstreams.override: |
+    forward . 1.1.1.1 8.8.8.8
