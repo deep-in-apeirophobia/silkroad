@@ -36,7 +36,7 @@ do not try `apt`, `sudo`, Docker or `curl | sh` installers.
   build:
 
   ```sh
-  echo $(( ($(cat /sys/fs/cgroup/memory.max) - $(cat /sys/fs/cgroup/memory.current)) >> 20 )) MiB
+  echo $(( ($(cat /sys/fs/cgroup/memory.max) - $(awk '$1 == "anon" {print $2}' /sys/fs/cgroup/memory.stat)) >> 20 )) MiB
   ```
 
   Run one build or test suite at a time and limit parallel workers
