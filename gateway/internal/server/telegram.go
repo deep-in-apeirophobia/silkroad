@@ -152,17 +152,25 @@ func (s *Server) telegramReply(ctx context.Context, bot TelegramBot, r provider.
 	try := func() error {
 		sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
 		defer cancel()
-		return bot.Reply(sctx, r)
+		err := bot.Reply(sctx, r)
+		if err != nil && strings.Contains(err.Error(), "message is not modified") {
+			return nil // pressed again: it already shows this
+		}
+		return err
 	}
 	err := try()
-	if err != nil && strings.Contains(err.Error(), "message is not modified") {
-		return // pressed again: it already shows this
-	}
 	// Each fallback keeps a link or a revocation from going unseen: first
-	// without the buttons Telegram refused, then as a new message if the
-	// edit itself failed. None after a timeout: the reply may have landed.
+	// without the buttons, then as a new message if the edit itself failed.
+	// None after a timeout: the reply may have landed. A new message refused
+	// with a 400 was not delivered, so it is resent without buttons whatever
+	// the reason, as agent messages are; an edit only when Telegram refused
+	// the buttons, else it falls back to a new message with them.
 	dropButtons := func() {
-		if err != nil && len(r.Buttons) > 0 && buttonsRefused(err) {
+		refused := err != nil && strings.Contains(err.Error(), "HTTP 400")
+		if r.Edit != 0 {
+			refused = err != nil && buttonsRefused(err)
+		}
+		if refused && len(r.Buttons) > 0 {
 			s.log.Warn("telegram: reply refused with buttons, sending it without them", "err", err)
 			r.Buttons = nil
 			err = try()
@@ -421,6 +429,9 @@ func (s *Server) telegramButton(ctx context.Context, data string, m *provider.Te
 		r := s.telegramDurations(arg)
 		if data[0] == btnPickHere {
 			r.Edit = m.MessageID
+			// Telegram may not report the bot's own edits (edit_date), so
+			// the question's age counts from here.
+			s.noteAsked(m.MessageID)
 		} else {
 			r.ReplyTo = m.MessageID
 		}
@@ -432,6 +443,9 @@ func (s *Server) telegramButton(ctx context.Context, data string, m *provider.Te
 			break
 		}
 		asked := time.Unix(max(m.Date, m.EditDate), 0)
+		if at := s.askedAt(m.MessageID); at.After(asked) {
+			asked = at
+		}
 		if s.now().Sub(asked) > telegramMaxCommandAge {
 			s.mTelegramCommands.Inc("stale")
 			return tgText("That question has expired. Press Share again, or send /share " + pages[0] + ".")
@@ -479,6 +493,28 @@ func (s *Server) claimQuestion(id int64) bool {
 	}
 	s.tgAnswered[id] = now
 	return true
+}
+
+// noteAsked records when a message became a duration question by an edit.
+func (s *Server) noteAsked(id int64) {
+	s.tgMu.Lock()
+	defer s.tgMu.Unlock()
+	now := s.now()
+	if s.tgAsked == nil {
+		s.tgAsked = map[int64]time.Time{}
+	}
+	for k, at := range s.tgAsked {
+		if now.Sub(at) > 2*telegramMaxCommandAge {
+			delete(s.tgAsked, k)
+		}
+	}
+	s.tgAsked[id] = now
+}
+
+func (s *Server) askedAt(id int64) time.Time {
+	s.tgMu.Lock()
+	defer s.tgMu.Unlock()
+	return s.tgAsked[id]
 }
 
 func (s *Server) releaseQuestion(id int64) {

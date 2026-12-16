@@ -558,3 +558,35 @@ func TestTelegramReplyFallbacks(t *testing.T) {
 		t.Fatal(e.bot.all(), e.shares())
 	}
 }
+
+func TestButtonsRefused(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"telegram: sendMessage: HTTP 400: Bad Request: BUTTON_URL_INVALID":                                    true,
+		"telegram: editMessageText: HTTP 400: Bad Request: BUTTON_DATA_INVALID":                               true,
+		"telegram: sendMessage: HTTP 400: Bad Request: inline keyboard button URL 'x' is invalid: Wrong port": true,
+		"telegram: sendMessage: HTTP 400: Bad Request: can't parse reply markup JSON object":                  true,
+		"telegram: editMessageText: HTTP 400: Bad Request: message to edit not found":                         false,
+		"telegram: sendMessage: HTTP 502: Bad Gateway (button)":                                               false,
+	} {
+		if got := buttonsRefused(errors.New(msg)); got != want {
+			t.Error(msg, got)
+		}
+	}
+}
+
+// A page list turned into a question by an edit counts from the edit, even
+// when Telegram does not report edit_date.
+func TestTelegramQuestionAgeFromEdit(t *testing.T) {
+	e := newTelegramEnv(t)
+	agent := e.identity("builder", "agent")
+	e.publish(agent, "site", makeTarGz(t, file("index.html", "x")), "")
+	list := &provider.TelegramMessage{MessageID: 60, Date: e.clock.Add(-time.Hour).Unix(), Text: "Which page?"}
+	q := e.pressOn("Psite", list)
+	if q.Edit != 60 {
+		t.Fatal(q)
+	}
+	asked := &provider.TelegramMessage{MessageID: 60, Date: list.Date, Text: q.Text}
+	if r := e.pressOn("d7", asked); r.Edit != 60 || len(e.shares()) != 1 {
+		t.Fatal(r)
+	}
+}

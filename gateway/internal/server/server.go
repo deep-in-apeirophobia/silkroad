@@ -92,6 +92,7 @@ type Server struct {
 	// link, by message id, so a second press makes no second link.
 	tgMu       sync.Mutex
 	tgAnswered map[int64]time.Time
+	tgAsked    map[int64]time.Time // lists turned into questions, by message id
 
 	sitemapMu   sync.Mutex
 	sitemapLast []byte // last sitemap written, to skip identical rewrites
