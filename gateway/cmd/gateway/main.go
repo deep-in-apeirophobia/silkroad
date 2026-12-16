@@ -321,6 +321,7 @@ func run(log *slog.Logger) error {
 		PagesBaseURL:     cfg.pagesBaseURL,
 		ShareBaseURL:     cfg.shareBaseURL,
 		ShareKey:         cfg.shareKey,
+		TelegramOwner:    botOwner,
 		ArtifactMaxBytes: objects.artifactMax,
 
 		Services: services,
@@ -338,7 +339,7 @@ func run(log *slog.Logger) error {
 	botDone := make(chan struct{})
 	go func() {
 		if bot != nil {
-			srv.RunTelegramCommands(ctx, bot, botOwner)
+			srv.RunTelegramCommands(ctx, bot)
 		}
 		close(botDone)
 	}()

@@ -283,3 +283,74 @@ func TestTelegramGetUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTelegramBotCalls(t *testing.T) {
+	type call struct {
+		path string
+		body string
+	}
+	var calls []call
+	result := `{"message_id":1}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		calls = append(calls, call{strings.TrimPrefix(r.URL.Path, "/bot1:T/"), string(b)})
+		if strings.HasSuffix(r.URL.Path, "/answerCallbackQuery") && strings.Contains(string(b), "old") {
+			w.WriteHeader(400)
+			io.WriteString(w, `{"ok":false,"description":"Bad Request: query is too old"}`)
+			return
+		}
+		io.WriteString(w, `{"ok":true,"result":`+result+`}`)
+	}))
+	defer srv.Close()
+	tg := &Telegram{Token: "1:T", BaseURL: srv.URL, Client: srv.Client()}
+	ctx := context.Background()
+
+	if _, err := tg.Send(ctx, Message{To: "5", Body: "b", Buttons: [][]Button{{{Text: "Share a", Data: "pa"}, {Text: "Open", URL: "https://x/"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	result = `true`
+	if err := tg.Reply(ctx, TelegramReply{ChatID: 5, Text: "q", ReplyTo: 9, Buttons: [][]Button{{{Text: "7 days", Data: "d7"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tg.Reply(ctx, TelegramReply{ChatID: 5, Text: "done", Edit: 9, ReplyTo: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tg.AnswerCallback(ctx, "q1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := tg.AnswerCallback(ctx, "old", ""); err == nil || !strings.Contains(err.Error(), "too old") || strings.Contains(err.Error(), "1:T") {
+		t.Fatal(err)
+	}
+	if err := tg.SetCommands(ctx, 5, []BotCommand{{Command: "share", Description: "Share"}}); err != nil {
+		t.Fatal(err)
+	}
+	result = `[{"update_id":3,"callback_query":{"id":"q2","from":{"id":5},"data":"d7",
+		"message":{"message_id":9,"date":1,"text":"see link","chat":{"id":5,"type":"private"},
+		"entities":[{"type":"text_link","offset":4,"length":4,"url":"https://p/a/"}]}}}]`
+	u, err := tg.GetUpdates(ctx, 3, time.Second)
+	if err != nil || len(u) != 1 || u[0].CallbackQuery == nil || u[0].CallbackQuery.Data != "d7" || u[0].CallbackQuery.From.ID != 5 {
+		t.Fatal(u, err)
+	}
+	if text, urls := u[0].CallbackQuery.Message.Links(); text != "see link" || len(urls) != 1 || urls[0] != "https://p/a/" {
+		t.Fatal(text, urls)
+	}
+
+	want := []call{
+		{"sendMessage", `{"chat_id":"5","disable_web_page_preview":true,"reply_markup":{"inline_keyboard":[[{"callback_data":"pa","text":"Share a"},{"text":"Open","url":"https://x/"}]]},"text":"b"}`},
+		{"sendMessage", `{"chat_id":5,"disable_web_page_preview":true,"reply_markup":{"inline_keyboard":[[{"callback_data":"d7","text":"7 days"}]]},"reply_parameters":{"allow_sending_without_reply":true,"message_id":9},"text":"q"}`},
+		// An edit always sends a keyboard, so an edit without buttons drops the old ones.
+		{"editMessageText", `{"chat_id":5,"disable_web_page_preview":true,"message_id":9,"reply_markup":{"inline_keyboard":[]},"text":"done"}`},
+		{"answerCallbackQuery", `{"callback_query_id":"q1"}`},
+		{"answerCallbackQuery", `{"callback_query_id":"old"}`},
+		{"setMyCommands", `{"commands":[{"command":"share","description":"Share"}],"scope":{"chat_id":5,"type":"chat"}}`},
+		{"getUpdates", `{"allowed_updates":["message","callback_query"],"offset":3,"timeout":1}`},
+	}
+	if len(calls) != len(want) {
+		t.Fatal(calls)
+	}
+	for i := range want {
+		if calls[i] != want[i] {
+			t.Errorf("call %d:\n got %v\nwant %v", i, calls[i], want[i])
+		}
+	}
+}

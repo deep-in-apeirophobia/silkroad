@@ -470,8 +470,9 @@ func backoff(attempts int) time.Duration {
 }
 
 // render builds what the provider delivers. Messages to the owner name the
-// sending identity; each provider places the T3 deep link itself.
-func render(m store.Message) provider.Message {
+// sending identity; each provider places the T3 deep link itself. On the
+// owner's Telegram chat, pages the message links get Share buttons.
+func (s *Server) render(m store.Message) provider.Message {
 	subject, body := m.Subject, m.Body
 	if m.ToOwner {
 		if subject == "" {
@@ -480,7 +481,11 @@ func render(m store.Message) provider.Message {
 			subject = "[" + m.Identity + "] " + subject
 		}
 	}
-	return provider.Message{To: m.Address, Subject: subject, Body: body, Link: m.ThreadURL}
+	pm := provider.Message{To: m.Address, Subject: subject, Body: body, Link: m.ThreadURL}
+	if m.ToOwner && m.Channel == "telegram" && s.telegramButtons(m.Address) {
+		pm.Buttons = shareButtons(s.linkedPages(subject+"\n"+body, nil), "p")
+	}
+	return pm
 }
 
 // attempt makes one delivery attempt and records the outcome. It returns
@@ -493,7 +498,7 @@ func (s *Server) attempt(ctx context.Context, m store.Message) (string, string) 
 	p, ok := s.cfg.Providers[m.Channel]
 	if !ok {
 		status, errMsg = store.StatusFailed, fmt.Sprintf("channel %q is no longer configured", m.Channel)
-	} else if pid, err := p.Send(ctx, render(m)); err != nil {
+	} else if pid, err := p.Send(ctx, s.render(m)); err != nil {
 		errMsg = err.Error()
 		switch {
 		case provider.IsPermanent(err):

@@ -24,6 +24,18 @@ type Message struct {
 	// Link is an optional deep link (the T3 thread). Providers must deliver
 	// it even when they shorten Body.
 	Link string
+	// Buttons are optional actions shown under the message, in rows.
+	// Providers without buttons drop them, so Body must make sense alone.
+	Buttons [][]Button
+}
+
+// Button opens URL, or else sends Data back to the gateway when pressed
+// (Telegram: an inline keyboard button with callback_data, at most 64
+// bytes).
+type Button struct {
+	Text string
+	URL  string
+	Data string
 }
 
 // Provider sends messages on one channel.
