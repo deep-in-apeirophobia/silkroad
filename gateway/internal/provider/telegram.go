@@ -63,6 +63,17 @@ type telegramResponse struct {
 }
 
 func (t *Telegram) Send(ctx context.Context, m Message) (string, error) {
+	id, status, err := t.send(ctx, m)
+	if err != nil && status == http.StatusBadRequest && len(m.Buttons) > 0 {
+		// Buttons are extras: never lose the message over them.
+		m.Buttons = nil
+		id, _, err = t.send(ctx, m)
+	}
+	return id, err
+}
+
+// send makes one sendMessage call and returns the HTTP status, 0 if none.
+func (t *Telegram) send(ctx context.Context, m Message) (string, int, error) {
 	text := m.Body
 	if m.Subject != "" {
 		text = m.Subject + "\n\n" + text
@@ -90,25 +101,25 @@ func (t *Telegram) Send(ctx context.Context, m Message) (string, error) {
 		strings.TrimRight(base, "/")+"/bot"+t.Token+"/sendMessage", bytes.NewReader(payload))
 	if err != nil {
 		// The error quotes the URL, which holds the bot token.
-		return "", Permanentf("telegram: %s", redact(err.Error(), t.Token))
+		return "", 0, Permanentf("telegram: %s", redact(err.Error(), t.Token))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := t.Client.Do(req)
 	if err != nil {
 		// The URL holds the bot token; never surface it.
-		return "", Transientf("telegram: request failed: %s", redact(err.Error(), t.Token))
+		return "", 0, Transientf("telegram: request failed: %s", redact(err.Error(), t.Token))
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var tr telegramResponse
 	decodeErr := json.Unmarshal(data, &tr)
 	if resp.StatusCode == http.StatusOK && decodeErr == nil && tr.OK {
-		return strconv.FormatInt(tr.Result.MessageID, 10), nil
+		return strconv.FormatInt(tr.Result.MessageID, 10), resp.StatusCode, nil
 	}
 	if resp.StatusCode == http.StatusOK {
 		// Unreadable success response: we can't tell whether it was sent.
 		// Retry; at-least-once beats silently losing the message.
-		return "", Transientf("telegram: HTTP 200 with unreadable response: %s", truncate(string(data), 200))
+		return "", resp.StatusCode, Transientf("telegram: HTTP 200 with unreadable response: %s", truncate(string(data), 200))
 	}
 	desc := tr.Description
 	if desc == "" {
@@ -117,11 +128,11 @@ func (t *Telegram) Send(ctx context.Context, m Message) (string, error) {
 	msg := fmt.Sprintf("telegram: HTTP %d: %s", resp.StatusCode, desc)
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
-		return "", &Error{Msg: msg, RetryAfter: time.Duration(tr.Parameters.RetryAfter) * time.Second}
+		return "", resp.StatusCode, &Error{Msg: msg, RetryAfter: time.Duration(tr.Parameters.RetryAfter) * time.Second}
 	case resp.StatusCode >= 500:
-		return "", Transientf("%s", msg)
+		return "", resp.StatusCode, Transientf("%s", msg)
 	default: // 400 chat not found, 401 bad token, 403 bot blocked: retrying will not help
-		return "", Permanentf("%s", msg)
+		return "", resp.StatusCode, Permanentf("%s", msg)
 	}
 }
 
@@ -144,7 +155,8 @@ type TelegramChat struct {
 
 type TelegramMessage struct {
 	MessageID       int64            `json:"message_id"`
-	Date            int64            `json:"date"` // Unix seconds; 0 for a message the bot can no longer see
+	Date            int64            `json:"date"`      // Unix seconds; 0 for a message the bot can no longer see
+	EditDate        int64            `json:"edit_date"` // Unix seconds of the last edit, if any
 	Text            string           `json:"text"`
 	Entities        []TelegramEntity `json:"entities"`
 	Caption         string           `json:"caption"`

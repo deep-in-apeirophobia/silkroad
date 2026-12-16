@@ -26,6 +26,7 @@ type fakeBot struct {
 	replies   []provider.TelegramReply
 	answered  []string
 	answerErr error
+	editErrs  []error // returned in order by edits
 	commands  []provider.BotCommand
 	offsets   []int64
 	batches   [][]provider.TelegramUpdate
@@ -51,6 +52,11 @@ func (f *fakeBot) GetUpdates(ctx context.Context, offset int64, wait time.Durati
 func (f *fakeBot) Reply(ctx context.Context, r provider.TelegramReply) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r.Edit != 0 && len(f.editErrs) > 0 {
+		err := f.editErrs[0]
+		f.editErrs = f.editErrs[1:]
+		return err
+	}
 	f.replies = append(f.replies, r)
 	return nil
 }
@@ -128,11 +134,16 @@ func (e *tgEnv) replyTo(text string, to *provider.TelegramMessage) provider.Tele
 	return r
 }
 
-// press taps a button under the message msg, with id 99.
+// press taps a button under a message with id 99 and text, sent a minute ago.
 func (e *tgEnv) press(data, text string) provider.TelegramReply {
 	e.t.Helper()
-	q := &provider.TelegramCallback{ID: "q", From: provider.TelegramUser{ID: tgOwner}, Data: data,
-		Message: &provider.TelegramMessage{MessageID: 99, Text: text, Chat: provider.TelegramChat{ID: tgOwner, Type: "private"}}}
+	return e.pressOn(data, &provider.TelegramMessage{MessageID: 99, Date: e.clock.Add(-time.Minute).Unix(), Text: text})
+}
+
+func (e *tgEnv) pressOn(data string, m *provider.TelegramMessage) provider.TelegramReply {
+	e.t.Helper()
+	m.Chat = provider.TelegramChat{ID: tgOwner, Type: "private"}
+	q := &provider.TelegramCallback{ID: "q", From: provider.TelegramUser{ID: tgOwner}, Data: data, Message: m}
 	r, ok := e.send(provider.TelegramUpdate{CallbackQuery: q})
 	if !ok {
 		e.t.Fatal("no reply to button", data)
@@ -306,7 +317,12 @@ func TestTelegramButtons(t *testing.T) {
 		t.Fatal(r, s)
 	}
 	// A page gone since: the question stays, and the answer is a new message.
-	if r := e.press("d7", "Share old? "+pagesBase+"/old/"); r.Edit != 0 || !strings.Contains(r.Text, `No page "old"`) {
+	oldQ := &provider.TelegramMessage{MessageID: 98, Date: e.clock.Unix(), Text: "Share old? " + pagesBase + "/old/"}
+	if r := e.pressOn("d7", oldQ); r.Edit != 0 || !strings.Contains(r.Text, `No page "old"`) {
+		t.Fatal(r)
+	}
+	// It can be answered again: a failure does not use the question up.
+	if r := e.pressOn("d7", oldQ); !strings.Contains(r.Text, `No page "old"`) {
 		t.Fatal(r)
 	}
 
@@ -346,9 +362,61 @@ func TestTelegramButtons(t *testing.T) {
 	if r, ok := e.send(provider.TelegramUpdate{CallbackQuery: q}); ok {
 		t.Fatal(r)
 	}
-	q.Message.Chat = provider.TelegramChat{ID: tgOwner, Type: "private"}
+
+	// Telegram refusing the answer does not decide; the question's age does.
 	e.bot.answerErr = errors.New("query is too old")
-	if r, ok := e.send(provider.TelegramUpdate{CallbackQuery: q}); ok || len(e.shares()) != 0 {
+	question := pagesBase + "/site/"
+	old := &provider.TelegramMessage{MessageID: 50, Date: e.clock.Add(-time.Hour).Unix(), Text: question}
+	if r := e.pressOn("d7", old); !strings.Contains(r.Text, "expired") || len(e.shares()) != 0 {
+		t.Fatal(r)
+	}
+	gone := &provider.TelegramMessage{MessageID: 51, Text: ""} // no longer visible to the bot: date 0
+	if r := e.pressOn("d7", gone); !strings.Contains(r.Text, "no longer works") {
+		t.Fatal(r)
+	}
+	// A question edited recently (a page list turned into it) counts from the edit.
+	edited := &provider.TelegramMessage{MessageID: 52, Date: old.Date, EditDate: e.clock.Unix(), Text: question}
+	if r := e.pressOn("d7", edited); r.Edit != 52 || len(e.shares()) != 1 {
+		t.Fatal(r)
+	}
+	// A second press on the same question makes no second link.
+	if r := e.pressOn("d30", edited); r.Edit != 0 || !strings.Contains(r.Text, "already shared") || len(e.shares()) != 1 {
+		t.Fatal(r)
+	}
+}
+
+func TestTelegramEditFallbacks(t *testing.T) {
+	e := newTelegramEnv(t)
+	agent := e.identity("builder", "agent")
+	e.publish(agent, "site", makeTarGz(t, file("index.html", "x")), "")
+
+	// A question that can no longer be edited gets its answer as a new message.
+	e.bot.editErrs = []error{errors.New("telegram: editMessageText: HTTP 400: Bad Request: message to edit not found")}
+	r := e.press("d7", pagesBase+"/site/")
+	if r.Edit != 0 || !strings.Contains(r.Text, "Public link to site") || len(e.shares()) != 1 {
+		t.Fatal(r)
+	}
+	// An edit that changes nothing is fine as it is.
+	e.bot.editErrs = []error{errors.New("telegram: editMessageText: HTTP 400: Bad Request: message is not modified")}
+	before := len(e.bot.all())
+	e.srv.handleTelegramUpdate(t.Context(), e.bot, provider.TelegramUpdate{CallbackQuery: &provider.TelegramCallback{
+		ID: "q", From: provider.TelegramUser{ID: tgOwner}, Data: "x",
+		Message: &provider.TelegramMessage{MessageID: 99, Chat: provider.TelegramChat{ID: tgOwner, Type: "private"}}}})
+	if len(e.bot.all()) != before {
+		t.Fatal(e.bot.all())
+	}
+}
+
+func TestTelegramSharesKeepsNamedLinks(t *testing.T) {
+	e := newTelegramEnv(t)
+	agent := e.identity("builder", "agent")
+	e.publish(agent, "site", makeTarGz(t, file("index.html", "x")), "")
+	if r := e.do("POST", "/v1/pages/site/shares?slug=home&permanent=true", e.adminKey, nil); r.code != 200 {
+		t.Fatal(r.raw)
+	}
+	e.say("/share site")
+	r := e.say("/shares")
+	if len(r.Buttons) != 1 || !strings.Contains(r.Text, "permanent") || !strings.Contains(r.Text, "Revoke with: ap share revoke ") {
 		t.Fatal(r)
 	}
 }
@@ -409,5 +477,18 @@ func TestTelegramPollingConfirmsUpdates(t *testing.T) {
 	}
 	if len(bot.commands) != 3 || bot.commands[0].Command != "share" {
 		t.Fatal(bot.commands)
+	}
+}
+
+// The longest page name fits Telegram's 64 bytes of button data.
+func TestTelegramLongestPageName(t *testing.T) {
+	e := newTelegramEnv(t)
+	name := strings.Repeat("a", 63)
+	key := e.identity("notifier", "agent")
+	e.do("POST", "/v1/messages", key, map[string]string{"body": pagesBase + "/" + name + "/"})
+	e.srv.ProcessDue(t.Context())
+	msgs := e.tg.messages()
+	if len(msgs) != 1 || len(msgs[0].Buttons) != 1 || len(msgs[0].Buttons[0][0].Data) != 64 {
+		t.Fatal(msgs)
 	}
 }

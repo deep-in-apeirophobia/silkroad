@@ -25,8 +25,8 @@ type TelegramBot interface {
 const (
 	telegramPollWait = 10 * time.Second // under the provider client's 15 s timeout
 	// Commands older than this are dropped: after downtime, a /share sent
-	// hours ago should not suddenly create a link. Button presses have no
-	// date; Telegram refuses to answer stale ones, and those are dropped.
+	// hours ago should not suddenly create a link. Presses carry no date, so
+	// a duration press is dropped when its question is older than this.
 	telegramMaxCommandAge = 10 * time.Minute
 
 	// Buttons offered at once: share buttons under an agent's message, and
@@ -135,16 +135,13 @@ func (s *Server) handleTelegramButton(ctx context.Context, bot TelegramBot, q *p
 		s.log.Info("telegram: ignored a button press from someone other than the owner", "from", q.From.ID)
 		return
 	}
-	// Answer before acting: Telegram refuses answers to presses older than
-	// a few minutes, so a backlog after downtime acts on nothing.
+	// The answer only stops the button's spinner. Telegram refuses it for
+	// old presses; telegramButton checks age itself where it matters.
 	actx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
-	err := bot.AnswerCallback(actx, q.ID, "")
-	cancel()
-	if err != nil {
-		s.mTelegramCommands.Inc("stale")
-		s.log.Info("telegram: dropped a button press that could not be answered", "err", err)
-		return
+	if err := bot.AnswerCallback(actx, q.ID, ""); err != nil {
+		s.log.Info("telegram: could not answer a button press", "err", err)
 	}
+	cancel()
 	s.telegramReply(ctx, bot, s.telegramButton(ctx, q.Data, q.Message))
 }
 
@@ -152,7 +149,18 @@ func (s *Server) telegramReply(ctx context.Context, bot TelegramBot, r provider.
 	r.ChatID = s.cfg.TelegramOwner
 	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
 	defer cancel()
-	if err := bot.Reply(sctx, r); err != nil {
+	err := bot.Reply(sctx, r)
+	if err != nil && r.Edit != 0 {
+		if strings.Contains(err.Error(), "message is not modified") {
+			return // pressed again: it already shows this
+		}
+		// The message is gone or too old to edit: say it in a new one, so
+		// a link or a revocation is never silent.
+		s.log.Info("telegram: edit failed, sending a new message", "err", err)
+		r.Edit = 0
+		err = bot.Reply(sctx, r)
+	}
+	if err != nil {
 		s.log.Error("telegram: reply to the owner", "err", err)
 	}
 }
@@ -337,7 +345,9 @@ func (s *Server) telegramShares(ctx context.Context, edit int64) provider.Telegr
 		s.mTelegramCommands.Inc("error")
 		return tgText("Could not list the links (internal error).")
 	}
-	s.mTelegramCommands.Inc("help")
+	if edit == 0 { // a redraw after a revoke is counted there
+		s.mTelegramCommands.Inc("help")
+	}
 	r := provider.TelegramReply{Edit: edit}
 	if len(shares) == 0 {
 		r.Text = "No public links. Share a page with /share."
@@ -355,10 +365,15 @@ func (s *Server) telegramShares(ctx context.Context, edit int64) provider.Telegr
 			until = "until " + v.ExpiresAt.UTC().Format("2006-01-02 15:04 MST")
 		}
 		fmt.Fprintf(&b, "\n\n%s, %s\n%s", v.Page, until, s.shareJSON(v).URL)
-		label := "Revoke " + v.Page
 		if v.Slug != "" {
-			label += " (" + v.Slug + ")"
-		} else if v.ExpiresAt != nil {
+			// A named link may be printed or linked from elsewhere, and a
+			// permanent one may hold a version nothing else has: no
+			// one-tap revoke.
+			fmt.Fprintf(&b, "\nRevoke with: ap share revoke %s", v.ID)
+			continue
+		}
+		label := "Revoke " + v.Page
+		if v.ExpiresAt != nil {
 			label += " (" + v.ExpiresAt.UTC().Format("Jan 2") + ")"
 		}
 		r.Buttons = append(r.Buttons, []provider.Button{{Text: label, Data: string(btnRevokeList) + v.ID}})
@@ -393,10 +408,21 @@ func (s *Server) telegramButton(ctx context.Context, data string, m *provider.Te
 		if !ok || len(pages) != 1 {
 			break
 		}
-		r, ok := s.telegramShare(ctx, pages[0], days)
-		if ok {
-			r.Edit = m.MessageID // the question becomes the answer
+		asked := time.Unix(max(m.Date, m.EditDate), 0)
+		if s.now().Sub(asked) > telegramMaxCommandAge {
+			s.mTelegramCommands.Inc("stale")
+			return tgText("That question has expired. Press Share again, or send /share " + pages[0] + ".")
 		}
+		if !s.claimQuestion(m.MessageID) {
+			s.mTelegramCommands.Inc("invalid")
+			return tgText("That page is already shared from this question. See /shares.")
+		}
+		r, ok := s.telegramShare(ctx, pages[0], days)
+		if !ok {
+			s.releaseQuestion(m.MessageID) // let the owner try again
+			return r
+		}
+		r.Edit = m.MessageID // the question becomes the answer
 		return r
 	case btnCancel:
 		s.mTelegramCommands.Inc("help")
@@ -409,6 +435,33 @@ func (s *Server) telegramButton(ctx context.Context, data string, m *provider.Te
 	}
 	s.mTelegramCommands.Inc("invalid")
 	return tgText("That button no longer works.\n\n" + telegramUsage)
+}
+
+// claimQuestion marks a duration question answered, and reports false if
+// it already was. Entries outlive the questions' own expiry, then go.
+func (s *Server) claimQuestion(id int64) bool {
+	s.tgMu.Lock()
+	defer s.tgMu.Unlock()
+	now := s.now()
+	if s.tgAnswered == nil {
+		s.tgAnswered = map[int64]time.Time{}
+	}
+	for k, at := range s.tgAnswered {
+		if now.Sub(at) > 2*telegramMaxCommandAge {
+			delete(s.tgAnswered, k)
+		}
+	}
+	if _, done := s.tgAnswered[id]; done {
+		return false
+	}
+	s.tgAnswered[id] = now
+	return true
+}
+
+func (s *Server) releaseQuestion(id int64) {
+	s.tgMu.Lock()
+	defer s.tgMu.Unlock()
+	delete(s.tgAnswered, id)
 }
 
 func (s *Server) telegramRevoke(ctx context.Context, id string, list bool, m *provider.TelegramMessage) provider.TelegramReply {
@@ -435,10 +488,10 @@ func (s *Server) telegramRevoke(ctx context.Context, id string, list bool, m *pr
 		s.mTelegramCommands.Inc("error")
 		return tgText("Could not revoke the link (internal error).")
 	}
+	s.mTelegramCommands.Inc("ok")
 	if list {
 		return s.telegramShares(ctx, m.MessageID)
 	}
-	s.mTelegramCommands.Inc("ok")
 	text := "Link revoked."
 	if pages := s.linkedPages(m.Links()); len(pages) == 1 {
 		text = fmt.Sprintf("Public link to %s revoked.\nPage: %s", pages[0], s.pageURL(pages[0]))

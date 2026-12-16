@@ -354,3 +354,36 @@ func TestTelegramBotCalls(t *testing.T) {
 		}
 	}
 }
+
+// A 400 for a message with buttons is retried once without them.
+func TestTelegramSendDropsRejectedButtons(t *testing.T) {
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		if strings.Contains(string(b), "reply_markup") {
+			w.WriteHeader(400)
+			io.WriteString(w, `{"ok":false,"description":"Bad Request: BUTTON_DATA_INVALID"}`)
+			return
+		}
+		io.WriteString(w, `{"ok":true,"result":{"message_id":7}}`)
+	}))
+	defer srv.Close()
+	tg := &Telegram{Token: "1:T", BaseURL: srv.URL, Client: srv.Client()}
+	id, err := tg.Send(context.Background(), Message{To: "5", Body: "b", Buttons: [][]Button{{{Text: "x", Data: "y"}}}})
+	if err != nil || id != "7" || len(bodies) != 2 {
+		t.Fatal(id, err, bodies)
+	}
+	// Without buttons, a 400 stays permanent and is not retried.
+	bodies = nil
+	srvErr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodies = append(bodies, "x")
+		w.WriteHeader(400)
+		io.WriteString(w, `{"ok":false,"description":"Bad Request: chat not found"}`)
+	}))
+	defer srvErr.Close()
+	tg.BaseURL = srvErr.URL
+	if _, err := tg.Send(context.Background(), Message{To: "5", Body: "b"}); !IsPermanent(err) || len(bodies) != 1 {
+		t.Fatal(err, bodies)
+	}
+}

@@ -88,6 +88,10 @@ type Server struct {
 	mStorageErrors *metrics.CounterVec
 
 	mTelegramCommands *metrics.CounterVec
+	// tgAnswered holds the duration questions already answered with a
+	// link, by message id, so a second press makes no second link.
+	tgMu       sync.Mutex
+	tgAnswered map[int64]time.Time
 
 	sitemapMu   sync.Mutex
 	sitemapLast []byte // last sitemap written, to skip identical rewrites
