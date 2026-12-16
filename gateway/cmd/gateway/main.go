@@ -189,6 +189,7 @@ func run(log *slog.Logger) error {
 			return errors.New("AP_TELEGRAM_BOT_TOKEN is malformed: want <digits>:<letters, digits, _ or ->")
 		}
 		tg := provider.NewTelegram(cfg.telegramToken)
+		tg.Log = log
 		providers.Add(tg)
 		if cfg.ownerChat != "" {
 			addr, err := tg.NormalizeAddress(cfg.ownerChat)

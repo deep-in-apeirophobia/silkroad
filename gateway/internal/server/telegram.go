@@ -158,22 +158,34 @@ func (s *Server) telegramReply(ctx context.Context, bot TelegramBot, r provider.
 	if err != nil && strings.Contains(err.Error(), "message is not modified") {
 		return // pressed again: it already shows this
 	}
-	// Each fallback keeps a link or a revocation from going unseen. None
-	// after a timeout: the reply may have landed.
+	// Each fallback keeps a link or a revocation from going unseen: first
+	// without the buttons Telegram refused, then as a new message if the
+	// edit itself failed. None after a timeout: the reply may have landed.
+	dropButtons := func() {
+		if err != nil && len(r.Buttons) > 0 && buttonsRefused(err) {
+			s.log.Warn("telegram: reply refused with buttons, sending it without them", "err", err)
+			r.Buttons = nil
+			err = try()
+		}
+	}
+	dropButtons()
 	if err != nil && r.Edit != 0 && !errors.Is(err, context.DeadlineExceeded) {
 		// The message is gone or too old to edit: say it in a new one.
 		s.log.Info("telegram: edit failed, sending a new message", "err", err)
 		r.Edit = 0
 		err = try()
-	}
-	if err != nil && len(r.Buttons) > 0 && strings.Contains(err.Error(), "HTTP 400") {
-		s.log.Warn("telegram: reply refused with buttons, sending it without them", "err", err)
-		r.Buttons = nil
-		err = try()
+		dropButtons()
 	}
 	if err != nil {
 		s.log.Error("telegram: reply to the owner", "err", err)
 	}
+}
+
+// buttonsRefused reports whether Telegram refused a message for its
+// keyboard (BUTTON_URL_INVALID, BUTTON_DATA_INVALID, reply markup errors).
+func buttonsRefused(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "http 400") && (strings.Contains(msg, "button") || strings.Contains(msg, "markup"))
 }
 
 // tgText is a reply without buttons.

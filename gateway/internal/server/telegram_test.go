@@ -528,6 +528,23 @@ func TestTelegramReplyFallbacks(t *testing.T) {
 	if r := e.press("d7", pagesBase+"/site/"); r.Edit != 0 || len(r.Buttons) != 0 || !strings.Contains(r.Text, "Public link to site") {
 		t.Fatal(r)
 	}
+	// An edit refused for its buttons is retried as the same edit without
+	// them, so the question loses its buttons.
+	q101 := &provider.TelegramMessage{MessageID: 101, Date: e.clock.Unix(), Text: pagesBase + "/site/"}
+	if r := e.pressOn("d7", q101); r.Edit != 101 || len(r.Buttons) != 0 || !strings.Contains(r.Text, "Public link to site") {
+		t.Fatal(r)
+	}
+	// A failure that is not about buttons keeps them.
+	e.bot.refuse = func(r provider.TelegramReply) error {
+		if r.Edit != 0 {
+			return errors.New("telegram: editMessageText: HTTP 400: Bad Request: message can't be edited")
+		}
+		return nil
+	}
+	q102 := &provider.TelegramMessage{MessageID: 102, Date: e.clock.Unix(), Text: pagesBase + "/site/"}
+	if r := e.pressOn("d7", q102); r.Edit != 0 || len(r.Buttons) != 2 {
+		t.Fatal(r)
+	}
 	e.bot.refuse = nil
 
 	// After a timed-out edit nothing more is sent: the edit may have landed.
@@ -537,7 +554,7 @@ func TestTelegramReplyFallbacks(t *testing.T) {
 	q.Chat = provider.TelegramChat{ID: tgOwner, Type: "private"}
 	e.srv.handleTelegramUpdate(t.Context(), e.bot, provider.TelegramUpdate{CallbackQuery: &provider.TelegramCallback{
 		ID: "q", From: provider.TelegramUser{ID: tgOwner}, Data: "d1", Message: q}})
-	if len(e.bot.all()) != before || len(e.shares()) != 3 {
+	if len(e.bot.all()) != before || len(e.shares()) != 5 {
 		t.Fatal(e.bot.all(), e.shares())
 	}
 }

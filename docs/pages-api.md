@@ -205,9 +205,10 @@ A message from an agent to the owner's Telegram chat that links pages has a
 Share button per page (up to three), when the owner chat is the owner's
 private chat. Share asks how long (1, 7 or 30 days); the answer becomes the
 link, with Open and Revoke buttons. A question answers once: a second press
-makes no second link. If a message can no longer be edited, the answer comes
-as a new message. If Telegram rejects an agent message's buttons, the message
-is sent again without them. Button data is at most 64 bytes, so a
+makes no second link. If Telegram refuses a message for its buttons (an
+agent's message or the bot's own reply), it is sent again without them; if a
+message can no longer be edited, the answer comes as a new message. Nothing
+is sent again after a timeout, since the first try may have landed. Button data is at most 64 bytes, so a
 button names a page or share ID, or else the page is read back from the page
 URL in the message the button sits under.
 
