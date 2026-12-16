@@ -11,15 +11,18 @@ spec:
           env:
             - name: T3_ENV_LABEL
               value: cluster-main
-            # Fine-grained token: selected repos, push branches and open PRs,
-            # no push to default branches. Read by gh and git.
-            - name: GH_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: agent-github
-                  key: GH_TOKEN
-                  # Without the Secret the pod starts with no GitHub access.
-                  optional: true
+            # git (HTTPS) and gh get one-hour GitHub App tokens from the
+            # gateway (docs/github-app.md).
+            - name: AGENT_GITHUB_APP
+              value: "1"
+          volumeMounts:
+            # git over SSH to github.com. Both are read-only for the agent.
+            - name: github-ssh
+              mountPath: /var/run/secrets/github-ssh
+              readOnly: true
+            - name: github-ssh-config
+              mountPath: /etc/ssh/ssh_config.d
+              readOnly: true
           # 3.5 GiB of the 8 GB node (DESIGN.md, memory budget). No CPU limit:
           # memory is the scarce resource. The request is what the scheduler
           # reserves and what LimitedSwap scales this pod's swap by.
@@ -33,6 +36,17 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 8Gi
+        - name: github-ssh
+          secret:
+            secretName: agent-github-ssh
+            # Owned by root, readable through fsGroup 1000. ssh rejects a
+            # group-readable key only when the user running it owns the file.
+            defaultMode: 0440
+            # Without the Secret the pod starts with no SSH access.
+            optional: true
+        - name: github-ssh-config
+          configMap:
+            name: github-ssh-config
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress

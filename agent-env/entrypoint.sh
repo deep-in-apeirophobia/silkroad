@@ -40,9 +40,14 @@ if ! git config --global user.name >/dev/null; then
   git config --global user.name "${T3_ENV_LABEL:-agent-env} agent"
   git config --global user.email "agent@${T3_ENV_LABEL:-agent-env}.invalid"
 fi
-# With GH_TOKEN set (cluster-main), git uses gh for GitHub HTTPS credentials.
-if [[ -n "${GH_TOKEN:-}" ]] && ! git config --global --get-all credential.https://github.com.helper >/dev/null; then
-  git config --global credential.https://github.com.helper '!/usr/local/bin/gh auth git-credential'
+# With AGENT_GITHUB_APP=1 (cluster-main), git gets GitHub HTTPS credentials
+# from the gateway: one repository, one hour (docs/github-app.md). The empty
+# first helper clears any other, so none can answer first or save the token.
+if [[ "${AGENT_GITHUB_APP:-}" == 1 ]]; then
+  git config --global --replace-all credential.https://github.com.helper ''
+  git config --global --add credential.https://github.com.helper '!/usr/local/bin/ap github credential'
+  git config --global credential.https://github.com.useHttpPath true
+  export GIT_TERMINAL_PROMPT=0
 fi
 
 if [[ -z "${ANTHROPIC_API_KEY:-}${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then

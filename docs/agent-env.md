@@ -53,7 +53,7 @@ For `infra/` to reconcile against:
 | Namespace | `agents-main` | `agents-untrusted` |
 | Purpose | the owner's GitHub repos | inbound email, heavy browsing |
 | Memory limit | 3.5 GiB | 1.5 GiB |
-| GitHub credential | fine-grained token: selected repos, push branches and open PRs, no push to default branches | none |
+| GitHub credential | GitHub App tokens through the gateway: listed repos, one hour each ([github-app.md](github-app.md)). SSH key (`agent-github-ssh`): every repo the owner can push to | none |
 | Gateway identity | `sa:agents-main:agent` | `sa:agents-untrusted:agent` |
 | Comms | owner only, unless granted | owner only |
 | Lifetime | long-lived | pod and volume recreated on a schedule |
@@ -109,7 +109,8 @@ Both run the same image. Differences are configuration only.
   (`packages/contracts/src/environmentHttp.ts`, `EnvironmentMetadataHttpApi`).
   Use it for readiness and liveness. The server answers within about 5 seconds
   of start on a new volume (migrations included) and 2 seconds on a used one
-  (experiment); a startup probe allowing 60 seconds is generous.
+  in image tests. The cluster allows ten minutes for a cold start, including
+  installation of the additional provider CLIs.
 - Contains: T3 Code 0.1.15 (the standalone Linux server, `t3`), Claude Code
   2.1.337 (native binary), git, gh 2.106.0, the `ap` binary from this repo,
   and small tools (curl, jq, make, unzip, xz, python3, openssh-client, less,
@@ -133,15 +134,36 @@ Both run the same image. Differences are configuration only.
   in T3's settings takes over from it.
 - `T3_PORT`: default `3773`.
 - `T3_HOST`: bind address, default `0.0.0.0`.
-- Model credential: `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, from a
-  Secret. Separate from the owner's laptop login. T3 passes the server's
-  environment to Claude Code (`mergeClaudeProcessEnvironment` in
-  `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`). Experiment:
-  with either variable set to a dummy value, T3 reported Claude Code as
-  installed, `ready` and authenticated (by API key, or by token); with
-  neither, "not signed in". A real model call was not tested.
-- `GH_TOKEN`: `cluster-main` only. `gh` reads it directly; the entrypoint also
-  makes git use `gh` as its credential helper for `https://github.com`.
+- The cluster mounts `infra/agents/base/providers.sh` and runs it before the
+  image entrypoint. It installs pinned native Codex and OpenCode packages
+  from npm on a fresh volume, checks their SHA-512 digests and reuses
+  `/data/provider-cache` across restarts. The weekly untrusted recycle
+  clears this cache along with T3's database. The script adds missing T3
+  provider instances and preserves explicit settings.
+- Each namespace has its own optional `agent-model` Secret. Use separate
+  spend-limited credentials in `agents-untrusted`. OpenCode uses
+  `OPENROUTER_API_KEY` and is restricted to OpenRouter by default.
+  Startup passes `OPENAI_API_KEY` on stdin to `codex login --with-api-key`.
+  Restart the affected StatefulSet after rotating the Secret.
+- With `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, new environments
+  default to Claude Max with Sonnet 5.5. Generate a different token for
+  each environment. Both tokens draw on the same subscription. Code in
+  the untrusted pod can read its token, even after a volume reset.
+- Only on main, `CLAUDE_API_FALLBACK_KEY` enables the separate Claude API
+  instance. Its launcher clears the subscription token and sets
+  `ANTHROPIC_API_KEY` for that process. The subscription instance gets
+  usage access for quota detection. T3 can select the fallback for a new
+  thread if the subscription reports an exhausted quota window and no
+  explicit selection overrides it. Select Claude API manually in an
+  existing thread or if the token supplies no quota data. API billing
+  follows the Console organization's credit balance and spending controls.
+- For API-only Claude, set just `ANTHROPIC_API_KEY` for Claude.
+- `AGENT_GITHUB_APP=1`: `cluster-main` only. `git` over HTTPS and `gh` get
+  GitHub App tokens from the gateway (`docs/github-app.md`).
+- Secret `agent-github-ssh`: `cluster-main` only. An SSH key mounted read-only
+  for git with `git@github.com:` remotes; the client configuration and
+  GitHub's host key are in `infra/agents/cluster-main/`. It acts as the
+  owner's account, so only rules on GitHub keep it off default branches.
 - `AP_GATEWAY_URL`: left unset; the in-cluster default applies.
 
 Fixed by the image, not for the manifests to set: `HOME=/data/home`,

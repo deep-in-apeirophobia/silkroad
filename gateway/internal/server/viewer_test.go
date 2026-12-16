@@ -59,6 +59,8 @@ var routeSamples = map[string][]string{
 	"GET /v1/services/{name}/secrets":          {"/v1/services/thing/secrets"},
 	"PUT /v1/services/{name}/secrets/{key}":    {"/v1/services/thing/secrets/STRIPE_KEY", "/v1/services/thing/secrets/NEW_KEY"},
 	"DELETE /v1/services/{name}/secrets/{key}": {"/v1/services/thing/secrets/STRIPE_KEY"},
+
+	"POST /v1/github/token": {"/v1/github/token"},
 }
 
 // Bodies that admin would get accepted, so a refusal is about the caller.
@@ -70,6 +72,7 @@ var writeBodies = map[string]string{
 	"PUT /v1/services/{name}":               `{"image":"ghcr.io/owner/thing:v9","port":8080}`,
 	"PUT /v1/services/{name}/repo":          `{"repo":"owner/thing"}`,
 	"PUT /v1/services/{name}/secrets/{key}": `stolen`,
+	"POST /v1/github/token":                 `{"repository":"owner/repo"}`,
 }
 
 type viewerFixture struct {

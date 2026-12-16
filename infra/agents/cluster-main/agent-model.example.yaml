@@ -5,11 +5,11 @@
 # agent-model.enc.yaml, encrypted with SOPS:
 #
 #   cd infra/agents/cluster-main
-#   sops edit agent-model.enc.yaml     # paste this content, fill one value, save
+#   sops edit agent-model.enc.yaml     # paste this content, fill the provider keys, save
 #
 # then uncomment "- agent-model.enc.yaml" in kustomization.yaml.
 #
-# Set exactly one of the two keys and delete the other line.
+# Delete unused entries. For subscription first, omit ANTHROPIC_API_KEY.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -17,7 +17,10 @@ metadata:
   namespace: agents-main
 type: Opaque
 stringData:
-  # An Anthropic API key (console.anthropic.com), or
-  ANTHROPIC_API_KEY: "REPLACE_ME"
-  # a Claude subscription token from `claude setup-token`.
+  # A dedicated subscription token from claude setup-token.
   CLAUDE_CODE_OAUTH_TOKEN: "REPLACE_ME"
+  # Optional main-only Claude API instance for new threads at the limit.
+  CLAUDE_API_FALLBACK_KEY: "REPLACE_ME"
+  # For API-only use, replace both Claude entries with ANTHROPIC_API_KEY.
+  OPENAI_API_KEY: "REPLACE_ME"
+  OPENROUTER_API_KEY: "REPLACE_ME"

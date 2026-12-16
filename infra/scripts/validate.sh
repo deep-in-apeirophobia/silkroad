@@ -192,9 +192,10 @@ else
     | .spec.template.spec.containers[].env[]?
     | select(.name | IN("HOME", "T3CODE_HOME", "TMPDIR", "T3CODE_ENVIRONMENT_MACHINE_KIND", "DISABLE_AUTOUPDATER"))
     | "\($ns): \(.name)"'
-  check "GH_TOKEN is set in agents-main only" '
+  check "GitHub access (token, App, SSH key) in agents-main only" '
     select(agent_ns and .kind == "StatefulSet" and .metadata.namespace != "agents-main")
-    | select(any(.spec.template.spec.containers[].env[]?; .name == "GH_TOKEN"))
+    | select(any(.spec.template.spec.containers[].env[]?; .name | IN("GH_TOKEN", "AGENT_GITHUB_APP"))
+        or any(.spec.template.spec.volumes[]?; .secret.secretName == "agent-github-ssh"))
     | .metadata.namespace'
   for ns in agents-main agents-untrusted; do
     check "$ns: default deny for ingress and egress" '

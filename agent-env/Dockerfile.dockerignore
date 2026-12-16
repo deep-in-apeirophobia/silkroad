@@ -3,4 +3,5 @@
 !cli/
 !skill/
 !agent-env/entrypoint.sh
+!agent-env/gh.sh
 !agent-env/settings.json

@@ -100,6 +100,12 @@ spec:
             - secretRef:
                 name: gateway-services
                 optional: true
+            # AP_GITHUB_APP_ID, AP_GITHUB_APP_PRIVATE_KEY and
+            # AP_GITHUB_APP_REPOSITORIES (docs/github-app.md). Optional:
+            # without it agents get no GitHub tokens.
+            - secretRef:
+                name: gateway-github
+                optional: true
           readinessProbe:
             httpGet:
               path: /healthz

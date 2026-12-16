@@ -5,10 +5,14 @@ kind: Kustomization
 namespace: agents-main
 resources:
   - ../base
-  # Model credential and GitHub token, SOPS-encrypted by the owner
-  # (infra/README.md, step 3). Uncomment each once the file exists; the pod
-  # stays in CreateContainerConfigError until both are present.
+  # Model credentials, SOPS-encrypted by the owner (infra/README.md, step 3).
+  # Uncomment once the file exists; the pod starts without it.
   # - agent-model.enc.yaml
-  # - agent-github.enc.yaml
+  - agent-github-ssh.enc.yaml
+configMapGenerator:
+  - name: github-ssh-config
+    files:
+      - github-ssh.conf
+      - github-known-hosts
 patches:
   - path: environment.yaml

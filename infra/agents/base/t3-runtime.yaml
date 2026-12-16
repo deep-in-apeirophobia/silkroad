@@ -11,8 +11,8 @@
 #     environment descriptor as JSON without authentication. There is no
 #     /healthz: T3 answers every unknown path with 200 and the web app's HTML,
 #     so a probe on any other path would pass even if the server were broken.
-#   - how the server starts: the image's entrypoint runs `t3 serve` on
-#     0.0.0.0:$T3_PORT. No command or args are needed.
+#   - providers.sh prepares the per-volume provider CLIs, then execs the
+#     image's entrypoint to run `t3 serve` on 0.0.0.0:$T3_PORT.
 #   - pairing (how the owner's devices connect) needs no configuration here:
 #     the owner runs `t3 pair` in the pod with kubectl exec (infra/README.md,
 #     step 13). Pairing state lives in the SQLite database under /data.
@@ -25,8 +25,18 @@ metadata:
 spec:
   template:
     spec:
+      volumes:
+        - name: providers
+          configMap:
+            name: t3-providers
+            defaultMode: 0555
       containers:
         - name: t3
+          command: ["/usr/bin/tini", "--", "/bin/bash", "/etc/t3-providers/providers.sh"]
+          volumeMounts:
+            - name: providers
+              mountPath: /etc/t3-providers
+              readOnly: true
           ports:
             - name: http
               containerPort: 3773
@@ -34,18 +44,22 @@ spec:
           env:
             - name: T3_PORT
               value: "3773"
-          # The server answers within about 5 s on a new volume (database
-          # migrations included) and 2 s on a used one (measured under
-          # Docker). Image pull time (about 490 MB compressed) is not counted:
-          # probes start once the container has started. 24 x 5 s = 2 minutes
-          # leaves room for a slower, busier node.
+            # OpenCode can take longer than T3's 10s version check on a
+            # busy shared VPS, especially at the first start after a recycle.
+            - name: T3CODE_OPENCODE_PROBE_TIMEOUT_MS
+              value: "90000"
+            - name: T3CODE_CLAUDE_PROBE_TIMEOUT_MS
+              value: "60000"
+            - name: T3CODE_CODEX_PROBE_TIMEOUT_MS
+              value: "60000"
+          # A new volume also downloads and extracts both provider packages.
           startupProbe:
             httpGet:
               path: /.well-known/t3/environment
               port: http
             periodSeconds: 5
             timeoutSeconds: 2
-            failureThreshold: 24
+            failureThreshold: 120
           readinessProbe:
             httpGet:
               path: /.well-known/t3/environment

@@ -75,12 +75,13 @@ RUN apt-get update \
 
 COPY --from=downloads /opt/t3 /opt/t3
 COPY --from=downloads /opt/claude /usr/local/bin/claude
-COPY --from=downloads /opt/gh /usr/local/bin/gh
+COPY --from=downloads /opt/gh /opt/gh/gh
+COPY agent-env/gh.sh /usr/local/bin/gh
 COPY --from=ap /out/ap /usr/local/bin/ap
 COPY skill/ap /opt/agent-env/skills/ap
 COPY agent-env/entrypoint.sh agent-env/settings.json /opt/agent-env/
 RUN ln -s /opt/t3/t3 /usr/local/bin/t3 \
- && chmod 0755 /opt/agent-env/entrypoint.sh \
+ && chmod 0755 /opt/agent-env/entrypoint.sh /usr/local/bin/gh \
  && mkdir -p /data /tmp && chown 1000:1000 /data && chmod 1777 /tmp
 
 # T3CODE_HOME also lets `kubectl exec ... t3 pair` find the running server.

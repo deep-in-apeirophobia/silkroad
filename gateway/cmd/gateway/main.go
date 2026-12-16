@@ -108,6 +108,10 @@ type config struct {
 	postgresAdminURL string
 	githubToken      string
 	viewerIdentities string
+
+	githubAppID    string
+	githubAppKey   string
+	githubAppRepos string
 }
 
 func loadConfig() config {
@@ -155,6 +159,10 @@ func loadConfig() config {
 		postgresAdminURL: get("AP_POSTGRES_ADMIN_URL", ""),
 		githubToken:      get("AP_GITHUB_TOKEN", ""),
 		viewerIdentities: get("AP_VIEWER_IDENTITIES", ""),
+
+		githubAppID:    get("AP_GITHUB_APP_ID", ""),
+		githubAppKey:   get("AP_GITHUB_APP_PRIVATE_KEY", ""),
+		githubAppRepos: get("AP_GITHUB_APP_REPOSITORIES", ""),
 	}
 }
 
@@ -283,6 +291,10 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	githubApp, err := githubAppConfig(cfg, log)
+	if err != nil {
+		return err
+	}
 	viewers, err := parseViewers(cfg.viewerIdentities)
 	if err != nil {
 		return err
@@ -312,6 +324,7 @@ func run(log *slog.Logger) error {
 		ArtifactMaxBytes: objects.artifactMax,
 
 		Services: services,
+		GitHub:   githubApp,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -356,7 +369,8 @@ func run(log *slog.Logger) error {
 	log.Info("gateway listening", "addr", ln.Addr().String(), "db", cfg.dbPath, "channels", channels,
 		"default_channel", defaultChannel, "sa_auth", reviewer != nil, "storage", objects.pages != nil,
 		"services", services.Repo != nil, "cluster", cluster != nil, "postgres", services.Databases != nil,
-		"viewers", len(viewers), "telegram_commands", bot != nil)
+		"viewers", len(viewers), "telegram_commands", bot != nil,
+		"github_app", githubApp.App != nil, "github_app_repositories", len(githubApp.Installations))
 
 	select {
 	case err := <-errc:
@@ -532,6 +546,36 @@ func servicesConfig(cfg config, cluster kube.Cluster, log *slog.Logger) (server.
 	} else {
 		out.Cluster = cluster
 	}
+	return out, nil
+}
+
+// githubAppConfig builds the GitHub App token broker from AP_GITHUB_APP_*.
+// With neither the App id nor its key there is no broker.
+func githubAppConfig(cfg config, log *slog.Logger) (server.GitHubConfig, error) {
+	var out server.GitHubConfig
+	repos, err := github.ParseInstallations(cfg.githubAppRepos)
+	if err != nil {
+		return out, fmt.Errorf("AP_GITHUB_APP_REPOSITORIES: %w", err)
+	}
+	if cfg.githubAppID == "" && cfg.githubAppKey == "" {
+		log.Info("AP_GITHUB_APP_ID and AP_GITHUB_APP_PRIVATE_KEY are not set: agents get no GitHub tokens")
+		return out, nil
+	}
+	if cfg.githubAppID == "" || cfg.githubAppKey == "" {
+		return out, errors.New("AP_GITHUB_APP_ID and AP_GITHUB_APP_PRIVATE_KEY must be set together")
+	}
+	// A push to the services repository deploys without the gateway's checks.
+	if _, ok := repos[strings.ToLower(cfg.servicesRepo)]; ok {
+		return out, errors.New("AP_GITHUB_APP_REPOSITORIES must not list AP_SERVICES_REPO: only the gateway writes to it")
+	}
+	app, err := github.NewApp("", cfg.githubAppID, cfg.githubAppKey)
+	if err != nil {
+		return out, fmt.Errorf("AP_GITHUB_APP_ID/AP_GITHUB_APP_PRIVATE_KEY: %w", err)
+	}
+	if len(repos) == 0 {
+		log.Warn("AP_GITHUB_APP_REPOSITORIES is not set: every repository is refused")
+	}
+	out.App, out.Installations = app, repos
 	return out, nil
 }
 

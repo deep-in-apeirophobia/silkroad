@@ -15,6 +15,8 @@ resources:
   # Step 4 settings (gateway-services.example.yaml). Optional for the
   # Deployment; uncomment once the file exists.
   - gateway-services.enc.yaml
+  # GitHub App (gateway-github.example.yaml). Optional for the Deployment.
+  - gateway-github.enc.yaml
 labels:
   - pairs:
       app.kubernetes.io/part-of: agent-platform

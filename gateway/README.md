@@ -106,11 +106,16 @@ rotate it, change the env var and restart. Keys created through
 | `AP_POSTGRES_ADMIN_URL` | none | `postgres://` admin URL of the shared Postgres; enables `database: true` |
 | `AP_GITHUB_TOKEN` | none | read-only token for the protected-service commit check (public repos work without) |
 | `AP_VIEWER_IDENTITIES` | none | comma-separated identity names that are `viewer`s, e.g. `sa:agent-platform:panel` |
+| `AP_GITHUB_APP_ID` | none | numeric GitHub App id; with the key, enables `POST /v1/github/token` (`docs/github-app.md`) |
+| `AP_GITHUB_APP_PRIVATE_KEY` | none | the App's private key, PEM (required with the id) |
+| `AP_GITHUB_APP_REPOSITORIES` | none | JSON object `{"owner/repo": <installation id>}`; a repository not listed is refused |
 
 Startup fails on invalid values: a malformed hash, an unknown provider, a
 default channel with no owner address, an S3 endpoint without keys or
 `AP_PAGES_BASE_URL`, a non-numeric artifact limit, a services repository
-without its token, an image prefix without a path (`ghcr.io` alone would
+without its token, a GitHub App id without its key (or the reverse), an
+unreadable App key or repository map, `AP_SERVICES_REPO` in that map, an
+image prefix without a path (`ghcr.io` alone would
 also match `ghcr.io.evil.example`), or a malformed URL or viewer name.
 
 ## In the cluster
@@ -263,7 +268,8 @@ internal/servicerepo  services repository: interface, GitHub, in-memory,
                     Flux receiver
 internal/kube       minimal Kubernetes client for namespace services, fake
 internal/pgdb       per-service Postgres databases
-internal/github     GitHub REST: Contents API, commit reachability
+internal/github     GitHub REST: Contents API, commit reachability, GitHub App
+                    installation tokens
 internal/github/githubtest  in-memory fake GitHub for tests
 internal/store      SQLite schema and queries
 internal/storage    Bucket interface, minimal S3 client (SigV4, multipart)
