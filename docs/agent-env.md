@@ -121,7 +121,8 @@ Both run the same image. Differences are configuration only.
 - The `ap` skill from `skill/ap/` is copied at every start to
   `$HOME/.claude/skills/ap` (`/data/home/.claude/skills/ap`), where Claude
   Code and T3 load user skills (`docs/user/providers-claude.md`: "Loaded from
-  `<CLAUDE_CONFIG_DIR>/skills`"). It is copied rather than baked in because
+  `<CLAUDE_CONFIG_DIR>/skills`"), and to `$HOME/.agents/skills/ap`, where
+  Codex loads them. It is copied rather than baked in because
   `HOME` is on the volume; copying at every start keeps it in step with the
   image.
 
