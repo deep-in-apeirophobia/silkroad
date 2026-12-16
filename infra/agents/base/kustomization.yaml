@@ -15,6 +15,11 @@ resources:
   - service.yaml
   - tailnet-ingress.yaml
   - network-policies.yaml
+configMapGenerator:
+  - name: t3-providers
+    files:
+      - providers.sh
+      - claude-api.sh
 patches:
   - path: t3-runtime.yaml
 labels:
