@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -27,10 +28,12 @@ type fakeBot struct {
 	answered  []string
 	answerErr error
 	editErrs  []error // returned in order by edits
-	commands  []provider.BotCommand
-	offsets   []int64
-	batches   [][]provider.TelegramUpdate
-	cancel    context.CancelFunc
+	// refuse, if set, fails a reply before it is recorded.
+	refuse   func(provider.TelegramReply) error
+	commands []provider.BotCommand
+	offsets  []int64
+	batches  [][]provider.TelegramUpdate
+	cancel   context.CancelFunc
 }
 
 func (f *fakeBot) GetUpdates(ctx context.Context, offset int64, wait time.Duration) ([]provider.TelegramUpdate, error) {
@@ -56,6 +59,11 @@ func (f *fakeBot) Reply(ctx context.Context, r provider.TelegramReply) error {
 		err := f.editErrs[0]
 		f.editErrs = f.editErrs[1:]
 		return err
+	}
+	if f.refuse != nil {
+		if err := f.refuse(r); err != nil {
+			return err
+		}
 	}
 	f.replies = append(f.replies, r)
 	return nil
@@ -490,5 +498,46 @@ func TestTelegramLongestPageName(t *testing.T) {
 	msgs := e.tg.messages()
 	if len(msgs) != 1 || len(msgs[0].Buttons) != 1 || len(msgs[0].Buttons[0][0].Data) != 64 {
 		t.Fatal(msgs)
+	}
+}
+
+func TestTelegramReplyFallbacks(t *testing.T) {
+	e := newTelegramEnv(t)
+	agent := e.identity("builder", "agent")
+	e.publish(agent, "site", makeTarGz(t, file("index.html", "x")), "")
+
+	// Commands are answered in reply to themselves.
+	if r := e.say("/help"); r.ReplyTo != 1 {
+		t.Fatal(r)
+	}
+
+	// Telegram refusing the buttons (say, an Open URL it rejects) still
+	// shows the link, without them.
+	e.bot.refuse = func(r provider.TelegramReply) error {
+		if len(r.Buttons) > 0 {
+			return errors.New("telegram: sendMessage: HTTP 400: Bad Request: BUTTON_URL_INVALID")
+		}
+		return nil
+	}
+	r := e.say("/share site")
+	if len(r.Buttons) != 0 || !strings.Contains(r.Text, "Public link to site") {
+		t.Fatal(r)
+	}
+	// A refused edit falls back to a new message, then drops the buttons.
+	e.bot.editErrs = []error{errors.New("telegram: editMessageText: HTTP 400: Bad Request: message to edit not found")}
+	if r := e.press("d7", pagesBase+"/site/"); r.Edit != 0 || len(r.Buttons) != 0 || !strings.Contains(r.Text, "Public link to site") {
+		t.Fatal(r)
+	}
+	e.bot.refuse = nil
+
+	// After a timed-out edit nothing more is sent: the edit may have landed.
+	e.bot.editErrs = []error{fmt.Errorf("telegram: editMessageText timed out: %w", context.DeadlineExceeded)}
+	before := len(e.bot.all())
+	q := &provider.TelegramMessage{MessageID: 77, Date: e.clock.Unix(), Text: pagesBase + "/site/"}
+	q.Chat = provider.TelegramChat{ID: tgOwner, Type: "private"}
+	e.srv.handleTelegramUpdate(t.Context(), e.bot, provider.TelegramUpdate{CallbackQuery: &provider.TelegramCallback{
+		ID: "q", From: provider.TelegramUser{ID: tgOwner}, Data: "d1", Message: q}})
+	if len(e.bot.all()) != before || len(e.shares()) != 3 {
+		t.Fatal(e.bot.all(), e.shares())
 	}
 }

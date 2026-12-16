@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -26,6 +29,7 @@ type Telegram struct {
 	Token   string
 	BaseURL string // defaults to TelegramAPI; tests point it at a fake
 	Client  *http.Client
+	Log     *slog.Logger // defaults to slog.Default()
 }
 
 func NewTelegram(token string) *Telegram {
@@ -66,6 +70,11 @@ func (t *Telegram) Send(ctx context.Context, m Message) (string, error) {
 	id, status, err := t.send(ctx, m)
 	if err != nil && status == http.StatusBadRequest && len(m.Buttons) > 0 {
 		// Buttons are extras: never lose the message over them.
+		log := t.Log
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("telegram: message refused with buttons, sending it without them", "to", m.To, "err", err)
 		m.Buttons = nil
 		id, _, err = t.send(ctx, m)
 	}
@@ -291,7 +300,11 @@ func (t *Telegram) call(ctx context.Context, method string, payload, out any) er
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := t.Client.Do(req)
 	if err != nil {
-		// The URL holds the bot token; never surface it.
+		// The URL holds the bot token; never surface it, nor wrap err.
+		var ne net.Error
+		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+			return fmt.Errorf("telegram: %s timed out: %w", method, context.DeadlineExceeded)
+		}
 		return fmt.Errorf("telegram: %s failed: %s", method, redact(err.Error(), t.Token))
 	}
 	defer resp.Body.Close()

@@ -126,7 +126,9 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u pr
 		s.mTelegramCommands.Inc("stale")
 		return
 	}
-	s.telegramReply(ctx, bot, s.telegramCommand(ctx, m))
+	r := s.telegramCommand(ctx, m)
+	r.ReplyTo = m.MessageID // tie the answer to its command
+	s.telegramReply(ctx, bot, r)
 }
 
 func (s *Server) handleTelegramButton(ctx context.Context, bot TelegramBot, q *provider.TelegramCallback) {
@@ -147,18 +149,27 @@ func (s *Server) handleTelegramButton(ctx context.Context, bot TelegramBot, q *p
 
 func (s *Server) telegramReply(ctx context.Context, bot TelegramBot, r provider.TelegramReply) {
 	r.ChatID = s.cfg.TelegramOwner
-	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
-	defer cancel()
-	err := bot.Reply(sctx, r)
-	if err != nil && r.Edit != 0 {
-		if strings.Contains(err.Error(), "message is not modified") {
-			return // pressed again: it already shows this
-		}
-		// The message is gone or too old to edit: say it in a new one, so
-		// a link or a revocation is never silent.
+	try := func() error {
+		sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
+		defer cancel()
+		return bot.Reply(sctx, r)
+	}
+	err := try()
+	if err != nil && strings.Contains(err.Error(), "message is not modified") {
+		return // pressed again: it already shows this
+	}
+	// Each fallback keeps a link or a revocation from going unseen. None
+	// after a timeout: the reply may have landed.
+	if err != nil && r.Edit != 0 && !errors.Is(err, context.DeadlineExceeded) {
+		// The message is gone or too old to edit: say it in a new one.
 		s.log.Info("telegram: edit failed, sending a new message", "err", err)
 		r.Edit = 0
-		err = bot.Reply(sctx, r)
+		err = try()
+	}
+	if err != nil && len(r.Buttons) > 0 && strings.Contains(err.Error(), "HTTP 400") {
+		s.log.Warn("telegram: reply refused with buttons, sending it without them", "err", err)
+		r.Buttons = nil
+		err = try()
 	}
 	if err != nil {
 		s.log.Error("telegram: reply to the owner", "err", err)

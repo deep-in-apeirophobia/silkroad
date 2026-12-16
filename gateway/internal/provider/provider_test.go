@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -385,5 +386,41 @@ func TestTelegramSendDropsRejectedButtons(t *testing.T) {
 	tg.BaseURL = srvErr.URL
 	if _, err := tg.Send(context.Background(), Message{To: "5", Body: "b"}); !IsPermanent(err) || len(bodies) != 1 {
 		t.Fatal(err, bodies)
+	}
+}
+
+// A 5xx or 429 for a message with buttons is retried by the outbox as it
+// is, not resent without the buttons.
+func TestTelegramSendKeepsButtonsOnTransientErrors(t *testing.T) {
+	for _, code := range []int{429, 502} {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.WriteHeader(code)
+			io.WriteString(w, `{"ok":false,"description":"busy","parameters":{"retry_after":3}}`)
+		}))
+		tg := &Telegram{Token: "1:T", BaseURL: srv.URL, Client: srv.Client()}
+		_, err := tg.Send(context.Background(), Message{To: "5", Body: "b", Buttons: [][]Button{{{Text: "x", Data: "y"}}}})
+		srv.Close()
+		if err == nil || IsPermanent(err) || calls != 1 {
+			t.Fatal(code, err, calls)
+		}
+	}
+}
+
+func TestTelegramCallTimeout(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release) // before Close, which waits for the handler
+	tg := &Telegram{Token: "secret-token", BaseURL: srv.URL, Client: &http.Client{Timeout: 50 * time.Millisecond}}
+	err := tg.Reply(context.Background(), TelegramReply{ChatID: 5, Text: "x"})
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "secret-token") {
+		t.Fatal(err)
 	}
 }

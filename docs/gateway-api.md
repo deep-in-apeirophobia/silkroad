@@ -65,11 +65,12 @@ Send a message.
   case-insensitively.
 - Limits: `body` up to 32 KiB, `subject` up to 256 bytes on one line,
   `thread_url` an `http(s)` URL up to 2048 bytes. Telegram shortens text over
-  its 4096-character limit but always keeps the `thread_url`. On the owner's
-  Telegram chat, a message that links pages (`<AP_PAGES_BASE_URL>/<page>`)
-  gets a Share button for each of the first three, when the bot answers
-  commands and sharing is configured (see "Telegram command" in
-  `docs/pages-api.md`).
+  its 4096-character limit but always keeps the `thread_url`. A message to
+  the owner's Telegram chat that links pages (`<AP_PAGES_BASE_URL>/<page>`)
+  gets a Share button for each of the first three when that chat is the
+  owner's private chat, the bot answers commands, and sharing is configured
+  (see "Telegram command" in `docs/pages-api.md`). If Telegram refuses the
+  buttons, the message is sent without them.
 - Anyone may message the owner, on any configured channel. `admin` identities
   may message anyone without a grant.
 - Response `202`: `{"id": "msg_...", "status": "sent" | "queued"}`. `queued`
@@ -130,8 +131,8 @@ cluster-internal only).
   full key string (`gateway hash-key` prints one).
 - `AP_SA_AUTH`: `auto` (default: on when running in a pod) | `on` | `off`.
 - `AP_OWNER_TELEGRAM_CHAT_ID`, `AP_TELEGRAM_BOT_TOKEN`.
-- `AP_OWNER_TELEGRAM_USER_ID`: the only Telegram user whose bot commands are
-  and buttons answered (default: `AP_OWNER_TELEGRAM_CHAT_ID` when it is a
+- `AP_OWNER_TELEGRAM_USER_ID`: the only Telegram user whose bot commands and
+  button presses are answered (default: `AP_OWNER_TELEGRAM_CHAT_ID` when it is a
   private chat).
   `AP_TELEGRAM_COMMANDS`: `on` (default) | `off`. See "Telegram command" in
   `docs/pages-api.md`.
