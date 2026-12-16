@@ -104,13 +104,15 @@ On every start:
 3. On first start only, copies `settings.json` to
    `/data/t3/userdata/settings.json` (worktree cleanup rules). Changes made
    later in T3 are kept.
-4. Copies the `ap` skill to `$HOME/.claude/skills/ap` (Claude Code) and
-   `$HOME/.agents/skills/ap` (Codex), replacing older copies.
-5. Sets a git identity (`<label> agent`, `agent@<label>.invalid`) if none is
+4. Copies the `ap` and `nix` skills to `$HOME/.claude/skills/` (Claude Code)
+   and `$HOME/.agents/skills/` (Codex), replacing older copies.
+5. Copies the Nix release from the image to `/nix` if that version is not
+   there yet. Without a writable volume at `/nix` it says so and goes on.
+6. Sets a git identity (`<label> agent`, `agent@<label>.invalid`) if none is
    configured. Change it with `git config --global` in the pod; the change is
    kept on the volume. With `AGENT_GITHUB_APP=1`, also points git at
    `ap github credential` for `https://github.com`, again on every start.
-6. Runs `t3 serve --host $T3_HOST --port $T3_PORT --base-dir /data/t3
+7. Runs `t3 serve --host $T3_HOST --port $T3_PORT --base-dir /data/t3
    --no-browser` in `/data/repos`, with its output passed through a filter
    that removes the startup pairing token, URL and QR code.
 

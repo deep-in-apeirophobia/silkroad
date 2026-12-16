@@ -90,6 +90,10 @@ spec:
             # (/data/repos).
             - name: data
               mountPath: /data
+            # The Nix store, on the same volume: it lives and dies with /data.
+            - name: data
+              mountPath: /nix
+              subPath: nix
             - name: tmp
               mountPath: /tmp
             - name: agent-platform-token

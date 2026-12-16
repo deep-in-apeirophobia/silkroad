@@ -59,6 +59,24 @@ RUN $CURL -o /tmp/gh.tgz \
  && install -m 0755 "/tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" /opt/gh \
  && rm -rf /tmp/gh.tgz "/tmp/gh_${GH_VERSION}_linux_amd64"
 
+# --- nix: its own stage, it needs xz ----------------------------------------
+FROM downloads AS nix
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends xz-utils \
+ && rm -rf /var/lib/apt/lists/*
+# The official release tarball: a closed set of /nix/store paths plus
+# their database entries. The entrypoint copies it to the volume at /nix.
+# Checksum from releases.nixos.org/nix/nix-<v>/nix-<v>-x86_64-linux.tar.xz.sha256.
+ARG NIX_VERSION=2.36.1
+ARG NIX_SHA256=f2e2db957cdd61d1553e1080e984044413cf46c714ce06ba2e2cc9b84297e678
+RUN $CURL -o /tmp/nix.txz \
+      "https://releases.nixos.org/nix/nix-${NIX_VERSION}/nix-${NIX_VERSION}-x86_64-linux.tar.xz" \
+ && echo "${NIX_SHA256}  /tmp/nix.txz" | sha256sum -c - \
+ && mkdir -p /opt/nix-seed \
+ && tar -xJf /tmp/nix.txz -C /opt/nix-seed --strip-components=1 --no-same-owner \
+ && rm /tmp/nix.txz \
+ && basename "$(ls -d /opt/nix-seed/store/*-nix-${NIX_VERSION})" > /opt/nix-seed/nix-path
+
 # --- runtime -----------------------------------------------------------------
 FROM ${BASE_IMAGE}
 
@@ -78,11 +96,16 @@ COPY --from=downloads /opt/claude /usr/local/bin/claude
 COPY --from=downloads /opt/gh /opt/gh/gh
 COPY agent-env/gh.sh /usr/local/bin/gh
 COPY --from=ap /out/ap /usr/local/bin/ap
+COPY --from=nix /opt/nix-seed /opt/nix-seed
+COPY agent-env/nix/nix.conf agent-env/nix/registry.json /etc/nix/
 COPY skill/ap /opt/agent-env/skills/ap
+COPY skill/nix /opt/agent-env/skills/nix
 COPY agent-env/entrypoint.sh agent-env/settings.json /opt/agent-env/
 RUN ln -s /opt/t3/t3 /usr/local/bin/t3 \
  && chmod 0755 /opt/agent-env/entrypoint.sh /usr/local/bin/gh \
- && mkdir -p /data /tmp && chown 1000:1000 /data && chmod 1777 /tmp
+ && mkdir -p /data /tmp /nix && chown 1000:1000 /data /nix && chmod 1777 /tmp \
+ && for b in /opt/nix-seed/store/"$(cat /opt/nix-seed/nix-path)"/bin/*; do \
+      ln -s "/nix/store/$(cat /opt/nix-seed/nix-path)/bin/${b##*/}" /usr/local/bin/; done
 
 # T3CODE_HOME also lets `kubectl exec ... t3 pair` find the running server.
 # T3 otherwise guesses the machine kind from the node's DMI data.
@@ -92,6 +115,7 @@ ENV HOME=/data/home \
     T3_PORT=3773 \
     TMPDIR=/tmp \
     LANG=C.UTF-8 \
+    NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     DISABLE_AUTOUPDATER=1
 
 USER 1000:1000

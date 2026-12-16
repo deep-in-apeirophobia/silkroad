@@ -28,12 +28,42 @@ if [[ ! -e "$T3CODE_HOME/userdata/settings.json" ]]; then
   echo "agent-env: seeded $T3CODE_HOME/userdata/settings.json"
 fi
 
-# Every start: install the `ap` skill where Claude Code and Codex load user
-# skills, replacing any older copy so it always matches the `ap` in this image.
+# Nix lives on the volume mounted at /nix, because the root filesystem is
+# read-only and agents add packages to the store. Copy in the release from the
+# image when it is not there yet: on a new volume and after a Nix update. The
+# GC root keeps `nix store gc` from deleting Nix itself.
+seed_nix() {
+  local seed=/opt/nix-seed nix path
+  nix=/nix/store/$(cat "$seed/nix-path") || return 1
+  [[ "$(readlink /nix/var/nix/gcroots/agent-env-nix)" != "$nix" ]] || return 0
+  mkdir -p /nix/store /nix/var/nix/gcroots || return 1
+  for path in "$seed"/store/*; do
+    path=${path##*/}
+    [[ ! -e "/nix/store/$path" ]] || continue
+    # An interrupted copy leaves only the .seed name behind.
+    if [[ -e "/nix/store/$path.seed" ]]; then
+      chmod -R u+w "/nix/store/$path.seed" && rm -rf "/nix/store/$path.seed" || return 1
+    fi
+    cp -R --preserve=mode,links,timestamps "$seed/store/$path" "/nix/store/$path.seed" || return 1
+    mv -T "/nix/store/$path.seed" "/nix/store/$path" || return 1
+  done
+  "$nix/bin/nix-store" --load-db < "$seed/.reginfo" || return 1
+  ln -sfn "$nix" /nix/var/nix/gcroots/agent-env-nix || return 1
+  echo "agent-env: installed ${nix##*/} in /nix"
+}
+if [[ -w /nix ]]; then
+  seed_nix || echo "agent-env: could not set up Nix; continuing without it" >&2
+else
+  echo "agent-env: /nix is not a writable volume; Nix is not available" >&2
+fi
+
+# Every start: install the image's skills where Claude Code and Codex load user
+# skills, replacing older copies so they always match the tools in this image.
 for skills in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills" "$HOME/.agents/skills"; do
   mkdir -p "$skills"
-  rm -rf "$skills/ap"
+  rm -rf "$skills/ap" "$skills/nix"
   cp -R /opt/agent-env/skills/ap "$skills/ap"
+  cp -R /opt/agent-env/skills/nix "$skills/nix"
 done
 
 # Git identity for agent commits, only if none is configured yet.

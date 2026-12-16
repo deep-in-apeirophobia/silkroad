@@ -61,9 +61,11 @@ if [[ -n ${CLAUDE_CODE_OAUTH_TOKEN:-} ]]; then
   if [[ ${T3_ENV_LABEL:-} == cluster-main && -n ${CLAUDE_API_FALLBACK_KEY:-} ]]; then
     fallback=true
     # The fallback has its own Claude home (homePath below). The entrypoint
-    # installs the ap skill in the default one only.
+    # installs the image's skills in the default one only.
     mkdir -p "$HOME/.claude-api/skills"
-    ln -sfn "$HOME/.claude/skills/ap" "$HOME/.claude-api/skills/ap"
+    for skill in /opt/agent-env/skills/*; do
+      ln -sfn "$HOME/.claude/skills/${skill##*/}" "$HOME/.claude-api/skills/${skill##*/}"
+    done
   fi
 fi
 
