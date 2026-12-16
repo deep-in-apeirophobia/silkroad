@@ -61,6 +61,12 @@ installation's settings URL:
 - Target the default branch, and release branches or tags if they matter.
 - Require a pull request with at least one approval, and block force pushes
   and deletions.
+- Require review from Code Owners, with a `CODEOWNERS` file that covers every
+  path. Without it an agent can push a commit to somebody else's pull
+  request, approve it as the App and merge. Nobody can approve their own
+  pull request, so this needs a second person.
+- With no required approval, agents cannot push to the branch directly but
+  can merge their own pull requests.
 - Do not put the App on the bypass list.
 
 This matters most for repositories whose default branch deploys something:
@@ -68,7 +74,9 @@ this platform's own repository, and any repository behind a service you have
 marked with `ap protect`.
 
 Never list the services repository (`AP_SERVICES_REPO`). Only the gateway
-writes to it, and the gateway refuses to start if it is on the list.
+writes to it, and the gateway refuses to start if it is on the list. The
+check compares names: after renaming that repository, update
+`AP_SERVICES_REPO` as well.
 
 ## Configure the gateway
 
@@ -112,10 +120,13 @@ the gateway after a change.
   on this page apply to.
 - **gh**: `/usr/local/bin/gh` is a wrapper (`agent-env/gh.sh`) that gets a
   token for the repository of each call and runs the real `gh` with it. It
-  takes the repository from `--repo`, a github.com URL or `repos/OWNER/REPO`
-  argument, `GH_REPO`, or the `origin` remote, and stops with an error if
-  there is none. `gh auth status` and `gh search` need `--repo` or a checkout
-  for that reason.
+  takes the repository from `--repo`, a `repos/OWNER/REPO` path or github.com
+  URL among the arguments, `GH_REPO`, or the `origin` remote, in that order,
+  and stops with an error if there is none. For commands without `--repo`,
+  such as `gh auth status`, set `GH_REPO=OWNER/REPO`.
+- **T3's own GitHub features** (its pull request views, for example) are not
+  signed in on `cluster-main`. T3 keeps one credential for all of GitHub, and
+  these tokens cover one repository. Agents' own `git` and `gh` calls work.
 
 Outside the image, `GH_TOKEN="$(ap github token OWNER/REPO)" gh ...` does the
 same for one call. Do not export a token for a whole session.
@@ -128,7 +139,9 @@ reading workflow runs and logs are covered. These are not:
 - Pushing changes to files under `.github/workflows/`. GitHub requires the
   Workflows permission, left out on purpose because workflows can read a
   repository's secrets.
-- Starting or re-running workflows (Actions is read-only).
+- Starting a workflow with `workflow_dispatch` or re-running one (Actions is
+  read-only). Workflows triggered by a push, a pull request or
+  `repository_dispatch` do run.
 - Commit statuses set by older CI integrations.
 - Repository settings, and any repository other than the one the token was
   made for (forks included).

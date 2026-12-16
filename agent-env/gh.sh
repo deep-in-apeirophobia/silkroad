@@ -12,40 +12,51 @@ case ${1:-} in
   '' | help | version | completion | config | alias | --help | -h | --version) exec "$real" "$@" ;;
 esac
 
-# Accepts owner/repo, github.com/owner/repo, and https or SSH URLs.
+# Accepts owner/repo, github.com/owner/repo, and https or SSH URLs, each with
+# an optional path after the repository. Prints nothing for anything else.
 to_repo() {
   local r=$1
-  r=${r#ssh://}; r=${r#https://}; r=${r#*@}
-  r=${r#github.com[:/]}
-  if [[ $r =~ ^([A-Za-z0-9-]+/[A-Za-z0-9._-]+)(/.*)?$ ]]; then
+  if [[ $r =~ ^((ssh|https)://)?([^@/:]+@)?github\.com[:/](.*)$ ]]; then
+    r=${BASH_REMATCH[4]}
+  fi
+  if [[ $r =~ ^([A-Za-z0-9-]+/[A-Za-z0-9._-]+)([/?#].*)?$ ]]; then
     printf '%s' "${BASH_REMATCH[1]%.git}"
   fi
 }
 
-repo=
+# --repo wins. Otherwise the first argument that names a repository:
+# repos/owner/repo/... for gh api, owner/repo for gh repo, a github.com URL
+# for the rest.
+flag=
+named=
 args=("$@")
-for ((i = 0; i < $#; i++)); do
-  case ${args[i]} in
+for ((i = 1; i < $#; i++)); do
+  arg=${args[i]}
+  case $arg in
     --help | -h) exec "$real" "$@" ;;
-    -R | --repo) repo=$(to_repo "${args[i + 1]:-}"); break ;;
-    --repo=*) repo=$(to_repo "${args[i]#--repo=}"); break ;;
-    -R?*) repo=$(to_repo "${args[i]#-R}"); break ;;
+    -R | --repo) flag=$(to_repo "${args[i + 1]:-}"); break ;;
+    --repo=*) flag=$(to_repo "${arg#--repo=}"); break ;;
+    -R?*) flag=$(to_repo "${arg#-R}"); break ;;
+    # Free text: a URL or flag inside it is not about this call.
+    -b | --body | -t | --title | --subject | --notes | -S | --search | -q | --jq | -T | --template)
+      ((++i)); continue ;;
+    -f | -F | --field | --raw-field | -H | --header | -X | --method | --input)
+      [[ $1 != api ]] || ((++i)); continue ;;
+  esac
+  [[ -z $named ]] || continue
+  case $1 in
+    api) [[ ! $arg =~ ^/?repos/ ]] || named=$(to_repo "${arg#*repos/}") ;;
+    repo) ((i < 2)) || named=$(to_repo "$arg") ;;
+    *) [[ $arg != https://github.com/* ]] || named=$(to_repo "$arg") ;;
   esac
 done
-if [[ -z $repo ]]; then
-  # gh repo view owner/repo, gh pr view https://..., gh api repos/owner/repo/...
-  case "$1 ${2:-}" in
-    "repo "*) [[ ${3:-} != */* ]] || repo=$(to_repo "$3") ;;
-    "api repos/"* | "api /repos/"*) path=${2#/}; repo=$(to_repo "${path#repos/}") ;;
-    *) [[ ${3:-} != https://github.com/* ]] || repo=$(to_repo "$3") ;;
-  esac
-fi
+repo=${flag:-$named}
 [[ -n $repo || -z ${GH_REPO:-} ]] || repo=$(to_repo "$GH_REPO")
 if [[ -z $repo ]] && url=$(git remote get-url origin 2>/dev/null); then
   [[ $url != *github.com[:/]* ]] || repo=$(to_repo "$url")
 fi
 if [[ -z $repo ]]; then
-  echo "gh: cannot tell which repository this is about; add --repo OWNER/REPO (tokens cover one repository)" >&2
+  echo "gh: cannot tell which repository this is about; set GH_REPO=OWNER/REPO (tokens cover one repository)" >&2
   exit 1
 fi
 
