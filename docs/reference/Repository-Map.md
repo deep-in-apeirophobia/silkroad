@@ -10,7 +10,7 @@ flowchart LR
     repo --> pages["pages/<br/>Go: pages server"]
     repo --> panel["panel/<br/>Go: read-only panel"]
     repo --> env["agent-env/<br/>T3 environment image"]
-    repo --> skill["skill/ap/<br/>agent skill"]
+    repo --> skill["skill/ap/, skill/nix/<br/>agent skills"]
     repo --> infra["infra/<br/>bootstrap, Flux, charts,<br/>manifests"]
     repo --> docs["docs/<br/>this wiki + contracts"]
     repo --> gh[".github/workflows/<br/>CI and image builds"]
@@ -33,6 +33,7 @@ every `go.mod` and tests each one.
 | `panel/` | owner panel | [panel README](https://github.com/deep-in-apeirophobia/silkroad/blob/main/panel/README.md) |
 | `agent-env/` | Dockerfile, `entrypoint.sh`, `gh.sh` wrapper, seeded `settings.json` | [agent-env README](https://github.com/deep-in-apeirophobia/silkroad/blob/main/agent-env/README.md) |
 | `skill/ap/SKILL.md` | how agents should use `ap` | |
+| `skill/nix/SKILL.md` | how cluster agents get toolchains with Nix | |
 | `assets/` | icon | |
 
 ## infra/
@@ -62,7 +63,7 @@ every `go.mod` and tests each one.
 | `reference/` | CLI, this map, glossary, operations, docs guide |
 | `*-api.md`, `agent-env.md`, `github-app.md`, `panel-observability.md` | contracts between components; change these first |
 | `.obsidian/app.json` | shared Obsidian settings (Markdown links, relative paths) |
-| `publish-wiki.py` | mirrors `docs/` into the GitHub wiki |
+| `publish-wiki.py` | checks the docs and mirrors `docs/` into the GitHub wiki (run by `.github/workflows/wiki.yml`) |
 
 ## Where to change what
 

@@ -92,13 +92,41 @@ pastes into a shell.
 The owner's default channel is `AP_OWNER_DEFAULT_CHANNEL`, or the first of
 Telegram and email that has an owner address.
 
-## Telegram commands
+## Telegram commands and buttons
 
-The gateway also long-polls its bot. It answers one command from the owner's
-own private chat: `/share <page> [days]`, which creates a public token link
-for a page. That is the same as `ap share <page> --ttl-days <days>`.
-Everything else is ignored without a reply, and commands older than ten
-minutes are dropped. See [Public sharing](Public-Sharing.md).
+The gateway also long-polls its bot, for messages and button presses. It
+acts only on the owner's own private chat; everything else is ignored
+without a reply, and commands older than ten minutes are dropped.
+
+| Command | Does |
+|---|---|
+| `/share <page> [days]` | a public token link, as `ap share <page> --ttl-days <days>` (default 7, at most 30) |
+| `/share [days]` in reply to a message | shares the page that message links; a button per page if it links several |
+| `/share` | buttons for the eight most recently published pages |
+| `/shares` | active links; token links get a Revoke button |
+| `/help`, `/start` | usage |
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant a as Agent
+    participant gw as gateway
+    participant tg as Telegram
+    actor o as Owner
+
+    a->>gw: ap notify "Report ready: pages.../report/"
+    gw->>tg: message with a Share button per linked page (up to 3)
+    o->>tg: tap Share
+    tg->>gw: button press (getUpdates)
+    gw->>tg: edit: how long? 1, 7 or 30 days
+    o->>tg: tap 7
+    gw->>gw: create the share (once per question)
+    gw->>tg: edit: the link, with Open and Revoke
+```
+
+If Telegram refuses the buttons, the message is sent again without them.
+See [Public sharing](Public-Sharing.md) and the contract,
+[pages-api, "Telegram command"](../pages-api.md#telegram-command).
 
 ## Gateway notices
 

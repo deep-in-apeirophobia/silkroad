@@ -43,7 +43,7 @@ flowchart TB
     cf["Cloudflare<br/>proxy, origin-pull mTLS"]
 
     subgraph node["VPS: one k3s node"]
-        traefik["Traefik<br/>svc entry point, share route"]
+        traefik["Traefik<br/>svc entry point, share and<br/>public service routes"]
         subgraph ap_ns["agent-platform"]
             gateway["gateway"]
             pages["pages"]
@@ -73,7 +73,7 @@ flowchart TB
     end
 
     owner & ws -- "tailnet" --> ts
-    visitor --> cf -- "share links" --> traefik
+    visitor --> cf -- "share links,<br/>public service hosts" --> traefik
     ts --> gateway & pages & panel & t3
     ts -- "svc" --> traefik
     traefik --> svcs & pagespub
@@ -158,7 +158,7 @@ flowchart LR
 | Push to GitHub | `git`, `gh` through `ap github` | [GitHub access](../systems/GitHub-Access.md) |
 
 The owner additionally runs owner-only commands with the admin key: grants,
-secrets, pins, share links, protection. See
+secrets, pins, share links, protection, public hosts. See
 [Identity and permissions](Identity-and-Permissions.md).
 
 ## Where state lives

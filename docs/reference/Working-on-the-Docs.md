@@ -61,15 +61,27 @@ Graph view shows how the pages connect.
 - Do not use the bare word `end` as a node id, or put HTML links in labels.
   GitHub strips the links.
 - Avoid semicolons in sequence diagram messages.
-- Check a diagram in Obsidian or in the GitHub preview before merging.
+- Check a diagram in Obsidian or in the GitHub preview before merging. CI
+  renders every diagram with `mmdc` and fails the PR if one does not render.
 
 ## Publish to the GitHub wiki
 
-The GitHub wiki is a separate Git repository
-(`silkroad.wiki.git`). Create its first page once in the browser
-(**Wiki → Create the first page**), then:
+The GitHub wiki is a separate Git repository (`silkroad.wiki.git`).
+Create its first page once in the browser (**Wiki → Create the first
+page**). After that, `.github/workflows/wiki.yml` keeps it in step:
+
+```mermaid
+flowchart LR
+    pr["PR touching docs/<br/>or README.md"] --> check["check job<br/>links and anchors,<br/>page names, wiki build,<br/>every Mermaid diagram renders"]
+    check -- "merged to main" --> publish["publish job<br/>publish-wiki.py --push<br/>with GITHUB_TOKEN"]
+    publish --> wiki["GitHub wiki"]
+```
+
+The same steps by hand:
 
 ```sh
+python3 docs/publish-wiki.py --check                   # links, anchors, page names
+python3 docs/publish-wiki.py --mermaid /tmp/mmd        # one .mmd per diagram, for mmdc
 python3 docs/publish-wiki.py --out /tmp/wiki-preview   # dry run: write the wiki files only
 python3 docs/publish-wiki.py --push                    # clone the wiki, replace, commit, push
 ```
@@ -85,5 +97,7 @@ The script:
   `_Footer.md` saying the page is generated;
 - leaves fenced code blocks, including Mermaid, untouched.
 
-It pushes with your own Git credentials. Agents in `cluster-main` cannot push
-to the wiki: it is not one of the repositories the GitHub App serves.
+By hand it pushes with your own Git credentials; in CI with the workflow's
+`GITHUB_TOKEN`. Agents in `cluster-main` cannot push to the wiki: it is not
+one of the repositories the GitHub App serves. Edits made in the wiki's web
+editor are overwritten by the next sync.

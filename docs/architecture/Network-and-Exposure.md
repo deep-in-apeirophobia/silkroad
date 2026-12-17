@@ -7,9 +7,10 @@ Three rules decide what is reachable:
 1. **Private things are on the tailnet only.** Each tailnet hostname is a
    Tailscale proxy pod made by the Tailscale operator. Nothing private is
    bound to the node's public IP.
-2. **Public things go through Cloudflare.** Today that means only the share
-   link server, `pages-public`. Cloudflare must present its origin-pull client
-   certificate, so a direct connection to the node is refused.
+2. **Public things go through Cloudflare.** That means the share link
+   server, `pages-public`, and any service the owner gave a public hostname.
+   Cloudflare must present its origin-pull client certificate, so a direct
+   connection to the node is refused.
 3. **Inside the cluster, NetworkPolicies deny by default.** k3s's embedded
    kube-router enforces them. Each namespace opens only the paths it needs.
 
@@ -44,6 +45,7 @@ flowchart LR
         t3u["cluster-untrusted :3773"]
         svcs["services /name/ prefix stripped"]
         pub["pages-public :8081"]
+        psvcs["public services<br/>Host(name.domain) at /"]
     end
 
     dev --> pgw --> gw
@@ -53,7 +55,8 @@ flowchart LR
     dev --> pt3m --> t3m
     dev --> pt3u --> t3u
     dev --> psvc --> ep_t --> svcs
-    internet --> cf["Cloudflare<br/>share.domain"] --> ep_s --> pub
+    internet --> cf["Cloudflare<br/>share.domain, approved hosts"] --> ep_s --> pub
+    ep_s --> psvcs
 ```
 
 | Hostname | Serves | Login |
@@ -66,6 +69,7 @@ flowchart LR
 | `https://t3-main.<tailnet>.ts.net` | T3 server `cluster-main` | T3 pairing |
 | `https://t3-untrusted.<tailnet>.ts.net` | T3 server `cluster-untrusted` | T3 pairing |
 | `https://share.<domain>/<token or slug>/` | public share links, sandboxed | the link is the credential |
+| `https://<name>.<domain>/` | a [public service](../systems/Services.md#public-services), approved by the owner | none (services may add their own) |
 
 One `svc` hostname serves every service, so the cost is one Tailscale proxy
 instead of one per service. Services must not assume they are served at
@@ -160,6 +164,9 @@ The infra README lists accepted gaps in full. The ones worth knowing:
 - Services trust each other's network. They must authenticate their own
   callers.
 - Agent environments and services have internet egress on every port.
+- Pods resolve names through CoreDNS forwarding to 1.1.1.1 and 8.8.8.8
+  (`coredns-custom`), not the node's resolver list: Quad9 refuses this
+  server.
 - On the current node, TCP 6443 (the Kubernetes API) is open to the
   internet, and `cluster-untrusted` runs without a user namespace because
   the kernel is too old. See the infra README, "This deployment".

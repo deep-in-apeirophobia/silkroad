@@ -16,7 +16,7 @@ and pinned by full commit SHA in the matching kustomization.
 | **pages-public** | same image, `PAGES_MODE=public` | `agent-platform` | `share.<domain>` through Cloudflare and Traefik | 64Mi | none |
 | **panel** | `panel/` (Go) | `agent-platform` | tailnet `panel` | 64Mi | none |
 | **agent-env** | `agent-env/` (image: T3 Code, Claude Code, gh, ap) | `agents-main`, `agents-untrusted` | tailnet `t3-main`, `t3-untrusted` | 3584Mi, 1536Mi | `/data` volume |
-| **ap skill** | `skill/ap/SKILL.md` | copied into agent homes | – | – | – |
+| **ap and nix skills** | `skill/ap/`, `skill/nix/` | copied into agent homes (Claude Code and Codex) | – | – | – |
 | **agent-service** chart | `infra/charts/agent-service` | `services` (one release per service) | tailnet `svc/<name>/` | 64Mi small, 256Mi medium | optional PVC, optional database |
 | **crashloop-alerter** | `infra/observability/crashloop-alerter` (shell) | `observability` | – | 16Mi | open incidents in an emptyDir |
 
@@ -27,7 +27,7 @@ and pinned by full commit SHA in the matching kustomization.
 | k3s v1.36 | Kubernetes distribution, with embedded NetworkPolicy controller | node | – |
 | Flux v2.10 | GitOps: applies this repo and the services repo | `flux-system` | – |
 | Tailscale operator | creates one tailnet proxy per tailnet Ingress | `tailscale` | – |
-| Traefik (bundled with k3s) | `svc` routing on a tailnet-only entry point, public share route on 443 | `kube-system` | – |
+| Traefik (bundled with k3s) | `svc` routing on a tailnet-only entry point; share and public service routes on 443 | `kube-system` | – |
 | Garage v2.6 | single-node S3: buckets `pages` and `artifacts` | `agent-platform` | 128Mi |
 | PostgreSQL 19 | one shared instance, one database per service | `agent-platform` | 256Mi |
 | VictoriaMetrics | metrics store and scraper, 14 days | `observability` | 128Mi |

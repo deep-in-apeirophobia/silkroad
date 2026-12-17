@@ -114,6 +114,7 @@ on the owner's laptop. Only its hash is in the cluster.
 ap identity create|list|revoke     ap grant add|list|remove
 ap secret set|rm                    ap protect | ap unprotect
 ap page pin|unpin                   ap service repo
+ap expose | ap unexpose
 ap share | share list | share revoke
 ap service rm --purge
 ```

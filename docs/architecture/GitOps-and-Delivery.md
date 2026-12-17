@@ -36,6 +36,7 @@ change, then the pin.
 | `nix.yml` | pull requests | builds `ap`, `gateway` and `pages` with Nix, `nix flake check` (catches a stale `vendorHash`) |
 | `image-gateway.yml`, `image-pages.yml`, `image-panel.yml` | PRs (build), `main` (build and push) | reusable `build-image.yml`, context = the component directory |
 | `image-agent-env.yml` | PRs, `main` | standalone: its build context is the repository root, because it builds `ap` and copies the skill |
+| `wiki.yml` | PRs and `main` touching `docs/` or the README | checks links, anchors and that every Mermaid diagram renders; on `main`, mirrors `docs/` into the GitHub wiki |
 
 Every action is pinned by commit SHA, and workflows start with
 `permissions: {}`.

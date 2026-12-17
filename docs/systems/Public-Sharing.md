@@ -38,7 +38,7 @@ sequenceDiagram
     alt from a terminal
         o->>gw: ap share report --ttl-days 7 (admin key)
     else from Telegram
-        o->>gw: /share report 7 (owner's private chat)
+        o->>gw: /share report 7, or Share button (owner's private chat)
     end
     gw->>gw: SQLite row first
     gw->>s3: shares/id.json {page, generation, expires_at}

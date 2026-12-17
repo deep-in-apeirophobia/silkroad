@@ -10,6 +10,9 @@ can therefore change agent services, but not the platform.
 Contract: [deploy-api](../deploy-api.md). CLI: `ap deploy`, `ap status`,
 `ap logs`, `ap service rm`, `ap db create`.
 
+Services are on the tailnet only, unless the owner approves a public
+hostname for one (below, [Public services](#public-services)).
+
 ## How a deploy flows
 
 ```mermaid
@@ -82,6 +85,7 @@ flowchart LR
     chart --> dep["Deployment thing<br/>1 replica, uid 65532, read-only root,<br/>/tmp 64Mi, 64Mi or 256Mi limit"]
     chart --> svc["Service thing :port"]
     chart --> route["IngressRoute on entry point tailnet<br/>/thing prefix stripped"]
+    chart -. "public_host set" .-> proute["IngressRoute thing.public<br/>Host(thing.example.com) on websecure,<br/>Cloudflare mTLS, rate limit, priority 1"]
     chart --> np["NetworkPolicy"]
     chart --> pvc["PVC thing-data at /data<br/>(optional, kept on delete)"]
     secret["Secret svc-thing<br/>written by the gateway"] -. "only listed keys" .-> dep
@@ -98,10 +102,29 @@ flowchart LR
 | `database` | own Postgres database and `DATABASE_URL` |
 | `metrics` | scrape `/metrics` on `port`; export `http_requests_total{code}` for the panel |
 | `health_path` | HTTP readiness and liveness; otherwise a TCP check |
+| `public_host` | also serve at `https://<host>/` on the internet, once the owner approves the host |
 | `sleep` | stored, no effect until Sablier lands (planned) |
 
 The body is the **whole desired state**. A field left out returns to its
 default.
+
+### The deploy file
+
+A repository can keep its spec next to its code, in `ap.yaml`, and deploy
+with `ap deploy` and no name (`-f <file>` for another path):
+
+```yaml
+name: thing
+image: ghcr.io/owner/thing   # no tag: the checked-out commit's full SHA
+port: 8080
+health_path: /healthz
+env: {LOG_LEVEL: info}
+secrets: [STRIPE_KEY]
+public_host: thing.example.com
+```
+
+Only the CLI reads the file. The gateway sees an ordinary spec, so the file
+cannot grant itself anything: secrets and public hosts still need the owner.
 
 ## Status
 
@@ -129,7 +152,7 @@ inside namespace `services`.
 flowchart TD
     file["A file in silkroad-services"] --> l1["1 GitRepository ignore<br/>only services/*.yaml reach Flux"]
     l1 --> l2["2 Kustomization services<br/>as services-reconciler: HelmReleases in services only,<br/>targetNamespace services, no SOPS, no substitution"]
-    l2 --> l3["3 ValidatingAdmissionPolicy<br/>chartRef = flux-system/agent-service,<br/>installer SA fixed, no valuesFrom, postRenderers,<br/>targetNamespace, releaseName; values.name = name;<br/>image under allowed prefixes"]
+    l2 --> l3["3 ValidatingAdmissionPolicy<br/>chartRef = flux-system/agent-service,<br/>installer SA fixed, no valuesFrom, postRenderers,<br/>targetNamespace, releaseName; values.name = name;<br/>image under allowed prefixes; public_host one<br/>unreserved name under an allowed domain"]
     l3 --> l4["4 Installer RBAC + chart schema<br/>only the chart's kinds in services,<br/>additionalProperties false"]
     l4 --> l5["5 Namespace guards<br/>Pod Security restricted, ResourceQuota 1Gi,<br/>no NodePort or LoadBalancer, default-deny network"]
     l5 --> pod["Pods in services"]
@@ -169,14 +192,66 @@ its repository's default branch:
 3. GitHub's compare API must report that commit as behind or identical to
    the default branch.
 
-Public services will start protected (planned). Known limit: a tag can be
-repointed by anyone who can push to the registry.
+A public service is held to the same rule against the repository the owner
+approved with its host, whether or not it is also protected. Known limit: a
+tag can be repointed by anyone who can push to the registry.
+
+## Public services
+
+A service can have a hostname of its own on the internet, such as
+`thing.example.com`. It is opt-in, and the owner approves each host once.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant a as Agent
+    participant gw as gateway
+    participant o as Owner
+    participant cf as Cloudflare
+    participant t as Traefik (websecure)
+
+    a->>gw: PUT /v1/services/thing {public_host: thing.example.com}
+    gw-->>a: 403 grant_required, owner_command:<br/>ap expose thing --host thing.example.com --repo owner/thing
+    gw->>o: notice with the command
+    o->>gw: ap expose thing --host ... --repo owner/thing
+    o->>cf: proxied DNS record for the host
+    a->>gw: PUT again, image from the default branch of owner/thing
+    gw->>gw: commit release with public_host
+    Note over gw,t: Flux applies it, the chart adds route thing.public
+    cf->>t: request with Cloudflare's client certificate
+    t->>t: verify origin pull, 30 req/s per visitor
+    t-->>cf: the service, at the root of the host
+```
+
+- **Which hosts:** exactly one name under a domain in `AP_PUBLIC_DOMAINS`.
+  `api`, `share` and `www` are reserved. The admission policy checks the same
+  rule, so a release file written around the gateway cannot claim the share
+  hosts or a zone apex.
+- **Which images:** every deploy with a `public_host` must be a commit on
+  the approved repository's default branch (see
+  [Protected services](#protected-services)).
+- **Only Cloudflare connects:** the route uses the TLSOption
+  `platform-cloudflare-origin-pull`, the same origin-pull check as the share
+  hosts. Each visitor (by `CF-Connecting-IP`) gets 30 requests per second,
+  with a burst of 60.
+- **Its own origin:** the service is served at `/`, nothing stripped, so
+  cookies, storage and service workers belong to it. Use a public service,
+  not a shared page, for an app that needs those or installation.
+- **Lowest priority:** the route can never take a host from a platform route.
+- **Taking it down:** `ap unexpose <service>` removes the host from the
+  release and withdraws the approval; the service stays on the tailnet.
+  Then delete the DNS record. Leaving `public_host` out of a deploy also
+  removes the route but keeps the approval.
+
+Per-domain and per-host setup in Cloudflare is in the
+[infra README, "Public services"](https://github.com/deep-in-apeirophobia/silkroad/blob/main/infra/README.md#public-services).
 
 ## Reaching a service
 
 | From | Address |
 |---|---|
 | Tailnet | `https://svc.<tailnet>.ts.net/<name>/` |
+| Internet (approved hosts only) | `https://<public_host>/`, through Cloudflare |
 | Other services | `http://<name>.services.svc.cluster.local:<port>` |
 | Owner via CLI | `ap status <name>`, `ap logs <name> [--previous]` |
 | Panel | service detail page with memory, restarts, request and error rate, log tail |
@@ -187,5 +262,4 @@ repointed by anyone who can push to the registry.
   services only.
 - PR previews `<service>-pr-<n>`, tailnet-only, no secrets or grants, empty
   database, deleted when the PR closes.
-- Public exposure through Cloudflare at `api.<domain>/<service>`.
 - Inbound: `<service>@agents.<domain>` and an optional Telegram bot per service.

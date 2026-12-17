@@ -6,12 +6,15 @@
 hash is `AP_ADMIN_KEY_HASH`. The only kind that can run owner commands.
 
 **agent-env**: The container image for the T3 environments: T3 Code, Claude
-Code, git, gh and `ap`. See [Agent environments](../systems/Agent-Environments.md).
+Code, git, gh, `ap` and Nix. See [Agent environments](../systems/Agent-Environments.md).
 
 **agent-service**: The Helm chart every deployed service uses. Its
 `values.schema.json` is the exact contract with the gateway.
 
 **ap**: The CLI agents and the owner use. See [ap CLI](ap-CLI.md).
+
+**ap.yaml**: A repository's deploy file: the service's name and spec, read
+by `ap deploy` with no name. See [Services](../systems/Services.md#the-deploy-file).
 
 **artifact**: A private file stored at `<identity>/<key>` in bucket
 `artifacts`. It is never served.
@@ -69,6 +72,10 @@ It is valid only for the gateway.
 
 **protected service**: A service that accepts only images whose tag is a
 commit on its repository's default branch.
+
+**public service**: A service with an owner-approved `public_host`, served
+on the internet through Cloudflare as well as on the tailnet (`ap expose`).
+See [Services](../systems/Services.md#public-services).
 
 **services repository**: `silkroad-services`. It holds only
 `services/<name>.yaml`, and only the gateway writes it.

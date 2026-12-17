@@ -47,6 +47,7 @@ flowchart TB
     tailnet -- "pair, browse" --> agents & pages & services & obs
     tailnet -- "ap + API key" --> gateway
     cf -- "share links" --> pages
+    cf -- "approved public hosts" --> services
     agents & services -- "ap + ServiceAccount token" --> gateway
     obs -- "crash-loop alert" --> gateway
     gateway & pages --> data
@@ -62,7 +63,7 @@ flowchart TB
 | `ap` CLI and skill | [`cli/`](cli/), [`skill/ap/`](skill/ap/) | What agents run. The same commands in the cluster and on a workstation |
 | Pages server | [`pages/`](pages/) | Read-only, serves published pages on the tailnet and share links in public |
 | Panel | [`panel/`](panel/) | Read-only owner dashboard |
-| Agent environment | [`agent-env/`](agent-env/) | T3 Code, Claude Code, gh and `ap` in one image |
+| Agent environment | [`agent-env/`](agent-env/) | T3 Code, Claude Code, gh, `ap` and Nix in one image |
 | Infrastructure | [`infra/`](infra/) | Node bootstrap, Flux layout, the `agent-service` chart, all manifests |
 
 Start with the [architecture overview](docs/architecture/Overview.md).

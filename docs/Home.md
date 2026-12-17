@@ -88,4 +88,5 @@ The platform was built in five steps (DESIGN.md, "Build order").
 | 3 | The two T3 environments | done |
 | 4 | `ap deploy`, chart, secrets, grants, databases | done |
 | 5 | Public share links, observability, panel (tailnet) | done |
+| 5 | Public service hosts, Telegram share buttons | done |
 | 5 | Sablier sleep, PR previews, service inbound mail and bots, public panel, Slack | planned |

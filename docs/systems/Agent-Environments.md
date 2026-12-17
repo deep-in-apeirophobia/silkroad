@@ -30,16 +30,17 @@ Contract: [agent-env](../agent-env.md). Image:
 ```mermaid
 flowchart TB
     subgraph pod["StatefulSet t3, pod t3-0 (uid 1000, read-only root, no capabilities)"]
-        tini["tini (PID 1)"] --> ep["entrypoint.sh<br/>seed settings, copy ap skill,<br/>git credential helper,<br/>redact pairing token from logs"]
+        tini["tini (PID 1)"] --> ep["entrypoint.sh<br/>seed settings, copy ap and nix skills,<br/>seed Nix on the volume,<br/>git credential helper,<br/>redact pairing token from logs"]
         ep --> t3["t3 serve :3773"]
         t3 --> cc["Claude Code"]
         t3 --> other["Codex, OpenCode<br/>(installed by providers.sh)"]
-        cc --> tools["git, gh wrapper, ap,<br/>curl, jq, python3"]
+        cc --> tools["git, gh wrapper, ap,<br/>curl, jq, python3, nix"]
     end
     subgraph vol["/data (PVC data-t3-0)"]
         d1["/data/t3: threads, sessions,<br/>pairing, worktrees"]
-        d2["/data/home: HOME, .claude,<br/>skills/ap"]
+        d2["/data/home: HOME, .claude, .agents,<br/>skills ap and nix"]
         d3["/data/repos: clones"]
+        d4["/nix (subPath nix):<br/>this environment's Nix store"]
     end
     tok["projected token<br/>/var/run/secrets/agent-platform/token"] --> tools
     model["Secret agent-model (optional)<br/>CLAUDE_CODE_OAUTH_TOKEN,<br/>API keys"] --> t3
@@ -47,10 +48,31 @@ flowchart TB
 ```
 
 What the image contains: T3 Code (pinned), Claude Code (native binary), git,
-gh, `ap`, and small tools. There are no compilers, Node.js, Docker or
-kubectl. Agents use Nix when they need a toolchain. Upgrading T3 means a new
-image. Never roll an existing volume back to an older T3: its database
-migrates forward only.
+gh, `ap`, small tools, and Nix. There are no compilers, Node.js, Docker or
+kubectl. Upgrading T3 means a new image. Never roll an existing volume back
+to an older T3: its database migrates forward only.
+
+The `ap` and `nix` skills from `skill/` are copied at every start into
+`~/.claude/skills/` for Claude Code and `~/.agents/skills/` for Codex.
+
+### Nix
+
+Agents get compilers, runtimes and test databases from Nix:
+`nix develop -c ...` in a repository with a flake, `nix shell nixpkgs#... -c ...`
+elsewhere.
+
+- The store is `/nix` on the environment's own volume, so it survives
+  restarts on `cluster-main` and goes with the volume when `cluster-untrusted`
+  is recreated. The two environments never share a store.
+- The image carries a Nix release in `/opt/nix-seed` and copies it to the
+  volume when missing, so a new volume needs no network for it.
+- Single-user, no daemon, and `sandbox = false`, because the pod may not
+  create namespaces. A build can do whatever the agent can, so
+  `nix develop` is a way to get tools, not a boundary.
+- `nixpkgs` is pinned to one commit in `agent-env/nix/registry.json`.
+- `max-jobs = 1`, `cores = 2`. The pod's memory limit covers builds too, and
+  reaching it kills every process in the pod, T3 included.
+- Nothing cleans the store up; run `nix store gc` in the pod.
 
 ## Pairing a device
 
@@ -139,6 +161,11 @@ laptop's login:
 
 Use separate, spend-limited credentials in `agents-untrusted`. Code running
 there can read them.
+
+Codex on a ChatGPT subscription (`cluster-main` only) is not a Secret: the
+owner signs in once in the pod (T3 **Settings → Providers → Codex → Sign
+in**, or `codex login --device-auth`), and the login lives on the volume. Never
+sign in on `cluster-untrusted`.
 
 ## Linked environments
 

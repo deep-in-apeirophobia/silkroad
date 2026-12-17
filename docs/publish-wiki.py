@@ -13,9 +13,16 @@ Obsidian vault). The wiki is a generated, flat copy:
 - fenced code blocks (Mermaid included) are copied unchanged.
 
 Usage:
+  python3 docs/publish-wiki.py --check     check links, anchors and page names
+                                           in docs/ and README.md
+  python3 docs/publish-wiki.py --mermaid DIR
+                                           write every Mermaid block to
+                                           DIR/<page>-<n>.mmd, for mmdc
   python3 docs/publish-wiki.py --out DIR   write the wiki pages to DIR only
   python3 docs/publish-wiki.py --push      clone the wiki, replace its pages,
-                                           commit and push (your git credentials)
+                                           commit and push (your git credentials;
+                                           .github/workflows/wiki.yml does this
+                                           on every push to main)
 
 The wiki repository exists only after its first page has been created in
 the browser (Wiki -> Create the first page).
@@ -112,6 +119,101 @@ def convert(text, src_rel, by_path, blob_base):
     return "".join(out)
 
 
+def markdown_files():
+    """Every file --check and --mermaid look at, relative to the repository."""
+    files = ["README.md"]
+    for dirpath, dirnames, filenames in os.walk(DOCS):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        files += sorted(
+            os.path.relpath(os.path.join(dirpath, f), ROOT).replace(os.sep, "/")
+            for f in filenames
+            if f.endswith(".md")
+        )
+    return files
+
+
+def outside_fences(path):
+    """(line number, line) for every line not inside a fenced code block."""
+    in_fence = False
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            if FENCE.match(line):
+                in_fence = not in_fence
+            elif not in_fence:
+                yield n, line
+
+
+_anchor_cache = {}
+
+
+def anchors(path):
+    """GitHub's heading anchors for a Markdown file: lowercased, punctuation
+    dropped, spaces to hyphens, -1, -2... for repeats."""
+    if path not in _anchor_cache:
+        seen, out = {}, set()
+        for _, line in outside_fences(path):
+            m = re.match(r"^#{1,6}\s+(.*?)\s*#*\s*$", line)
+            if not m:
+                continue
+            slug = re.sub(r"[^\w\- ]", "", m.group(1).lower()).replace(" ", "-")
+            n = seen.get(slug, 0)
+            seen[slug] = n + 1
+            out.add(slug if n == 0 else f"{slug}-{n}")
+        _anchor_cache[path] = out
+    return _anchor_cache[path]
+
+
+def check(repo, branch):
+    collect_pages()  # duplicate page names, missing Home.md
+    own = re.compile(rf"^https://github\.com/{re.escape(repo)}/(?:blob|tree)/{re.escape(branch)}/([^#?]*)(?:#(.*))?$")
+    bad = 0
+    for rel in markdown_files():
+        src = os.path.join(ROOT, rel)
+        for n, line in outside_fences(src):
+            for m in LINK.finditer(line):
+                target = m.group(2)
+                hit = own.match(target)
+                if hit:
+                    path, anchor = os.path.join(ROOT, hit.group(1)), hit.group(2) or ""
+                elif re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+                    continue  # another site, mailto:
+                else:
+                    p, _, anchor = target.partition("#")
+                    path = os.path.normpath(os.path.join(os.path.dirname(src), p)) if p else src
+                problem = None
+                if not os.path.exists(path):
+                    problem = "no such file"
+                elif anchor and path.endswith(".md") and anchor not in anchors(path):
+                    problem = f"no heading #{anchor}"
+                if problem:
+                    print(f"{rel}:{n}: {target}: {problem}")
+                    bad += 1
+    if bad:
+        sys.exit(f"{bad} broken link(s)")
+    print("links, anchors and page names ok")
+
+
+def extract_mermaid(out_dir):
+    os.makedirs(out_dir, exist_ok=True)
+    count = 0
+    for rel in markdown_files():
+        block, n = None, 0
+        with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+            for line in f:
+                if block is None and re.match(r"^\s*```mermaid\s*$", line):
+                    block = []
+                elif block is not None and FENCE.match(line):
+                    n += 1
+                    name = rel[:-3].replace("/", "_") + f"-{n}.mmd"
+                    with open(os.path.join(out_dir, name), "w", encoding="utf-8") as o:
+                        o.write("".join(block))
+                    block = None
+                elif block is not None:
+                    block.append(line)
+        count += n
+    print(f"wrote {count} Mermaid diagrams to {out_dir}")
+
+
 def title_of(path):
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -159,6 +261,8 @@ def build(out_dir, repo, branch):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true", help="check links, anchors and page names")
+    mode.add_argument("--mermaid", metavar="DIR", help="write every Mermaid block to DIR, one .mmd file each")
     mode.add_argument("--out", help="write the wiki pages to this directory (created if missing)")
     mode.add_argument("--push", action="store_true", help="clone the wiki, replace its pages, commit and push")
     ap.add_argument("--branch", default="main", help="branch source links point to (default main)")
@@ -166,6 +270,12 @@ def main():
 
     repo = github_repo()
 
+    if args.check:
+        check(repo, args.branch)
+        return
+    if args.mermaid:
+        extract_mermaid(args.mermaid)
+        return
     if args.out:
         os.makedirs(args.out, exist_ok=True)
         n = build(args.out, repo, args.branch)

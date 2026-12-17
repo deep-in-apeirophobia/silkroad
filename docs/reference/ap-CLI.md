@@ -42,6 +42,7 @@ Setting up a workstation is described in the
 | `ap artifact put <file\|-> [<key>]` | store a file | [Artifacts](../systems/Pages-and-Artifacts.md#artifacts) |
 | `ap artifact get <key> [-o PATH]`, `ls [<prefix>]`, `rm <key>` | fetch, list, delete | [Artifacts](../systems/Pages-and-Artifacts.md#artifacts) |
 | `ap deploy <name> --image REF --port N [flags]` | create or update a service and wait | [Services](../systems/Services.md) |
+| `ap deploy [-f ap.yaml] [--image REF]` | deploy the spec kept in the repository | [Services](../systems/Services.md#the-deploy-file) |
 | `ap status [<name>]` | service status | [Services](../systems/Services.md) |
 | `ap logs <name> [--tail N] [--since 10m] [--previous]` | service log | [Services](../systems/Services.md) |
 | `ap service rm <name>` | remove a service, keeping its volume, database and secrets | [Services](../systems/Services.md) |
@@ -52,7 +53,7 @@ Setting up a workstation is described in the
 
 `ap deploy` flags: `--size small|medium`, `--env K=V`, `--secret KEY`,
 `--volume SIZE`, `--database`, `--sleep`, `--metrics`, `--health-path P`,
-`--drop volume|database|secret:KEY`, `--timeout 3m`, `--no-wait`. The flags
+`--public-host HOST`, `--drop volume|database|secret:KEY`, `--timeout 3m`, `--no-wait`. The flags
 are the whole spec. Anything left out is reset, except that dropping a
 volume, database or secret must be named with `--drop`.
 
@@ -68,6 +69,7 @@ volume, database or secret must be named with `--drop`.
 | `ap secret set <service> <KEY>` (value on stdin or a prompt), `secret rm` | service secrets |
 | `ap protect\|unprotect <service>` | only default-branch images |
 | `ap service repo <service> <owner/name>` | record a protected service's source |
+| `ap expose <service> --host <host> --repo <owner/name>`, `ap unexpose <service>` | approve or withdraw a public host |
 | `ap service rm <name> --purge` | also delete the volume, database and secrets |
 
 ## Exit codes
