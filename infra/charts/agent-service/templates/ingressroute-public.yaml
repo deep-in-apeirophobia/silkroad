@@ -2,7 +2,7 @@
 https://<public_host>/ -> this Service at its root, nothing stripped. The host
 has the origin to itself, so cookies, storage and service workers are the
 service's own. Only Cloudflare may connect (TLSOption
-platform.cloudflare-origin-pull); the certificate is whatever Traefik has for
+platform-cloudflare-origin-pull); the certificate is whatever Traefik has for
 the host, else its default one (infra/README.md, "Public services").
 */ -}}
 {{- with .Values.public_host }}
@@ -33,5 +33,5 @@ spec:
           port: {{ include "svc.port" $ }}
   tls:
     options:
-      name: platform.cloudflare-origin-pull
+      name: platform-cloudflare-origin-pull
 {{- end }}
