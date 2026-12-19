@@ -13,7 +13,9 @@ git / gh ──> ap github ... ──> gateway ──> api.github.com
 
 - Only the identity `sa:agents-main:agent` gets tokens. `cluster-untrusted`,
   API keys and the admin key are refused.
-- Only repositories listed in `AP_GITHUB_APP_REPOSITORIES` are served.
+- Only repositories covered by `AP_GITHUB_APP_REPOSITORIES` are served: by
+  name, or every repository of an owner with `owner/*`. The services
+  repository is always refused.
 - A token covers one repository with write access to contents, pull requests
   and issues, and read access to checks and Actions (GitHub adds
   `metadata: read`). GitHub expires it after one hour.
@@ -45,8 +47,10 @@ accept the change.
 
 ## Install it
 
-Install the App once per owner (user or organization) and choose "Only select
-repositories". The installation ID is the number at the end of the
+Install the App once per owner (user or organization). Choose "Only select
+repositories" when you list repositories by name, or "All repositories" for
+an `owner/*` entry, so that repositories created later are covered too. The
+installation ID is the number at the end of the
 installation's settings URL:
 
 - user: `https://github.com/settings/installations/<id>`
@@ -84,15 +88,19 @@ check compares names: after renaming that repository, update
 |---|---|
 | `AP_GITHUB_APP_ID` | the App ID |
 | `AP_GITHUB_APP_PRIVATE_KEY` | content of the `.pem` file, with its line breaks (secret) |
-| `AP_GITHUB_APP_REPOSITORIES` | JSON object: `owner/repo` to installation ID |
+| `AP_GITHUB_APP_REPOSITORIES` | JSON object: `owner/repo` or `owner/*` to installation ID |
 
 ```json
-{"alice/website": 11111111, "alice/tools": 11111111, "acme/api": 22222222}
+{"alice/*": 11111111, "acme/api": 22222222}
 ```
 
-Repository names are matched without regard to case. Every repository is
-listed by name; there are no wildcards. After renaming or transferring a
-repository, update the list.
+Repository names are matched without regard to case. `owner/*` covers every
+repository of that owner, including ones created later; a repository listed
+by name uses its own entry. `*` stands only for the whole repository name:
+there are no other patterns. After renaming or transferring a repository
+listed by name, update the list.
+
+`AP_SERVICES_REPO` is refused even when an `owner/*` entry covers it.
 
 | Settings | Result |
 |---|---|
@@ -189,7 +197,9 @@ From the `cluster-untrusted` pod the first command must end with exit code 4.
 - **Rotate the key**: generate a second key on the App's page, update the
   Secret, restart the gateway, then delete the old key on GitHub.
 - **Remove a repository**: delete it from `AP_GITHUB_APP_REPOSITORIES` and
-  restart, and deselect it in the installation. Tokens already issued expire
+  restart, and deselect it in the installation. A repository covered by
+  `owner/*` can only be removed by deselecting it: switch the installation to
+  "Only select repositories", or replace `owner/*` with a list of names. Tokens already issued expire
   within the hour; deselecting it also cuts those off.
 - **Stop everything**: suspend the installation, or delete the App's keys.
   Deleting keys stops new tokens; suspending also blocks the existing ones.
@@ -197,6 +207,7 @@ From the `cluster-untrusted` pod the first command must end with exit code 4.
 ## What this does not protect against
 
 Any process running as the agent in `cluster-main` can ask for a token for
-every listed repository and use it for up to an hour. The scoping limits what
-one leaked token opens, not what a compromised agent can reach. List only the
-repositories agents work on.
+every covered repository and use it for up to an hour. The scoping limits what
+one leaked token opens, not what a compromised agent can reach. With `owner/*`
+that is every repository of the owner, private ones and ones created later
+included; list repositories by name to keep it smaller.

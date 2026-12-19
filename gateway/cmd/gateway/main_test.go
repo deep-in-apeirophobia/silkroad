@@ -112,8 +112,13 @@ func TestGitHubAppConfig(t *testing.T) {
 		}
 	}
 	got, err := githubAppConfig(config{githubAppID: "7", githubAppKey: key, githubAppRepos: repos, servicesRepo: "alice/services"}, log)
-	if err != nil || got.App == nil || got.Installations["bob/two"] != 2 {
+	if err != nil || got.App == nil || got.Installations["bob/two"] != 2 || !got.Excluded["alice/services"] {
 		t.Fatalf("full: %+v %v", got, err)
+	}
+	// An owner/* entry may cover the services repository; it is excluded.
+	got, err = githubAppConfig(config{githubAppID: "7", githubAppKey: key, githubAppRepos: `{"alice/*": 1}`, servicesRepo: "Alice/Services"}, log)
+	if err != nil || got.Installations["alice/*"] != 1 || !got.Excluded["alice/services"] {
+		t.Fatalf("owner/*: %+v %v", got, err)
 	}
 	if got, err := githubAppConfig(config{githubAppID: "7", githubAppKey: key}, log); err != nil || len(got.Installations) != 0 {
 		t.Fatalf("no repositories: %+v %v", got, err)

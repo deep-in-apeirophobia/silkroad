@@ -573,8 +573,13 @@ func githubAppConfig(cfg config, log *slog.Logger) (server.GitHubConfig, error) 
 		return out, errors.New("AP_GITHUB_APP_ID and AP_GITHUB_APP_PRIVATE_KEY must be set together")
 	}
 	// A push to the services repository deploys without the gateway's checks.
+	// Listing it by name is a mistake; an owner/* entry that covers it is
+	// fine, and the repository is refused at request time.
 	if _, ok := repos[strings.ToLower(cfg.servicesRepo)]; ok {
 		return out, errors.New("AP_GITHUB_APP_REPOSITORIES must not list AP_SERVICES_REPO: only the gateway writes to it")
+	}
+	if cfg.servicesRepo != "" {
+		out.Excluded = map[string]bool{strings.ToLower(cfg.servicesRepo): true}
 	}
 	app, err := github.NewApp("", cfg.githubAppID, cfg.githubAppKey)
 	if err != nil {

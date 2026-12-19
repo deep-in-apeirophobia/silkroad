@@ -128,8 +128,8 @@ func TestNewApp(t *testing.T) {
 }
 
 func TestParseInstallations(t *testing.T) {
-	got, err := github.ParseInstallations(`{"Alice/Repo": 1, "bob/repo": 2, "bob/x.y": 2}`)
-	if err != nil || !reflect.DeepEqual(got, map[string]int64{"alice/repo": 1, "bob/repo": 2, "bob/x.y": 2}) {
+	got, err := github.ParseInstallations(`{"Alice/Repo": 1, "bob/repo": 2, "bob/x.y": 2, "Carol/*": 3}`)
+	if err != nil || !reflect.DeepEqual(got, map[string]int64{"alice/repo": 1, "bob/repo": 2, "bob/x.y": 2, "carol/*": 3}) {
 		t.Fatal(got, err)
 	}
 	if got, err := github.ParseInstallations(" "); err != nil || len(got) != 0 {
@@ -137,10 +137,22 @@ func TestParseInstallations(t *testing.T) {
 	}
 	for _, v := range []string{
 		`null`, `[]`, `alice/repo=1`, `{"alice/repo":"1"}`, `{"alice/repo":0}`, `{"alice/repo":1.5}`, `{"alice":1}`,
-		`{"alice/*":1}`, `{"alice/..":1}`, `{"alice/repo.git":1}`, `{"https://github.com/alice/repo":1}`, `{"a/r":1,"A/r":2}`, `{"a/r":1} x`,
+		`{"*/*":1}`, `{"/*":1}`, `{"alice/*x":1}`, `{"-alice/*":1}`, `{"a/*":1,"A/*":2}`, `{"alice/..":1}`, `{"alice/repo.git":1}`, `{"https://github.com/alice/repo":1}`, `{"a/r":1,"A/r":2}`, `{"a/r":1} x`,
 	} {
 		if got, err := github.ParseInstallations(v); err == nil {
 			t.Errorf("%s accepted: %v", v, got)
+		}
+	}
+}
+
+func TestInstallationFor(t *testing.T) {
+	m, err := github.ParseInstallations(`{"alice/one": 1, "alice/*": 2, "bob/two": 3}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for repo, want := range map[string]int64{"Alice/One": 1, "alice/other": 2, "ALICE/x.y": 2, "bob/two": 3, "bob/other": 0, "carol/one": 0, "alice": 0} {
+		if got, ok := github.InstallationFor(m, repo); got != want || ok != (want != 0) {
+			t.Errorf("%s: %d %v, want %d", repo, got, ok, want)
 		}
 	}
 }
