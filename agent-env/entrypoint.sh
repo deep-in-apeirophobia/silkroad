@@ -59,11 +59,15 @@ fi
 
 # Every start: install the image's skills where Claude Code and Codex load user
 # skills, replacing older copies so they always match the tools in this image.
+# The github skill only where git and gh get App tokens (AGENT_GITHUB_APP=1).
 for skills in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills" "$HOME/.agents/skills"; do
   mkdir -p "$skills"
-  rm -rf "$skills/ap" "$skills/nix"
+  rm -rf "$skills/ap" "$skills/nix" "$skills/github"
   cp -R /opt/agent-env/skills/ap "$skills/ap"
   cp -R /opt/agent-env/skills/nix "$skills/nix"
+  if [[ "${AGENT_GITHUB_APP:-}" == 1 ]]; then
+    cp -R /opt/agent-env/skills/github "$skills/github"
+  fi
 done
 
 # Git identity for agent commits, only if none is configured yet.

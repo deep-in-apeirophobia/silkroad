@@ -100,6 +100,7 @@ COPY --from=nix /opt/nix-seed /opt/nix-seed
 COPY agent-env/nix/nix.conf agent-env/nix/registry.json /etc/nix/
 COPY skill/ap /opt/agent-env/skills/ap
 COPY skill/nix /opt/agent-env/skills/nix
+COPY skill/github /opt/agent-env/skills/github
 COPY agent-env/entrypoint.sh agent-env/settings.json /opt/agent-env/
 RUN ln -s /opt/t3/t3 /usr/local/bin/t3 \
  && chmod 0755 /opt/agent-env/entrypoint.sh /usr/local/bin/gh \
