@@ -100,7 +100,10 @@ by name uses its own entry. `*` stands only for the whole repository name:
 there are no other patterns. After renaming or transferring a repository
 listed by name, update the list.
 
-`AP_SERVICES_REPO` is refused even when an `owner/*` entry covers it.
+`AP_SERVICES_REPO` is refused even when an `owner/*` entry covers it. With an
+`owner/*` entry and no `AP_SERVICES_REPO`, the gateway does not start: Flux
+follows the services repository either way, and the gateway could not tell
+which one to refuse.
 
 | Settings | Result |
 |---|---|

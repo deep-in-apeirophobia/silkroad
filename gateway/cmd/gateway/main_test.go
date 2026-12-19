@@ -129,6 +129,7 @@ func TestGitHubAppConfig(t *testing.T) {
 		"AP_GITHUB_APP_PRIVATE_KEY ":  {githubAppID: "7", githubAppKey: "garbage"},
 		"AP_GITHUB_APP_REPOSITORIES":  {githubAppID: "7", githubAppKey: key, githubAppRepos: "alice/one"},
 		"must not list AP_SERVICES_R": {githubAppID: "7", githubAppKey: key, githubAppRepos: repos, servicesRepo: "Alice/One"},
+		"needs AP_SERVICES_REPO":      {githubAppID: "7", githubAppKey: key, githubAppRepos: `{"alice/*": 1}`},
 	} {
 		if _, err := githubAppConfig(c, log); err == nil || !strings.Contains(err.Error(), strings.TrimSpace(want)) || strings.Contains(err.Error(), "garbage") {
 			t.Errorf("%s: err = %v", want, err)

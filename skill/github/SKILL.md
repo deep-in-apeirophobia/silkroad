@@ -68,7 +68,8 @@ below and leave the git credential settings as they are.
 
 | Error | Meaning | Do |
 |-------|---------|----|
-| `ap github` exit 4 `forbidden` | the repository is not covered by the gateway's list, or it is the services repository, or this environment gets no tokens (only cluster-main does) | stop; ask the owner to add `OWNER/REPO` to `AP_GITHUB_APP_REPOSITORIES` and install the App on it |
+| `ap github` exit 4 `forbidden`, message "is the services repository" | agents never get tokens for it; only the gateway writes to it | stop; use `ap deploy` instead. Do not ask for it to be added |
+| `ap github` exit 4 `forbidden`, any other message | the repository is not covered by the gateway's list, or this environment gets no tokens (only cluster-main does) | stop; ask the owner to add `OWNER/REPO` to `AP_GITHUB_APP_REPOSITORIES` and install the App on it |
 | exit 1 `github_unavailable` | no App on the gateway, or GitHub refused the App (not installed there, suspended, missing permission) | stop and tell the owner; retrying does not help |
 | exit 1 `unavailable` (503) | GitHub unreachable or rate limiting | retry in a few minutes |
 | "cannot tell which repository" | the call names no repository and there is no `origin` | add `--repo OWNER/REPO` or set `GH_REPO` |
