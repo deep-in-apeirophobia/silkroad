@@ -111,3 +111,45 @@ func TestGitHubTokenViewer(t *testing.T) {
 		t.Fatalf("%d %s", r.code, r.raw)
 	}
 }
+
+// An owner/* entry covers every repository of that owner except the excluded
+// services repository; an exact entry wins over it.
+func TestGitHubTokenOwnerWildcard(t *testing.T) {
+	app := &fakeGitHubApp{}
+	e := newEnv(t, func(c *Config) {
+		c.GitHub = GitHubConfig{App: app,
+			Installations: map[string]int64{"alice/*": 1, "alice/special": 9},
+			Excluded:      map[string]bool{"alice/services": true}}
+	})
+	e.reviewer.tokens["main"] = auth.ServiceAccount{Namespace: "agents-main", Name: "agent"}
+	ask := func(repo string) resp {
+		return e.do("POST", "/v1/github/token", "main", map[string]string{"repository": repo})
+	}
+	for _, repo := range []string{"alice/services", "Alice/Services", "alice/services.git", "Alice/Services.GIT", "bob/one"} {
+		if r := ask(repo); r.code != 403 || r.str("error", "code") != "forbidden" {
+			t.Errorf("%s: %d %s", repo, r.code, r.raw)
+		}
+	}
+	for _, repo := range []string{"alice/anything", "Alice/special"} {
+		if r := ask(repo); r.code != 200 {
+			t.Errorf("%s: %d %s", repo, r.code, r.raw)
+		}
+	}
+	if got := strings.Join(app.calls, " "); got != "alice/anything@1 Alice/special@9" {
+		t.Errorf("calls %s", got)
+	}
+}
+
+// The services repository gets its own message even when nothing covers it.
+func TestGitHubTokenExcludedUncovered(t *testing.T) {
+	app := &fakeGitHubApp{}
+	e := newEnv(t, func(c *Config) {
+		c.GitHub = GitHubConfig{App: app, Installations: map[string]int64{"alice/one": 1},
+			Excluded: map[string]bool{"bob/services": true}}
+	})
+	e.reviewer.tokens["main"] = auth.ServiceAccount{Namespace: "agents-main", Name: "agent"}
+	r := e.do("POST", "/v1/github/token", "main", map[string]string{"repository": "Bob/Services"})
+	if r.code != 403 || !strings.Contains(r.raw, "services repository") || strings.Contains(r.raw, "AP_GITHUB_APP_REPOSITORIES") || len(app.calls) != 0 {
+		t.Fatalf("%d %s", r.code, r.raw)
+	}
+}

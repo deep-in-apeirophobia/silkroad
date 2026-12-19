@@ -14,7 +14,8 @@ metadata:
 type: Opaque
 stringData:
   AP_GITHUB_APP_ID: "REPLACE_ME"
-  # {"owner/repo": installation id}. Never list AP_SERVICES_REPO.
+  # {"owner/repo": installation id}, or {"owner/*": id} for every repository
+  # of an owner (AP_SERVICES_REPO stays refused). Never list AP_SERVICES_REPO.
   AP_GITHUB_APP_REPOSITORIES: '{"REPLACE_ME_OWNER/REPLACE_ME_REPO": 12345678}'
   AP_GITHUB_APP_PRIVATE_KEY: |
     REPLACE_ME

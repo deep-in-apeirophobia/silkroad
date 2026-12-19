@@ -27,9 +27,14 @@ type GitHubConfig struct {
 	// App nil means the broker is off: token requests answer
 	// github_unavailable.
 	App GitHubTokens
-	// Installations maps a lowercase owner/name to the installation that
-	// covers it. A repository not listed is refused.
+	// Installations maps a lowercase owner/name, or owner/* for every
+	// repository of an owner, to the installation that covers it
+	// (github.ParseInstallations). A repository not covered is refused.
 	Installations map[string]int64
+	// Excluded lists lowercase owner/name repositories, without ".git", that
+	// are refused even when an owner/* entry covers them: the services
+	// repository.
+	Excluded map[string]bool
 }
 
 // handleGitHubToken answers POST /v1/github/token. The token appears in the
@@ -59,7 +64,15 @@ func (s *Server) handleGitHubToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "github_unavailable", "the GitHub App is not configured on this gateway", "")
 		return
 	}
-	installation, ok := s.cfg.GitHub.Installations[strings.ToLower(req.Repository)]
+	// Refused whether or not an entry covers it, so that the message never
+	// suggests listing it. Compared as Excluded is kept: lowercase, no ".git".
+	if s.cfg.GitHub.Excluded[strings.TrimSuffix(strings.ToLower(req.Repository), ".git")] {
+		s.mGitHubTokens.Inc("forbidden")
+		writeError(w, http.StatusForbidden, "forbidden",
+			fmt.Sprintf("repository %s is the services repository; only the gateway writes to it", req.Repository), "")
+		return
+	}
+	installation, ok := github.InstallationFor(s.cfg.GitHub.Installations, req.Repository)
 	if !ok {
 		s.mGitHubTokens.Inc("forbidden")
 		writeError(w, http.StatusForbidden, "forbidden",

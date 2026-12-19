@@ -108,7 +108,7 @@ rotate it, change the env var and restart. Keys created through
 | `AP_VIEWER_IDENTITIES` | none | comma-separated identity names that are `viewer`s, e.g. `sa:agent-platform:panel` |
 | `AP_GITHUB_APP_ID` | none | numeric GitHub App id; with the key, enables `POST /v1/github/token` (`docs/github-app.md`) |
 | `AP_GITHUB_APP_PRIVATE_KEY` | none | the App's private key, PEM (required with the id) |
-| `AP_GITHUB_APP_REPOSITORIES` | none | JSON object `{"owner/repo": <installation id>}`; a repository not listed is refused |
+| `AP_GITHUB_APP_REPOSITORIES` | none | JSON object `{"owner/repo": <installation id>}`; `"owner/*"` covers every repository of the owner except `AP_SERVICES_REPO`; a repository not covered is refused |
 
 Startup fails on invalid values: a malformed hash, an unknown provider, a
 default channel with no owner address, an S3 endpoint without keys or

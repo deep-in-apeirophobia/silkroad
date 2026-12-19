@@ -155,7 +155,8 @@ func permanent(err error) bool {
 }
 
 // ParseInstallations parses the JSON object {"owner/name": installation id}.
-// Keys come back lowercased, because GitHub names are case-insensitive.
+// A key "owner/*" covers every repository of that owner. Keys come back
+// lowercased, because GitHub names are case-insensitive.
 func ParseInstallations(v string) (map[string]int64, error) {
 	out := map[string]int64{}
 	if strings.TrimSpace(v) == "" {
@@ -163,11 +164,15 @@ func ParseInstallations(v string) (map[string]int64, error) {
 	}
 	var in map[string]int64
 	if err := json.Unmarshal([]byte(v), &in); err != nil || in == nil {
-		return nil, errors.New(`want a JSON object such as {"owner/name": 12345678}`)
+		return nil, errors.New(`want a JSON object such as {"owner/name": 12345678} or {"owner/*": 12345678}`)
 	}
 	for repo, id := range in {
-		if _, err := repoPath(repo); err != nil || strings.HasSuffix(strings.ToLower(repo), ".git") {
-			return nil, fmt.Errorf("%q must be owner/name", repo)
+		check := repo
+		if owner, ok := strings.CutSuffix(repo, "/*"); ok {
+			check = owner + "/x" // validates the owner part
+		}
+		if _, err := repoPath(check); err != nil || strings.HasSuffix(strings.ToLower(repo), ".git") {
+			return nil, fmt.Errorf("%q must be owner/name or owner/*", repo)
 		}
 		if id <= 0 {
 			return nil, fmt.Errorf("%s: the installation id must be a positive number", repo)
@@ -179,4 +184,20 @@ func ParseInstallations(v string) (map[string]int64, error) {
 		out[key] = id
 	}
 	return out, nil
+}
+
+// InstallationFor finds the installation that covers repo in a map from
+// ParseInstallations: the repository's own entry, or else its owner's
+// "owner/*" entry.
+func InstallationFor(installations map[string]int64, repo string) (int64, bool) {
+	repo = strings.ToLower(repo)
+	if id, ok := installations[repo]; ok {
+		return id, true
+	}
+	owner, _, ok := strings.Cut(repo, "/")
+	if !ok {
+		return 0, false
+	}
+	id, ok := installations[owner+"/*"]
+	return id, ok
 }

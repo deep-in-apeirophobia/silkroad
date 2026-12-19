@@ -112,8 +112,13 @@ func TestGitHubAppConfig(t *testing.T) {
 		}
 	}
 	got, err := githubAppConfig(config{githubAppID: "7", githubAppKey: key, githubAppRepos: repos, servicesRepo: "alice/services"}, log)
-	if err != nil || got.App == nil || got.Installations["bob/two"] != 2 {
+	if err != nil || got.App == nil || got.Installations["bob/two"] != 2 || !got.Excluded["alice/services"] {
 		t.Fatalf("full: %+v %v", got, err)
+	}
+	// An owner/* entry may cover the services repository; it is excluded.
+	got, err = githubAppConfig(config{githubAppID: "7", githubAppKey: key, githubAppRepos: `{"alice/*": 1}`, servicesRepo: "Alice/Services.git"}, log)
+	if err != nil || got.Installations["alice/*"] != 1 || !got.Excluded["alice/services"] {
+		t.Fatalf("owner/*: %+v %v", got, err)
 	}
 	if got, err := githubAppConfig(config{githubAppID: "7", githubAppKey: key}, log); err != nil || len(got.Installations) != 0 {
 		t.Fatalf("no repositories: %+v %v", got, err)
@@ -124,6 +129,7 @@ func TestGitHubAppConfig(t *testing.T) {
 		"AP_GITHUB_APP_PRIVATE_KEY ":  {githubAppID: "7", githubAppKey: "garbage"},
 		"AP_GITHUB_APP_REPOSITORIES":  {githubAppID: "7", githubAppKey: key, githubAppRepos: "alice/one"},
 		"must not list AP_SERVICES_R": {githubAppID: "7", githubAppKey: key, githubAppRepos: repos, servicesRepo: "Alice/One"},
+		"needs AP_SERVICES_REPO":      {githubAppID: "7", githubAppKey: key, githubAppRepos: `{"alice/*": 1}`},
 	} {
 		if _, err := githubAppConfig(c, log); err == nil || !strings.Contains(err.Error(), strings.TrimSpace(want)) || strings.Contains(err.Error(), "garbage") {
 			t.Errorf("%s: err = %v", want, err)
