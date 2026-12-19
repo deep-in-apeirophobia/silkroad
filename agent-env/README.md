@@ -105,7 +105,9 @@ On every start:
    `/data/t3/userdata/settings.json` (worktree cleanup rules). Changes made
    later in T3 are kept.
 4. Copies the `ap` and `nix` skills to `$HOME/.claude/skills/` (Claude Code)
-   and `$HOME/.agents/skills/` (Codex), replacing older copies.
+   and `$HOME/.agents/skills/` (Codex), replacing older copies. With
+   `AGENT_GITHUB_APP=1` it copies the `github` skill as well, and removes it
+   otherwise.
 5. Copies the Nix release from the image to `/nix` if that version is not
    there yet. Without a writable volume at `/nix` it says so and goes on.
 6. Sets a git identity (`<label> agent`, `agent@<label>.invalid`) if none is

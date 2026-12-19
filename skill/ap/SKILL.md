@@ -287,6 +287,10 @@ name and grants. The `ap identity`, `ap grant`, `ap secret set|rm`, `ap protect`
 `ap unprotect`, `ap expose`, `ap unexpose`, `ap service repo` and `ap service rm --purge` commands are owner
 commands; running them with your credentials fails with exit 4.
 
+In cluster-main, `git` and `gh` call `ap github` for their GitHub tokens by
+themselves. For pull requests, comments and an `ap github` refusal, use the
+`github` skill.
+
 ## Exit codes
 
 | Exit | Meaning | What to do |

@@ -125,7 +125,9 @@ Both run the same image. Differences are configuration only.
   `<CLAUDE_CONFIG_DIR>/skills`"), and to `$HOME/.agents/skills/`, where
   Codex loads them. They are copied rather than baked in because
   `HOME` is on the volume; copying at every start keeps them in step with the
-  image.
+  image. With `AGENT_GITHUB_APP=1` (cluster-main) the `github` skill is
+  copied too: pull requests, comments and their errors through the App
+  (`docs/github-app.md`). Elsewhere it is removed.
 
 ## Nix
 

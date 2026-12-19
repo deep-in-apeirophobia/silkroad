@@ -127,6 +127,9 @@ the gateway after a change.
 - **T3's own GitHub features** (its pull request views, for example) are not
   signed in on `cluster-main`. T3 keeps one credential for all of GitHub, and
   these tokens cover one repository. Agents' own `git` and `gh` calls work.
+- **The `github` skill** (`skill/github/`) tells agents this: use `gh` for
+  pull requests, comments and reviews, and what each refusal means. The
+  entrypoint installs it only with `AGENT_GITHUB_APP=1`.
 
 Outside the image, `GH_TOKEN="$(ap github token OWNER/REPO)" gh ...` does the
 same for one call. Do not export a token for a whole session.
