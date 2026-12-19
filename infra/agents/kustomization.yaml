@@ -11,3 +11,6 @@ resources:
   # agent-platform, so it is not part of the cluster-untrusted overlay (whose
   # namespace transformer would move it into the namespace it acts on).
   - untrusted-recycle
+  # Hourly check that keeps cluster-main's Claude and Codex 5-hour usage
+  # windows started. Same layout as untrusted-recycle, for the same reason.
+  - main-keepalive

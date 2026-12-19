@@ -1,0 +1,88 @@
+# Keeps the 5-hour usage windows of cluster-main's Claude and Codex logins
+# started: sends "respond with one word" to Claude (haiku) and Codex
+# (gpt-6-luna) from inside agents-main/t3-0 (keepalive.sh).
+#
+# Fires hourly; keepalive.sh pings each provider only when its last successful
+# ping is 5 hours old, and retries the next hour after a failure. (A plain
+# "0 */5 * * *" would leave a 4-hour gap at midnight.) The pod is not
+# restarted and running agent tasks are not touched.
+#
+# Run it now (the 5-hour gate still applies; delete the stamps under
+# /data/home/.local/state/keepalive in t3-0 to force a ping):
+#   kubectl -n agent-platform create job --from=cronjob/main-keepalive main-keepalive-manual
+#   kubectl -n agent-platform logs -f job/main-keepalive-manual
+#   kubectl -n agent-platform delete job main-keepalive-manual
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: main-keepalive
+  namespace: agent-platform
+  labels:
+    app.kubernetes.io/name: main-keepalive
+spec:
+  # Set to true to stop the pings.
+  suspend: false
+  schedule: "0 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # The next hourly run is the retry.
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: main-keepalive
+        spec:
+          restartPolicy: Never
+          serviceAccountName: main-keepalive
+          # Needed: kubectl uses this token for the exec.
+          automountServiceAccountToken: true
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: keepalive
+              image: docker.io/alpine/kubectl:1.36.4@sha256:a2cd8ee034cbe04d651e565b3373299b31921de5c2af86490559e21b3e197808
+              imagePullPolicy: IfNotPresent
+              command:
+                - /bin/sh
+                - -c
+                - exec kubectl exec -i -n agents-main t3-0 -c t3 -- sh -s </scripts/keepalive.sh
+              env:
+                # kubectl writes its discovery cache under $HOME.
+                - name: HOME
+                  value: /tmp
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 64Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: scripts
+              configMap:
+                name: main-keepalive-script
+            - name: tmp
+              emptyDir:
+                sizeLimit: 16Mi

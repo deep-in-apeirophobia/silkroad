@@ -1,0 +1,50 @@
+# The keepalive Job runs keepalive.sh inside pod agents-main/t3-0 with
+# `kubectl exec`. That needs:
+#
+#   - get on pod t3-0, and create on its pods/exec subresource, by name.
+#
+# Exec into t3-0 is full control of cluster-main: whoever holds this token can
+# run any command there, with the owner's GitHub key and model logins. So the
+# ServiceAccount lives in agent-platform, next to untrusted-recycler, and no
+# pod in an agents-* namespace can run with it. It cannot exec into any other
+# pod, or touch the StatefulSet, the volume or any Secret through the API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: main-keepalive
+  namespace: agent-platform
+  labels:
+    app.kubernetes.io/name: main-keepalive
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: t3-keepalive
+  namespace: agents-main
+  labels:
+    app.kubernetes.io/name: main-keepalive
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    resourceNames: ["t3-0"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    resourceNames: ["t3-0"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: t3-keepalive
+  namespace: agents-main
+  labels:
+    app.kubernetes.io/name: main-keepalive
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: t3-keepalive
+subjects:
+  - kind: ServiceAccount
+    name: main-keepalive
+    namespace: agent-platform

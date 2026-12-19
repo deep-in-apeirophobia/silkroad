@@ -43,6 +43,7 @@ infra/
   agents/cluster-main/               namespace agents-main, environment.yaml, secret templates
   agents/cluster-untrusted/          namespace agents-untrusted, environment.yaml, secret template
   agents/untrusted-recycle/          weekly recreation: CronJob, minimal Role, recycle.sh
+  agents/main-keepalive/             hourly CronJob, exec Role, keepalive.sh (usage windows)
   examples/gateway-client-pod.yaml   projected-token pod spec for gateway callers
   scripts/validate.sh                offline render + schema checks
   scripts/garage-credentials.sh      prints fresh Garage credentials for sops
@@ -79,6 +80,7 @@ platform.
 | Ingress `t3-tailnet` (class `tailscale`) in each | `agents-*` | `https://t3-main.<tailnet>.ts.net`, `https://t3-untrusted.<tailnet>.ts.net` |
 | Tailnet proxies for the two T3 servers | `tailscale` | ProxyClass `agent-env`, which labels them `agent-platform/tailnet-proxy=agent-env` |
 | `untrusted-recycle` CronJob | `agent-platform` | Mondays 04:00 UTC: scale `agents-untrusted/t3` to 0 and back, which wipes `/data` |
+| `main-keepalive` CronJob | `agent-platform` | hourly: `kubectl exec` into `agents-main/t3-0`, ping Claude (haiku) and Codex (gpt-6-luna) once every 5 hours each |
 
 Only `pages-public` serves public page links. Its Traefik route uses
 `websecure` on port 443. See the OWNER steps under "This deployment: france01".
@@ -271,6 +273,21 @@ device uses it at least once every 30 days.
 `agents/kustomization.yaml`). That keeps the pairing, and also keeps
 everything hostile content has left on the volume.
 
+**Keepalive of cluster-main's usage windows.** `agents/main-keepalive/`.
+Claude and Codex subscriptions meter use in 5-hour windows that start at the
+first request. A CronJob in `agent-platform` fires hourly and streams
+`keepalive.sh` into `agents-main/t3-0` over `kubectl exec`; the script sends
+"respond with one word" to Claude (`--model haiku`) and Codex
+(`-m gpt-6-luna`) when that provider's last successful ping, stamped under
+`/data/home/.local/state/keepalive`, is 5 hours old. A failed ping (usage
+limit, network) is retried the next hour. The CLIs run in t3-0 because that
+is where the logins are: Codex rotates the refresh token in
+`/data/home/.codex/auth.json`, so a second copy would break one of them. The
+cost is that ServiceAccount `main-keepalive` may `create` `pods/exec` on
+`t3-0` (and `get` it), which is full control of cluster-main; it lives in
+`agent-platform` so no agent pod can use it. **Stop it** with `suspend: true`
+in `agents/main-keepalive/cronjob.yaml`.
+
 **What NetworkPolicy and this pod spec do not close** (review against the
 threat of hostile content in `cluster-untrusted`):
 
@@ -378,6 +395,7 @@ Platform pods (limits set here; the rest are upstream defaults):
 | ProxyClass `agent-env` proxies, t3-main and t3-untrusted (step 3) | 2 × 32Mi | 2 × 128Mi |
 | ProxyClass `observability` proxy, the metrics and logs UIs | 32Mi | 128Mi |
 | untrusted-recycle Job (weekly, a minute) | 16Mi | 32Mi |
+| main-keepalive Job (hourly, seconds; the CLIs run inside t3-0) | 32Mi | 64Mi |
 
 Expected use at rest is around 1.4–1.8 GiB including the k3s server itself.
 
