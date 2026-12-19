@@ -31,8 +31,9 @@ type GitHubConfig struct {
 	// repository of an owner, to the installation that covers it
 	// (github.ParseInstallations). A repository not covered is refused.
 	Installations map[string]int64
-	// Excluded lists lowercase owner/name repositories that are refused even
-	// when an owner/* entry covers them: the services repository.
+	// Excluded lists lowercase owner/name repositories, without ".git", that
+	// are refused even when an owner/* entry covers them: the services
+	// repository.
 	Excluded map[string]bool
 }
 
@@ -64,8 +65,8 @@ func (s *Server) handleGitHubToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Refused whether or not an entry covers it, so that the message never
-	// suggests listing it.
-	if s.cfg.GitHub.Excluded[strings.ToLower(req.Repository)] {
+	// suggests listing it. Compared as Excluded is kept: lowercase, no ".git".
+	if s.cfg.GitHub.Excluded[strings.TrimSuffix(strings.ToLower(req.Repository), ".git")] {
 		s.mGitHubTokens.Inc("forbidden")
 		writeError(w, http.StatusForbidden, "forbidden",
 			fmt.Sprintf("repository %s is the services repository; only the gateway writes to it", req.Repository), "")

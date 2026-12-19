@@ -125,7 +125,7 @@ func TestGitHubTokenOwnerWildcard(t *testing.T) {
 	ask := func(repo string) resp {
 		return e.do("POST", "/v1/github/token", "main", map[string]string{"repository": repo})
 	}
-	for _, repo := range []string{"alice/services", "Alice/Services", "bob/one"} {
+	for _, repo := range []string{"alice/services", "Alice/Services", "alice/services.git", "Alice/Services.GIT", "bob/one"} {
 		if r := ask(repo); r.code != 403 || r.str("error", "code") != "forbidden" {
 			t.Errorf("%s: %d %s", repo, r.code, r.raw)
 		}
