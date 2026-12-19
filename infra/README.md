@@ -1313,7 +1313,7 @@ in place it stays not Ready, and nothing else is affected.
    flux get kustomizations agents --watch
    kubectl -n agents-main get pods,pvc,svc,ingress,networkpolicies
    kubectl -n agents-untrusted get pods,pvc,svc,ingress,networkpolicies
-   kubectl -n agent-platform get cronjob untrusted-recycle
+   kubectl -n agent-platform get cronjob untrusted-recycle main-keepalive
    ```
 
    Both `t3-0` pods should be `Running` and `1/1` Ready. Then check the
