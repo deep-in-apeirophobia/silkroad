@@ -10,9 +10,10 @@ token from the gateway (`ap github token`) that covers **one repository** for
 one hour. Run commands as usual. Leave `gh auth` and `GH_TOKEN` alone, and
 never print, save or export a token.
 
-Use `gh` for all pull request and issue work. T3's own pull request tools
-and views have no GitHub sign-in here, so they fail. When the T3 instructions
-say to use them, use the `gh` command below instead.
+Create, comment on, review and merge pull requests with `gh`. T3 keeps one
+GitHub sign-in for all repositories and has none here, so its pull request
+views stay empty. When a T3 pull request tool fails to sign in, do the same
+step with `gh`, then link the pull request in T3 as its instructions say.
 
 ## Which repository a call is for
 
@@ -21,7 +22,7 @@ The token is for the repository the call names. `gh` takes it from, in order:
 `https://github.com/OWNER/REPO/...` URL among the arguments, `GH_REPO`, the
 `origin` remote. Inside a clone of the repository no flag is needed. Outside
 one, pass `--repo OWNER/REPO`, or set `GH_REPO=OWNER/REPO` for commands
-without that flag (`gh auth status`). Writing to any other repository, a
+without that flag (`gh api graphql`). Writing to any other repository, a
 fork included, is refused.
 
 Clone with `https://github.com/OWNER/REPO.git`.
@@ -32,7 +33,7 @@ Clone with `https://github.com/OWNER/REPO.git`.
 git push -u origin my-branch
 gh pr create --base main --title "..." --body-file body.md
 gh pr comment 12 --body "..."                         # conversation comment
-gh pr review 12 --comment --body "..."                # or --approve, --request-changes
+gh pr review 12 --comment --body "..."                # see below for --approve
 gh api repos/OWNER/REPO/pulls/12/comments \
   -f body="..." -f commit_id="$(git rev-parse HEAD)" -f path=src/x.go -F line=40 -f side=RIGHT
 gh issue create --title "..." --body "..."; gh issue comment 7 --body "..."
@@ -43,6 +44,9 @@ gh pr merge 12 --squash
 - Push branches to the repository itself, not to a fork.
 - Pull requests, comments and reviews are posted by the App's bot account,
   not by the owner. Commits carry the git identity of this environment.
+- Every agent here is that same bot, and GitHub refuses `--approve` and
+  `--request-changes` on a pull request the bot opened. Review those with
+  `--comment`.
 - Expect the default branch to reject direct pushes. Open a pull request,
   and merge it only when asked to.
 
@@ -56,6 +60,11 @@ gh pr merge 12 --squash
 - Change repository settings, secrets, branch rules or webhooks.
 
 ## When a call is refused
+
+`gh` exits with the code of `ap github`. A refused `git push` or `git fetch`
+exits 128 with `fatal: could not read Username ... terminal prompts
+disabled`; the reason is the `ap:` line just above it. Match that line
+below and leave the git credential settings as they are.
 
 | Error | Meaning | Do |
 |-------|---------|----|
