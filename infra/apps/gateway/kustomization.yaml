@@ -26,4 +26,4 @@ images:
   # digest with `digest:`.
   - name: gateway
     newName: ghcr.io/deep-in-apeirophobia/silkroad-gateway
-    newTag: 75119192bc5fed714c46f3cb8fd65985955814ac
+    newTag: 3537daec23133eb1de954a80db131b01040058b4
