@@ -63,13 +63,15 @@ func (s *Server) handleGitHubToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "github_unavailable", "the GitHub App is not configured on this gateway", "")
 		return
 	}
-	installation, ok := github.InstallationFor(s.cfg.GitHub.Installations, req.Repository)
-	if ok && s.cfg.GitHub.Excluded[strings.ToLower(req.Repository)] {
+	// Refused whether or not an entry covers it, so that the message never
+	// suggests listing it.
+	if s.cfg.GitHub.Excluded[strings.ToLower(req.Repository)] {
 		s.mGitHubTokens.Inc("forbidden")
 		writeError(w, http.StatusForbidden, "forbidden",
 			fmt.Sprintf("repository %s is the services repository; only the gateway writes to it", req.Repository), "")
 		return
 	}
+	installation, ok := github.InstallationFor(s.cfg.GitHub.Installations, req.Repository)
 	if !ok {
 		s.mGitHubTokens.Inc("forbidden")
 		writeError(w, http.StatusForbidden, "forbidden",

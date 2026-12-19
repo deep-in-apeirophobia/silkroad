@@ -139,3 +139,17 @@ func TestGitHubTokenOwnerWildcard(t *testing.T) {
 		t.Errorf("calls %s", got)
 	}
 }
+
+// The services repository gets its own message even when nothing covers it.
+func TestGitHubTokenExcludedUncovered(t *testing.T) {
+	app := &fakeGitHubApp{}
+	e := newEnv(t, func(c *Config) {
+		c.GitHub = GitHubConfig{App: app, Installations: map[string]int64{"alice/one": 1},
+			Excluded: map[string]bool{"bob/services": true}}
+	})
+	e.reviewer.tokens["main"] = auth.ServiceAccount{Namespace: "agents-main", Name: "agent"}
+	r := e.do("POST", "/v1/github/token", "main", map[string]string{"repository": "Bob/Services"})
+	if r.code != 403 || !strings.Contains(r.raw, "services repository") || strings.Contains(r.raw, "AP_GITHUB_APP_REPOSITORIES") || len(app.calls) != 0 {
+		t.Fatalf("%d %s", r.code, r.raw)
+	}
+}

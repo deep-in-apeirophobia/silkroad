@@ -116,7 +116,7 @@ func TestGitHubAppConfig(t *testing.T) {
 		t.Fatalf("full: %+v %v", got, err)
 	}
 	// An owner/* entry may cover the services repository; it is excluded.
-	got, err = githubAppConfig(config{githubAppID: "7", githubAppKey: key, githubAppRepos: `{"alice/*": 1}`, servicesRepo: "Alice/Services"}, log)
+	got, err = githubAppConfig(config{githubAppID: "7", githubAppKey: key, githubAppRepos: `{"alice/*": 1}`, servicesRepo: "Alice/Services.git"}, log)
 	if err != nil || got.Installations["alice/*"] != 1 || !got.Excluded["alice/services"] {
 		t.Fatalf("owner/*: %+v %v", got, err)
 	}

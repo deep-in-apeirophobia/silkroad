@@ -575,7 +575,9 @@ func githubAppConfig(cfg config, log *slog.Logger) (server.GitHubConfig, error) 
 	// A push to the services repository deploys without the gateway's checks.
 	// Listing it by name is a mistake; an owner/* entry that covers it is
 	// fine, and the repository is refused at request time.
-	if _, ok := repos[strings.ToLower(cfg.servicesRepo)]; ok {
+	// The services name is compared without ".git", as GitHub names it.
+	services := strings.TrimSuffix(strings.ToLower(cfg.servicesRepo), ".git")
+	if _, ok := repos[services]; ok {
 		return out, errors.New("AP_GITHUB_APP_REPOSITORIES must not list AP_SERVICES_REPO: only the gateway writes to it")
 	}
 	// Flux follows the services repository whether or not the gateway knows
@@ -587,7 +589,7 @@ func githubAppConfig(cfg config, log *slog.Logger) (server.GitHubConfig, error) 
 			}
 		}
 	} else {
-		out.Excluded = map[string]bool{strings.ToLower(cfg.servicesRepo): true}
+		out.Excluded = map[string]bool{services: true}
 	}
 	app, err := github.NewApp("", cfg.githubAppID, cfg.githubAppKey)
 	if err != nil {
