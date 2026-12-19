@@ -1,0 +1,20 @@
+# Hourly keepalive of cluster-main's Claude and Codex 5-hour usage windows
+# (cronjob.yaml). No `namespace:` here on purpose: the CronJob and its
+# ServiceAccount live in agent-platform, the Role and RoleBinding in
+# agents-main, and a namespace transformer would move them all.
+#
+# To stop it: set `suspend: true` in cronjob.yaml (or remove
+# "- main-keepalive" from ../kustomization.yaml; Flux prunes it).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - rbac.yaml
+  - cronjob.yaml
+configMapGenerator:
+  - name: main-keepalive-script
+    namespace: agent-platform
+    files:
+      - keepalive.sh
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: agent-platform
