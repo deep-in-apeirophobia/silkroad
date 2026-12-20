@@ -2,8 +2,9 @@
 
 Agents in `cluster-main` clone, push and open pull requests with tokens from
 a GitHub App the owner controls. The gateway holds the App's private key and
-hands out a token for one repository at a time. No agent pod holds a
-long-lived GitHub credential.
+hands out a token for one repository at a time, or for every repository of
+an owner for T3 Code's own GitHub features. No agent pod holds a long-lived
+GitHub credential.
 
 ```
 git / gh ──> ap github ... ──> gateway ──> api.github.com
@@ -19,6 +20,9 @@ git / gh ──> ap github ... ──> gateway ──> api.github.com
 - A token covers one repository with write access to contents, pull requests
   and issues, and read access to checks and Actions (GitHub adds
   `metadata: read`). GitHub expires it after one hour.
+- An owner token has the same permissions on every repository of an owner
+  that an `owner/*` entry covers, minus the services repository. Only
+  `gh auth token` and `gh auth status` ask for one (T3 Code, below).
 - The gateway logs who got a token for which repository and when it expires,
   never the token. Neither the gateway nor `ap` stores tokens.
 
@@ -135,15 +139,24 @@ the gateway after a change.
   URL among the arguments, `GH_REPO`, or the `origin` remote, in that order,
   and stops with an error if there is none. For commands without `--repo`,
   such as `gh auth status`, set `GH_REPO=OWNER/REPO`.
-- **T3's own GitHub features** (its pull request views, for example) are not
-  signed in on `cluster-main`. T3 keeps one credential for all of GitHub, and
-  these tokens cover one repository. Agents' own `git` and `gh` calls work.
+- **T3's own GitHub features** (pull request views, push and open a pull
+  request, reviews) get their credential from `gh auth token --hostname
+  github.com`, run from T3's working directory, which is not a clone. T3
+  keeps that one token for every repository on github.com and asks again
+  every five minutes. With `AGENT_GITHUB_OWNER=OWNER` (set for `cluster-main`
+  in `infra/agents/cluster-main/environment.yaml`) the wrapper answers
+  `gh auth token` and `gh auth status` with an owner token, so T3 works for
+  every repository of that owner the gateway covers. Repositories of other
+  owners show no pull requests in T3, even ones listed by name; agents' own
+  `git` and `gh` calls still work for them. T3 shows the App's bot as the
+  signed-in account.
 - **The `github` skill** (`skill/github/`) tells agents this: use `gh` for
   pull requests, comments and reviews, and what each refusal means. The
   entrypoint installs it only with `AGENT_GITHUB_APP=1`.
 
 Outside the image, `GH_TOKEN="$(ap github token OWNER/REPO)" gh ...` does the
 same for one call. Do not export a token for a whole session.
+`ap github token --owner OWNER` prints an owner token.
 
 ### What gh can and cannot do
 
@@ -171,11 +184,24 @@ to `appPermissions` in `gateway/internal/github/app.go`, in that order.
 {"repository": "owner/repo", "token": "ghs_...", "expires_at": "2026-12-01T13:00:00Z"}
 ```
 
+With `{"owner": "owner"}` instead, the token covers every repository the
+installation of the `owner/*` entry reaches, except the services repository:
+
+```json
+{"owner": "owner", "repositories": ["owner/a", "owner/b"], "token": "ghs_...", "expires_at": "2026-12-01T13:00:00Z"}
+```
+
+GitHub can only leave a repository out of a token by listing the others, so
+the gateway first lists the installation's repositories with a
+metadata-only token it keeps to itself and revokes afterwards. An owner
+with only repositories listed by name gets `403`. GitHub puts at most 500
+repositories in one token; past that the answer is `github_unavailable`.
+
 Authentication and error shape are those of `docs/gateway-api.md`.
 
 | Answer | `ap` exit code | Meaning |
 |---|---|---|
-| `403 forbidden` | 4 | wrong identity, or the repository is not listed |
+| `403 forbidden` | 4 | wrong identity, the repository is not listed, or the owner has no `owner/*` entry |
 | `400 github_unavailable` | 1 | no App configured, or GitHub refused: wrong key, not installed there, suspended, missing permission, or an installation ID of another owner. Retrying does not help |
 | `400 invalid_request` | 1 | not an `owner/repo` name |
 | `503 unavailable` | 1 | GitHub is unreachable or rate limiting. Retry later |
@@ -194,6 +220,14 @@ git ls-remote https://github.com/alice/website.git
 ```
 
 From the `cluster-untrusted` pod the first command must end with exit code 4.
+For T3 Code, from `/data/repos` in the `cluster-main` pod:
+
+```sh
+gh auth status        # Logged in to github.com account <app>[bot] (GH_TOKEN)
+```
+
+T3 logs `GitHubNotSignedInError` in `/data/t3/userdata/logs/server.trace.ndjson`
+while it has no token.
 
 ## Rotate or revoke
 
@@ -214,3 +248,9 @@ every covered repository and use it for up to an hour. The scoping limits what
 one leaked token opens, not what a compromised agent can reach. With `owner/*`
 that is every repository of the owner, private ones and ones created later
 included; list repositories by name to keep it smaller.
+
+An `owner/*` entry also lets the agent ask for an owner token, and T3 holds
+one in memory. A leaked owner token opens every repository of the owner
+except the services repository, not one. Without `AGENT_GITHUB_OWNER` T3 asks
+for none, but the agent still can: remove the `owner/*` entry to rule owner
+tokens out.

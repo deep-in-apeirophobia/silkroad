@@ -15,6 +15,11 @@ spec:
             # gateway (docs/github-app.md).
             - name: AGENT_GITHUB_APP
               value: "1"
+            # T3 Code's own pull request views and actions use one token for
+            # every repository of this owner (docs/github-app.md). It needs
+            # the owner/* entry in AP_GITHUB_APP_REPOSITORIES.
+            - name: AGENT_GITHUB_OWNER
+              value: deep-in-apeirophobia
           volumeMounts:
             # git over SSH to github.com. Both are read-only for the agent.
             - name: github-ssh

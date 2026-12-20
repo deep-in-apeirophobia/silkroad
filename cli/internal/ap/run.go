@@ -82,6 +82,8 @@ Agent commands:
 
   ap github token <owner/repo>     print a GitHub token for one repository (contents
                                    and pull requests, 1 hour); do not save it
+  ap github token --owner <owner>  the same for every repository of an owner the
+                                   gateway covers with owner/* (what T3 Code uses)
   ap github credential <operation> git credential helper for https://github.com
                                    (needs credential.useHttpPath; see docs/github-app.md)
 

@@ -23,7 +23,8 @@ func TestGitHubToken(t *testing.T) {
 	if r := g.run(t, "", "github", "token", "alice/one", "--json"); decodeJSON(t, r.stdout)["expires_at"] != "2099-12-01T13:00:00Z" {
 		t.Errorf("json %+v", r)
 	}
-	for _, args := range [][]string{{}, {"alice"}, {"https://github.com/alice/one"}, {"alice/one", "x"}} {
+	for _, args := range [][]string{{}, {"alice"}, {"https://github.com/alice/one"}, {"alice/one", "x"},
+		{"--owner", "alice/one"}, {"--owner", "alice", "alice/one"}, {"--owner", "-x"}} {
 		if r := g.run(t, "", append([]string{"github", "token"}, args...)...); r.code != ExitUsage || r.stdout != "" {
 			t.Errorf("%v: %+v", args, r)
 		}
@@ -35,6 +36,18 @@ func TestGitHubToken(t *testing.T) {
 	g = newFakeGateway(t, map[string]response{"POST /v1/github/token": {200, `{"token":"a\nurl=https://evil.example"}`}})
 	if r := g.run(t, "", "github", "token", "alice/one"); r.code != ExitError || r.stdout != "" {
 		t.Errorf("token with a newline: %+v", r)
+	}
+}
+
+func TestGitHubOwnerToken(t *testing.T) {
+	g := newFakeGateway(t, map[string]response{"POST /v1/github/token": {200,
+		`{"owner":"alice","repositories":["alice/one","alice/two"],"token":"ghs_own","expires_at":"2099-12-01T13:00:00Z"}`}})
+	r := g.run(t, "", "github", "token", "--owner", "alice")
+	if r.code != ExitOK || r.stdout != "ghs_own\n" || r.stderr != "" {
+		t.Fatalf("%+v", r)
+	}
+	if req := g.only(); req.Body["owner"] != "alice" || req.Body["repository"] != nil {
+		t.Errorf("request %+v", req)
 	}
 }
 

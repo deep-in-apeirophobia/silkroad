@@ -191,6 +191,9 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
 - For API-only Claude, set just `ANTHROPIC_API_KEY` for Claude.
 - `AGENT_GITHUB_APP=1`: `cluster-main` only. `git` over HTTPS and `gh` get
   GitHub App tokens from the gateway (`docs/github-app.md`).
+- `AGENT_GITHUB_OWNER`: `cluster-main` only, with `AGENT_GITHUB_APP=1`. The
+  owner whose repositories T3 Code's own pull request views and actions
+  reach (`docs/github-app.md`).
 - Secret `agent-github-ssh`: `cluster-main` only. An SSH key mounted read-only
   for git with `git@github.com:` remotes; the client configuration and
   GitHub's host key are in `infra/agents/cluster-main/`. It acts as the

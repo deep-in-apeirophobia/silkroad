@@ -81,6 +81,7 @@ Then pair with it as below, using `http://127.0.0.1:3773` as the address.
 | `ANTHROPIC_API_KEY` | unset | Claude Code credential (Anthropic Console API key). Set this or the next one, from a Secret. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | unset | Claude Code credential (subscription token from `claude setup-token`). |
 | `AGENT_GITHUB_APP` | unset | `1` makes `git` (over HTTPS) and `gh` use GitHub App tokens from the gateway ([docs/github-app.md](../docs/github-app.md)). `cluster-main` only. |
+| `AGENT_GITHUB_OWNER` | unset | With `AGENT_GITHUB_APP=1`: `gh auth token` and `gh auth status` get a token for every repository of this owner, so that T3 Code's own GitHub features work for them. Needs an `owner/*` entry on the gateway. |
 | `AP_GATEWAY_URL` | `http://gateway.agent-platform.svc.cluster.local:8080` | Gateway for `ap`. Leave unset in the cluster. |
 | `AP_SA_TOKEN_FILE` | `/var/run/secrets/agent-platform/token` | ServiceAccount token `ap` presents. Leave unset in the cluster. |
 | `AP_API_KEY` | unset | API key for `ap` outside the cluster (local testing). |

@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -154,5 +156,131 @@ func TestInstallationFor(t *testing.T) {
 		if got, ok := github.InstallationFor(m, repo); got != want || ok != (want != 0) {
 			t.Errorf("%s: %d %v, want %d", repo, got, ok, want)
 		}
+	}
+}
+
+// ownerGitHub fakes the three calls OwnerToken makes: two access token
+// requests and the installation's repository list, which it pages.
+type ownerGitHub struct {
+	t        *testing.T
+	repos    []string // the installation's repositories
+	answer   func(names []string) string
+	requests []string
+	bodies   []map[string]any
+}
+
+func (g *ownerGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.requests = append(g.requests, r.Method+" "+r.URL.Path)
+	auth := r.Header.Get("Authorization")
+	switch {
+	case r.Method == "POST" && r.URL.Path == "/app/installations/42/access_tokens":
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		g.bodies = append(g.bodies, body)
+		if _, ok := body["repositories"]; !ok {
+			io.WriteString(w, `{"token":"ghs_list","expires_at":"2026-12-01T13:00:00Z"}`)
+			return
+		}
+		var names []string
+		for _, n := range body["repositories"].([]any) {
+			names = append(names, n.(string))
+		}
+		w.WriteHeader(201)
+		io.WriteString(w, g.answer(names))
+	case r.URL.Path == "/installation/repositories" && auth == "Bearer ghs_list":
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+		var list []map[string]string
+		for i := (page - 1) * per; i < page*per && i < len(g.repos); i++ {
+			list = append(list, map[string]string{"full_name": g.repos[i]})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"total_count": len(g.repos), "repositories": list})
+	case r.Method == "DELETE" && r.URL.Path == "/installation/token" && auth == "Bearer ghs_list":
+		w.WriteHeader(204)
+	default:
+		g.t.Errorf("unexpected %s %s (%s)", r.Method, r.URL.Path, auth)
+		w.WriteHeader(404)
+	}
+}
+
+// An answer that covers exactly the repositories asked for.
+func exactly(owner string) func([]string) string {
+	return func(names []string) string {
+		var rs []string
+		for _, n := range names {
+			rs = append(rs, `{"full_name":"`+owner+`/`+n+`"}`)
+		}
+		return `{"token":"ghs_owner","expires_at":"2026-12-01T13:00:00Z","repositories":[` + strings.Join(rs, ",") + `]}`
+	}
+}
+
+func TestAppOwnerToken(t *testing.T) {
+	_, keyPEM := testKey(t)
+	g := &ownerGitHub{t: t, answer: exactly("Alice")}
+	for i := 0; i < 150; i++ {
+		g.repos = append(g.repos, fmt.Sprintf("Alice/r%03d", i))
+	}
+	g.repos = append(g.repos, "Alice/Services")
+	srv := httptest.NewServer(g)
+	defer srv.Close()
+	app, err := github.NewApp(srv.URL, "7", keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	excluded := map[string]bool{"alice/services": true}
+
+	tok, err := app.OwnerToken(ctx, "alice", 42, excluded)
+	if err != nil || tok.Token != "ghs_owner" || len(tok.Repositories) != 150 || tok.Repositories[0] != "Alice/r000" || tok.ExpiresAt.Hour() != 13 {
+		t.Fatalf("%d repositories, %v", len(tok.Repositories), err)
+	}
+	for _, r := range tok.Repositories {
+		if strings.EqualFold(r, "alice/services") {
+			t.Fatal("services repository in the token")
+		}
+	}
+	want := []string{
+		"POST /app/installations/42/access_tokens",
+		"GET /installation/repositories", "GET /installation/repositories",
+		"POST /app/installations/42/access_tokens",
+		"DELETE /installation/token",
+	}
+	if !reflect.DeepEqual(g.requests, want) {
+		t.Errorf("requests %v", g.requests)
+	}
+	if !reflect.DeepEqual(g.bodies[0], map[string]any{"permissions": map[string]any{"metadata": "read"}}) {
+		t.Errorf("listing token request %v", g.bodies[0])
+	}
+	if p := g.bodies[1]["permissions"].(map[string]any); p["contents"] != "write" || p["pull_requests"] != "write" || len(p) != 5 {
+		t.Errorf("permissions %v", p)
+	}
+
+	for name, c := range map[string]struct {
+		repos  []string
+		answer func([]string) string
+	}{
+		"another owner's installation": {[]string{"alice/one", "mallory/two"}, exactly("alice")},
+		"nothing left":                 {[]string{"alice/services"}, exactly("alice")},
+		"answer covers everything": {[]string{"alice/one"}, func([]string) string {
+			return `{"token":"ghs_owner","expires_at":"2026-12-01T13:00:00Z"}`
+		}},
+		"answer covers another": {[]string{"alice/one"}, func([]string) string {
+			return `{"token":"ghs_owner","expires_at":"2026-12-01T13:00:00Z","repositories":[{"full_name":"alice/services"}]}`
+		}},
+		"answer covers more": {[]string{"alice/one"}, func([]string) string {
+			return `{"token":"ghs_owner","expires_at":"2026-12-01T13:00:00Z","repositories":[{"full_name":"alice/one"},{"full_name":"alice/services"}]}`
+		}},
+	} {
+		g.repos, g.answer, g.requests = c.repos, c.answer, nil
+		tok, err := app.OwnerToken(ctx, "alice", 42, excluded)
+		if !errors.Is(err, github.ErrRefused) || tok.Token != "" || strings.Contains(err.Error(), "ghs_") {
+			t.Errorf("%s: %+v %v", name, tok, err)
+		}
+		if g.requests[len(g.requests)-1] != "DELETE /installation/token" {
+			t.Errorf("%s: listing token not revoked: %v", name, g.requests)
+		}
+	}
+	if _, err := app.OwnerToken(ctx, "alice/x", 42, nil); err == nil {
+		t.Error("owner with a slash accepted")
 	}
 }
