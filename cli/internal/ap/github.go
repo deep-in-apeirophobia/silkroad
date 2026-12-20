@@ -10,7 +10,10 @@ import (
 	"time"
 )
 
-var githubRepo = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
+var (
+	githubRepo  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
+	githubOwner = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
+)
 
 type githubToken struct {
 	Repository string    `json:"repository"`
@@ -21,12 +24,16 @@ type githubToken struct {
 // fetchGitHubToken asks the gateway for a token limited to repo. Nothing is
 // written to disk: every call gets a new one.
 func (c *cmd) fetchGitHubToken(repo string) (githubToken, []byte, error) {
+	return c.requestGitHubToken(map[string]string{"repository": repo})
+}
+
+func (c *cmd) requestGitHubToken(body map[string]string) (githubToken, []byte, error) {
 	var t githubToken
 	cl, err := c.client()
 	if err != nil {
 		return t, nil, err
 	}
-	data, err := cl.DoJSON(http.MethodPost, "/v1/github/token", map[string]string{"repository": repo}, &t)
+	data, err := cl.DoJSON(http.MethodPost, "/v1/github/token", body, &t)
 	if err != nil {
 		return t, nil, err
 	}
@@ -37,19 +44,34 @@ func (c *cmd) fetchGitHubToken(repo string) (githubToken, []byte, error) {
 	return t, data, nil
 }
 
-// githubTokenCmd implements `ap github token OWNER/REPO`.
+// githubTokenCmd implements `ap github token OWNER/REPO` and
+// `ap github token --owner OWNER`.
 func (c *cmd) githubTokenCmd(args []string) error {
-	pos, err := c.parse(c.flags("github token"), args)
+	fs := c.flags("github token")
+	owner := fs.String("owner", "", "")
+	pos, err := c.parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if err := exactArgs("github token", pos, "owner/repo"); err != nil {
-		return err
+	body := map[string]string{}
+	if *owner != "" {
+		if len(pos) != 0 {
+			return usagef("usage: ap github token <owner/repo> | --owner <owner>")
+		}
+		if !githubOwner.MatchString(*owner) {
+			return usagef("%q is not a GitHub user or organization name", *owner)
+		}
+		body["owner"] = *owner
+	} else {
+		if len(pos) != 1 {
+			return usagef("usage: ap github token <owner/repo> | --owner <owner>")
+		}
+		if !githubRepo.MatchString(pos[0]) {
+			return usagef("%q is not a GitHub repository as owner/repo", pos[0])
+		}
+		body["repository"] = pos[0]
 	}
-	if !githubRepo.MatchString(pos[0]) {
-		return usagef("%q is not a GitHub repository as owner/repo", pos[0])
-	}
-	t, data, err := c.fetchGitHubToken(pos[0])
+	t, data, err := c.requestGitHubToken(body)
 	if err != nil {
 		return err
 	}

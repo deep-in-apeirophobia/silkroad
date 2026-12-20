@@ -10,10 +10,11 @@ token from the gateway (`ap github token`) that covers **one repository** for
 one hour. Run commands as usual. Leave `gh auth` and `GH_TOKEN` alone, and
 never print, save or export a token.
 
-Create, comment on, review and merge pull requests with `gh`. T3 keeps one
-GitHub sign-in for all repositories and has none here, so its pull request
-views stay empty. When a T3 pull request tool fails to sign in, do the same
-step with `gh`, then link the pull request in T3 as its instructions say.
+Create, comment on, review and merge pull requests with `gh`. T3's own pull
+request tools also work here, signed in as the same bot, but only for the
+repositories of the owner in `AGENT_GITHUB_OWNER`. When a T3 pull request
+tool fails to sign in (another owner's repository), do the same step with
+`gh`, then link the pull request in T3 as its instructions say.
 
 ## Which repository a call is for
 

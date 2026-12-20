@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -94,11 +95,49 @@ func (a *App) jwt() (string, error) {
 	return signed + "." + enc.EncodeToString(sig), nil
 }
 
-// InstallationToken is a token for one repository.
+// InstallationToken is a token for one repository, or for the repositories
+// of one owner.
 type InstallationToken struct {
-	Token      string
-	ExpiresAt  time.Time
-	Repository string // owner/name as GitHub spells it
+	Token     string
+	ExpiresAt time.Time
+	// Repository is owner/name as GitHub spells it (RepoToken only).
+	Repository string
+	// Repositories are the owner/name of every repository the token covers
+	// (OwnerToken only).
+	Repositories []string
+}
+
+// MaxOwnerRepositories is the most repositories GitHub puts in one token.
+const MaxOwnerRepositories = 500
+
+type accessToken struct {
+	Token        string    `json:"token"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	Repositories []struct {
+		FullName string `json:"full_name"`
+	} `json:"repositories"`
+}
+
+// accessToken asks GitHub for an installation token. A refusal that retrying
+// does not fix is ErrRefused.
+func (a *App) accessToken(ctx context.Context, installation int64, in map[string]any) (accessToken, error) {
+	var out accessToken
+	jwt, err := a.jwt()
+	if err != nil {
+		return out, err
+	}
+	c := &Client{BaseURL: a.BaseURL, Token: jwt, HTTP: a.HTTP}
+	path := "/app/installations/" + strconv.FormatInt(installation, 10) + "/access_tokens"
+	if err := c.do(ctx, "POST", path, nil, in, &out); err != nil {
+		if permanent(err) {
+			return accessToken{}, fmt.Errorf("%w: %w", ErrRefused, err)
+		}
+		return accessToken{}, err
+	}
+	if out.Token == "" || out.ExpiresAt.IsZero() {
+		return accessToken{}, errors.New("github: installation token answer has no token or expiry")
+	}
+	return out, nil
 }
 
 // RepoToken mints a token limited to repo and appPermissions, through the
@@ -108,24 +147,8 @@ func (a *App) RepoToken(ctx context.Context, repo string, installation int64) (I
 		return InstallationToken{}, err
 	}
 	_, name, _ := strings.Cut(repo, "/")
-	jwt, err := a.jwt()
+	out, err := a.accessToken(ctx, installation, map[string]any{"repositories": []string{name}, "permissions": appPermissions})
 	if err != nil {
-		return InstallationToken{}, err
-	}
-	var out struct {
-		Token        string    `json:"token"`
-		ExpiresAt    time.Time `json:"expires_at"`
-		Repositories []struct {
-			FullName string `json:"full_name"`
-		} `json:"repositories"`
-	}
-	c := &Client{BaseURL: a.BaseURL, Token: jwt, HTTP: a.HTTP}
-	in := map[string]any{"repositories": []string{name}, "permissions": appPermissions}
-	path := "/app/installations/" + strconv.FormatInt(installation, 10) + "/access_tokens"
-	if err := c.do(ctx, "POST", path, nil, in, &out); err != nil {
-		if permanent(err) {
-			return InstallationToken{}, fmt.Errorf("%w: %w", ErrRefused, err)
-		}
 		return InstallationToken{}, err
 	}
 	// GitHub takes the repository name without its owner. If the installation
@@ -135,10 +158,99 @@ func (a *App) RepoToken(ctx context.Context, repo string, installation int64) (I
 		return InstallationToken{}, fmt.Errorf("%w: installation %d did not answer with a token for %s alone; is it the installation of that owner?",
 			ErrRefused, installation, repo)
 	}
-	if out.Token == "" || out.ExpiresAt.IsZero() {
-		return InstallationToken{}, errors.New("github: installation token answer has no token or expiry")
-	}
 	return InstallationToken{Token: out.Token, ExpiresAt: out.ExpiresAt, Repository: out.Repositories[0].FullName}, nil
+}
+
+// OwnerToken mints a token with appPermissions for every repository of owner
+// that the installation covers, except those in excluded (lowercase
+// owner/name, no ".git"). GitHub expires it after one hour.
+//
+// GitHub can only leave a repository out of a token by listing the ones to
+// put in, so the gateway first lists the installation's repositories with a
+// metadata-only token that never leaves this function, then revokes it.
+func (a *App) OwnerToken(ctx context.Context, owner string, installation int64, excluded map[string]bool) (InstallationToken, error) {
+	if _, err := repoPath(owner + "/x"); err != nil {
+		return InstallationToken{}, fmt.Errorf("github: invalid owner %q", owner)
+	}
+	list, err := a.accessToken(ctx, installation, map[string]any{"permissions": map[string]string{"metadata": "read"}})
+	if err != nil {
+		return InstallationToken{}, err
+	}
+	lc := &Client{BaseURL: a.BaseURL, Token: list.Token, HTTP: a.HTTP}
+	defer func() {
+		// Best effort: it expires within the hour anyway.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_ = lc.do(ctx, "DELETE", "/installation/token", nil, nil, nil)
+	}()
+
+	var names, full []string
+	for page := 1; ; page++ {
+		var out struct {
+			TotalCount   int `json:"total_count"`
+			Repositories []struct {
+				FullName string `json:"full_name"`
+			} `json:"repositories"`
+		}
+		q := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(page)}}
+		if err := lc.do(ctx, "GET", "/installation/repositories", q, nil, &out); err != nil {
+			if permanent(err) {
+				return InstallationToken{}, fmt.Errorf("%w: %w", ErrRefused, err)
+			}
+			return InstallationToken{}, err
+		}
+		for _, r := range out.Repositories {
+			o, name, ok := strings.Cut(r.FullName, "/")
+			// An installation belongs to one account. Another owner here
+			// means the configured installation id is not this owner's.
+			if !ok || !strings.EqualFold(o, owner) {
+				return InstallationToken{}, fmt.Errorf("%w: installation %d covers %s; is it the installation of %s?",
+					ErrRefused, installation, r.FullName, owner)
+			}
+			if excluded[strings.ToLower(r.FullName)] {
+				continue
+			}
+			names, full = append(names, name), append(full, r.FullName)
+		}
+		if len(out.Repositories) < 100 || page*100 >= out.TotalCount {
+			break
+		}
+		if page*100 >= 2*MaxOwnerRepositories {
+			return InstallationToken{}, fmt.Errorf("%w: installation %d covers more than %d repositories", ErrRefused, installation, 2*MaxOwnerRepositories)
+		}
+	}
+	if len(names) == 0 {
+		return InstallationToken{}, fmt.Errorf("%w: installation %d covers no repository of %s that agents may use", ErrRefused, installation, owner)
+	}
+	if len(names) > MaxOwnerRepositories {
+		return InstallationToken{}, fmt.Errorf("%w: %s has %d repositories, more than the %d GitHub puts in one token",
+			ErrRefused, owner, len(names), MaxOwnerRepositories)
+	}
+
+	out, err := a.accessToken(ctx, installation, map[string]any{"repositories": names, "permissions": appPermissions})
+	if err != nil {
+		return InstallationToken{}, err
+	}
+	// Check that GitHub scoped the token to exactly the repositories asked
+	// for: an answer without a list would cover the excluded ones as well.
+	want := map[string]bool{}
+	for _, f := range full {
+		want[strings.ToLower(f)] = true
+	}
+	got := map[string]bool{}
+	for _, r := range out.Repositories {
+		got[strings.ToLower(r.FullName)] = true
+	}
+	if len(got) != len(want) {
+		return InstallationToken{}, fmt.Errorf("%w: installation %d answered with a token for %d repositories, asked for %d",
+			ErrRefused, installation, len(got), len(want))
+	}
+	for f := range got {
+		if !want[f] {
+			return InstallationToken{}, fmt.Errorf("%w: installation %d answered with a token that covers %s", ErrRefused, installation, f)
+		}
+	}
+	return InstallationToken{Token: out.Token, ExpiresAt: out.ExpiresAt, Repositories: full}, nil
 }
 
 // permanent reports whether a failed token request will fail again.

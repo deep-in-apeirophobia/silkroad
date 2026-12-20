@@ -1,6 +1,7 @@
 #!/bin/bash
 # `gh` in the agent environments. With AGENT_GITHUB_APP=1 (cluster-main) each
-# call runs with a fresh GitHub App token for the one repository it is about
+# call runs with a fresh GitHub App token for the one repository it is about,
+# and `gh auth token|status` with one for AGENT_GITHUB_OWNER's repositories
 # (docs/github-app.md). Otherwise, or with a token already set, it is plain gh.
 set -euo pipefail
 real=/opt/gh/gh
@@ -11,6 +12,15 @@ fi
 case ${1:-} in
   '' | help | version | completion | config | alias | --help | -h | --version) exec "$real" "$@" ;;
 esac
+
+# `gh auth token` and `gh auth status` are about github.com, not one
+# repository. T3 Code runs them from its working directory, which is no clone,
+# and uses the answer for every repository it shows. With AGENT_GITHUB_OWNER
+# they get a token for all of that owner's repositories the gateway covers.
+if [[ ${1:-} == auth && ${2:-} =~ ^(token|status)$ && -n ${AGENT_GITHUB_OWNER:-} ]]; then
+  token=$(ap github token --owner "$AGENT_GITHUB_OWNER") || exit
+  GH_TOKEN=$token exec "$real" "$@"
+fi
 
 # Accepts owner/repo, github.com/owner/repo, and https or SSH URLs, each with
 # an optional path after the repository. Prints nothing for anything else.

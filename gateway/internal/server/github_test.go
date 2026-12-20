@@ -27,6 +27,19 @@ func (f *fakeGitHubApp) RepoToken(_ context.Context, repo string, installation i
 	return github.InstallationToken{Token: "ghs_secret", Repository: repo, ExpiresAt: time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC)}, nil
 }
 
+func (f *fakeGitHubApp) OwnerToken(_ context.Context, owner string, installation int64, excluded map[string]bool) (github.InstallationToken, error) {
+	var ex []string
+	for r := range excluded {
+		ex = append(ex, r)
+	}
+	f.calls = append(f.calls, fmt.Sprintf("%s/*@%d-%s", owner, installation, strings.Join(ex, ",")))
+	if f.err != nil {
+		return github.InstallationToken{}, f.err
+	}
+	return github.InstallationToken{Token: "ghs_owner", Repositories: []string{owner + "/a", owner + "/b"},
+		ExpiresAt: time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC)}, nil
+}
+
 func TestGitHubToken(t *testing.T) {
 	app := &fakeGitHubApp{}
 	var logs bytes.Buffer
@@ -150,6 +163,77 @@ func TestGitHubTokenExcludedUncovered(t *testing.T) {
 	e.reviewer.tokens["main"] = auth.ServiceAccount{Namespace: "agents-main", Name: "agent"}
 	r := e.do("POST", "/v1/github/token", "main", map[string]string{"repository": "Bob/Services"})
 	if r.code != 403 || !strings.Contains(r.raw, "services repository") || strings.Contains(r.raw, "AP_GITHUB_APP_REPOSITORIES") || len(app.calls) != 0 {
+		t.Fatalf("%d %s", r.code, r.raw)
+	}
+}
+
+// {"owner": ...} needs an owner/* entry and hands the excluded repositories
+// to the App, which leaves them out of the token.
+func TestGitHubOwnerToken(t *testing.T) {
+	app := &fakeGitHubApp{}
+	var logs bytes.Buffer
+	e := newEnv(t, func(c *Config) {
+		c.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		c.GitHub = GitHubConfig{App: app,
+			Installations: map[string]int64{"alice/*": 1, "bob/one": 2},
+			Excluded:      map[string]bool{"alice/services": true}}
+	})
+	e.reviewer.tokens["main"] = auth.ServiceAccount{Namespace: "agents-main", Name: "agent"}
+	e.reviewer.tokens["untrusted"] = auth.ServiceAccount{Namespace: "agents-untrusted", Name: "agent"}
+	ask := func(token string, body map[string]string) resp {
+		return e.do("POST", "/v1/github/token", token, body)
+	}
+
+	if r := ask("untrusted", map[string]string{"owner": "alice"}); r.code != 403 {
+		t.Errorf("untrusted: %d %s", r.code, r.raw)
+	}
+	if r := ask(e.adminKey, map[string]string{"owner": "alice"}); r.code != 403 {
+		t.Errorf("admin: %d %s", r.code, r.raw)
+	}
+	// Repositories listed by name do not make an owner token.
+	for _, owner := range []string{"bob", "carol"} {
+		if r := ask("main", map[string]string{"owner": owner}); r.code != 403 || !strings.Contains(r.raw, owner+"/*") {
+			t.Errorf("%s: %d %s", owner, r.code, r.raw)
+		}
+	}
+	for _, body := range []map[string]string{
+		{"owner": "alice/x"}, {"owner": "-alice"}, {"owner": "*"}, {"owner": "alice", "repository": "alice/one"},
+	} {
+		if r := ask("main", body); r.code != 400 || r.str("error", "code") != "invalid_request" {
+			t.Errorf("%v: %d %s", body, r.code, r.raw)
+		}
+	}
+	if len(app.calls) != 0 {
+		t.Fatalf("refused requests reached GitHub: %v", app.calls)
+	}
+
+	r := ask("main", map[string]string{"owner": "Alice"})
+	if r.code != 200 || r.str("token") != "ghs_owner" || r.str("owner") != "Alice" || r.str("expires_at") != "2026-12-01T13:00:00Z" ||
+		!strings.Contains(r.raw, `"repositories":["Alice/a","Alice/b"]`) {
+		t.Fatalf("%d %s", r.code, r.raw)
+	}
+	if got := strings.Join(app.calls, " "); got != "Alice/*@1-alice/services" {
+		t.Errorf("calls %s", got)
+	}
+
+	app.err = fmt.Errorf("%w: detail", github.ErrRefused)
+	if r := ask("main", map[string]string{"owner": "alice"}); r.code != 400 || r.str("error", "code") != "github_unavailable" || strings.Contains(r.raw, "detail") {
+		t.Errorf("refused: %d %s", r.code, r.raw)
+	}
+	app.err = errors.New("timeout")
+	if r := ask("main", map[string]string{"owner": "alice"}); r.code != 503 {
+		t.Errorf("down: %d %s", r.code, r.raw)
+	}
+	if strings.Contains(logs.String(), "ghs_owner") || !strings.Contains(logs.String(), "repositories=2") {
+		t.Errorf("logs:\n%s", logs.String())
+	}
+}
+
+func TestGitHubOwnerTokenNotConfigured(t *testing.T) {
+	e := newEnv(t)
+	e.reviewer.tokens["main"] = auth.ServiceAccount{Namespace: "agents-main", Name: "agent"}
+	r := e.do("POST", "/v1/github/token", "main", map[string]string{"owner": "alice"})
+	if r.code != 400 || r.str("error", "code") != "github_unavailable" {
 		t.Fatalf("%d %s", r.code, r.raw)
 	}
 }
