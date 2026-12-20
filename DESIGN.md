@@ -113,7 +113,7 @@ agent-env/ image for the in-cluster T3 Code environments
 panel/     Go module: the read-only owner panel
 skill/     the agent skill that documents `ap`
 infra/     node bootstrap, Flux layout, charts and manifests
-docs/      contracts shared between components
+docs/      contracts shared between components, and the wiki (Home.md)
 flake.nix  builds `ap` and the gateway
 ```
 

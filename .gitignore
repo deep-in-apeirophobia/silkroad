@@ -1,2 +1,6 @@
 result
 result-*
+# Obsidian: share only the vault settings in docs/.obsidian/app.json.
+/.obsidian/
+docs/.obsidian/*
+!docs/.obsidian/app.json
