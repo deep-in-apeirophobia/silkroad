@@ -6,7 +6,8 @@ topic, and the answer comes back in Telegram. This file is the contract between
 `gateway/`, `cli/`, `agent-env/` and `infra/`. It extends
 `docs/gateway-api.md`; authentication and error shape are the same.
 
-Status: the gateway half (build step 1) is built, not deployed.
+Status: built and tested end to end without a real model, off by default and not
+deployed. "Telegram inbox" in `infra/README.md` turns it on.
 
 ## Decisions
 
@@ -181,7 +182,8 @@ not_found`; a call for the other kind of job is `400 invalid_request`. A lease
 that ran out still counts until the job is claimed again.
 
 - `POST /v1/inbox/jobs/{id}/heartbeat`: `200 {"lease_expires_at"}`, 2 more
-  minutes. The gateway also shows "typing" in the chat.
+  minutes. The gateway also shows "typing" in the chat, as it does when a `run`
+  job is claimed.
 - `POST /v1/inbox/jobs/{id}/route` with `{"conversation_id"}` or `{"title"}`:
   `200 {"id", "title"}`, the conversation. An ID of another person is `404
   not_found`. A title is cut to 60 characters.
@@ -330,6 +332,8 @@ person; the API would not have to change for that.
 - Shared pages are written by an agent acting on outside input and appear on the
   owner's share domain. The sandbox, the daily limit and `/shares` limit that
   risk; they do not remove it.
+- `deny` stops the replies, not a turn that is already running: the `t3` command
+  cannot interrupt one. It runs to its end in T3 and nobody is sent the result.
 - Delivery is at-least-once. A crash between sending to T3 and Telegram's answer
   can repeat a reply.
 - The weekly recreation interrupts running jobs. They restart in a new thread
@@ -342,7 +346,8 @@ person; the API would not have to change for that.
 2. **Runner:** `ap inbox` commands, `ap share --conversation`, entrypoint,
    infra settings, `ap` skill. Written against this file and a fake gateway.
 3. **End to end:** both together with a fake Telegram, a real T3 0.1.15 and a
-   stand-in `claude`, plus a review of 1 and 2.
+   stand-in `claude`, plus a review of 1 and 2. The test stays in
+   `gateway/internal/inboxe2e` (see `gateway/README.md`).
 
 Turning it on is the owner's step: set the model credential, deploy, set
 `AP_INBOX_IDENTITY` and `AP_INBOX=1`, then allow the first person.

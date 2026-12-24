@@ -210,6 +210,9 @@ func (s *Server) handleInboxClaim(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if claim != nil {
+			if claim.Job.Kind == store.JobRun {
+				s.inboxTyping(claim.Person.TelegramID) // the first heartbeat is 30 s away
+			}
 			writeJSON(w, http.StatusOK, inboxClaimJSON(claim))
 			return
 		}

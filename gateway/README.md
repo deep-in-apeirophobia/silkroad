@@ -273,6 +273,27 @@ also match `ghcr.io.evil.example`), or a malformed URL or viewer name.
 - Metrics: `ap_gateway_inbox_messages_total{result}`,
   `ap_gateway_inbox_jobs_total{kind,result}` and `ap_gateway_inbox_queued`.
 
+### End-to-end test of the inbox
+
+`internal/inboxe2e/run.sh` runs the gateway, the pages server, `agent-env`'s
+entrypoint with `ap inbox run`, and the pinned T3 Code release in one container
+without a network. Telegram, S3, the Kubernetes TokenReview and `claude` are
+fakes; `claude` has no model and answers with the `#tags` it was ever shown,
+which is how the test sees what each person's agent knows. It covers people and
+topics side by side, replies, `/new`, access requests, shares, pause, deny,
+killed processes and the weekly recreation, and takes about nine minutes because
+the 2-minute leases are real.
+
+```sh
+docker build -f agent-env/Dockerfile -t agent-env:dev .   # once, needs a network
+gateway/internal/inboxe2e/run.sh                          # AGENT_ENV_IMAGE names another image
+```
+
+Any `agent-env` image with the pinned T3 release will do: `ap` and the
+entrypoint come from the checkout. `go test ./...` skips this test, so CI does
+not run it. Run it after changes to the inbox and before a T3 or Claude Code
+update: the stand-in speaks the protocol T3 0.1.15 uses with Claude Code.
+
 ## Viewers
 
 A `viewer` (an API key created with `kind: viewer`, or a name in

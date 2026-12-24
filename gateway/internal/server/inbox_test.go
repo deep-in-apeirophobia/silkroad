@@ -229,7 +229,8 @@ func TestInboxConversation(t *testing.T) {
 
 	e.must(200, e.call(c, "heartbeat", nil))
 	e.srv.WaitBackground()
-	if !slices.Equal(e.tg.typing, []int64{sara}) {
+	// Shown when each of the two runs was claimed, and with the heartbeat.
+	if !slices.Equal(e.tg.typing, []int64{sara, sara, sara}) {
 		t.Fatal(e.tg.typing)
 	}
 	e.must(204, e.call(c, "thread", map[string]any{"thread_id": "mcp:1", "runner": "env1"}))
