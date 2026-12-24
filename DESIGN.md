@@ -29,7 +29,10 @@ records decisions already made. Do not reopen them; raise a question instead.
   tokens (verified with TokenReview) inside. No secrets mounted in-cluster.
 - Permissions: every identity may message only the owner by default. Wider
   recipients or channels are grants that only the owner's admin key can make.
-- Inbound: for deployed services only. Each service gets
+- Inbox: people the owner allows can message the bot, and an agent in
+  `cluster-untrusted` answers, one T3 thread per person and topic
+  ([docs/inbox.md](docs/inbox.md)).
+- Other inbound: for deployed services only. Each service gets
   `<service>@agents.<domain>` and optionally its own Telegram bot. The gateway
   holds provider credentials and forwards events to the service in-cluster.
   Inbound is filtered to the owner's accounts unless granted otherwise.
@@ -76,9 +79,9 @@ records decisions already made. Do not reopen them; raise a question instead.
 - Two long-lived T3 servers in the cluster, linked to the owner's laptop:
   - `cluster-main`: GitHub repos, token can push branches and open PRs, cannot
     push to default branches.
-  - `cluster-untrusted`: inbound email and heavy browsing. No repo write
-    access, no reach into the rest of the cluster (NetworkPolicy), comms to
-    owner only.
+  - `cluster-untrusted`: inbound email, the Telegram inbox and heavy browsing.
+    No repo write access, no reach into the rest of the cluster
+    (NetworkPolicy), comms to owner only, plus replies to inbox messages.
 - Worktrees are wiped on task completion; the untrusted pod is recreated on a
   schedule.
 - Model credentials are separate from the laptop's login.
