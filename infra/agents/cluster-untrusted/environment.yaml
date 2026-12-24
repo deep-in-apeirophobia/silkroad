@@ -25,6 +25,15 @@ spec:
           env:
             - name: T3_ENV_LABEL
               value: cluster-untrusted
+            # Telegram inbox (docs/inbox.md). Off. To turn it on, follow
+            # "Telegram inbox" in infra/README.md; the last step there is to
+            # uncomment these two lines. Here only, never on cluster-main:
+            # its messages are outside input.
+            # - name: AP_INBOX
+            #   value: "1"
+            # Defaults, set by the runner: AP_INBOX_CONCURRENCY 2 (for the
+            # memory limit below), AP_INBOX_PROVIDER claudeAgent,
+            # AP_INBOX_MODEL claude-sonnet-5-5, AP_INBOX_ROUTER_MODEL haiku.
           # 1.5 GiB (DESIGN.md, memory budget). The low request makes this pod
           # the first evicted under node memory pressure, before cluster-main.
           resources:

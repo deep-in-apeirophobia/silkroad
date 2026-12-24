@@ -35,10 +35,12 @@ Telegram -> gateway poller -> SQLite inbox
 
 ### Checked against T3 0.1.15
 
-Run with the pinned release binary in an offline container, without a model:
+Run with the pinned release binary and Claude Code 2.1.337 in an offline
+container, first without a model, then with a stand-in for the Anthropic API:
 
 - `t3 project add <path>` creates a project. Adding the same path again prints
-  an error.
+  `ProjectAlreadyExistsError` and exits 1, as every other error does. Without a
+  running server it writes to the database itself, so wait for the server first.
 - `t3 thread start --title T --provider P --model M --json <project-path> -`
   reads the message from stdin and prints `{"threadId", "projectId", "runId"}`.
   It exits 0 even if the run then fails.
@@ -49,12 +51,21 @@ Run with the pinned release binary in an offline container, without a model:
   found.
 - `t3 thread show --json --messages N <thread>` returns the thread and its
   messages, each with `role`, `runId` and `text`. It exits 1 for an unknown
-  thread.
+  thread. `thread.status` is `running` during a turn, `waiting` while only
+  background tasks are left (T3 then starts another run by itself),
+  and `completed`, `failed`, `cancelled` or `interrupted` at the end.
+  `thread.pendingRequestCount` is over 0 when it waits for an answer; later
+  messages then queue behind it. Archived threads refuse messages.
+- A turn that a T3 restart interrupts goes on in a new run by itself.
+- A message may have 120000 UTF-16 units. A title that starts with `-` needs the
+  form `--title=T`.
+- `permissions.deny` in the project's `.claude/settings.json` applies in T3.
 - New threads get runtime mode `full-access`, so no approval prompt blocks them.
 - `$T3CODE_HOME/userdata/environment-id` identifies the T3 database. It changes
   when the volume is recreated.
 
-A successful model turn through this path has not been tested.
+Successful turns, failed ones, questions and background tasks were tested this
+way. A turn with a real model was not.
 
 ## People
 
@@ -109,10 +120,11 @@ Otherwise it hands the runner a *route* job. The runner calls:
 
 ```
 claude -p --model <AP_INBOX_ROUTER_MODEL> --tools "" --strict-mcp-config \
-  --no-session-persistence --json-schema <schema>
+  --setting-sources "" --no-session-persistence --system-prompt <prompt> \
+  --json-schema <schema>
 ```
 
-with the message and that person's 10 latest open conversations (ID, title, last
+with, on stdin, the message and that person's 10 latest open conversations (ID, title, last
 message and last reply, 300 characters each). The answer is an existing ID or a
 new title. The runner accepts only an ID that was in the list. If the call
 fails, times out after 60 seconds or gives anything else, it picks the
@@ -199,14 +211,19 @@ For a `run` job:
 1. Make sure the person's project exists: `/data/inbox/<person.id>`, with a
    `CLAUDE.md` rewritten before every run (below).
 2. Without `thread_id`, or if `t3 thread show` does not find it: `t3 thread
-   start` titled `<name>: <title>`, with the history first. Otherwise `t3 thread
-   send`. Record the thread at once.
+   start` titled `<name>: <title>`, with the history first. The same if the thread
+   is archived or waits for an answer; the runner then takes the history from
+   that thread. Otherwise `t3 thread send`. Record the thread at once.
 3. The prompt begins with `[inbox <job id>]` and the conversation ID, then the
    messages in a block marked as text from the person. If the job was claimed
    before (`attempt` over 1), look for `[inbox <job id>]` in `t3 thread show`
-   first and wait for that run instead of sending it again.
-4. Heartbeat every 30 seconds until the run ends or 30 minutes pass. Exit 2
-   (waiting for an answer) counts as a failure.
+   first and wait for that run instead of sending it again. Without `thread_id`,
+   look in the 5 newest threads of the person's project. If that run failed, send
+   the message again.
+4. Heartbeat every 30 seconds until the run ends or 30 minutes pass. The runner
+   polls `t3 thread show` rather than keep a `--wait` process of 150 MB for each
+   job. Waiting for an answer counts as a failure. Background tasks may hold a
+   finished reply back for up to 10 minutes.
 5. `complete` with the final reply.
 
 A failed gateway call is retried with backoff. On SIGTERM the runner stops
@@ -216,7 +233,13 @@ The `CLAUDE.md` tells the agent that it is talking to the named person over
 Telegram and not to the owner, that the final reply is sent as plain text and
 should be short, that questions belong in that reply rather than in a question
 tool, that it must not look at other people's folders or threads, and how to
-publish and share a page.
+publish and share a page. A `.claude/settings.json` next to it denies the question
+and plan mode tools, which would hang the turn, and T3's own tools, which reach
+every thread in the pod.
+
+Message text reaches T3 and the classifier on stdin only. The exception is a
+conversation title made from a message's first 60 characters: T3 takes titles as
+an argument (no shell is involved).
 
 ## Share links
 

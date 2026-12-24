@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 )
 
@@ -34,20 +35,25 @@ func (c *cmd) share(args []string) error {
 	ttl := fs.Int("ttl-days", 7, "")
 	slug := fs.String("slug", "", "")
 	permanent := fs.Bool("permanent", false, "")
+	conversation := fs.String("conversation", "", "")
 	pos, err := c.parse(fs, args)
 	if err != nil {
 		return err
 	}
-	ttlSet, slugSet := false, false
+	ttlSet, slugSet, convSet := false, false, false
 	fs.Visit(func(f *flag.Flag) {
 		ttlSet = ttlSet || f.Name == "ttl-days"
 		slugSet = slugSet || f.Name == "slug"
+		convSet = convSet || f.Name == "conversation"
 	})
-	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) || (slugSet && *slug == "") {
-		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent]]")
+	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) || (slugSet && *slug == "") || (convSet && (slugSet || *permanent)) {
+		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent] | --conversation <id>]")
 	}
 	if err := checkPageName(pos[0]); err != nil {
 		return err
+	}
+	if convSet {
+		return c.shareInbox(pos[0], *conversation, *ttl)
 	}
 	path := "/v1/pages/" + pos[0] + "/shares?ttl_days=" + strconv.Itoa(*ttl)
 	if *permanent {
@@ -74,16 +80,46 @@ func (c *cmd) share(args []string) error {
 		return fmt.Errorf("the gateway made a different share than asked (slug %q, expires %q): it may predate slug or permanent shares; revoke it with `ap share revoke %s`",
 			v.Slug, v.ExpiresAt, v.ID)
 	}
+	c.printShare(data, v)
+	return nil
+}
+
+func (c *cmd) printShare(data []byte, v share) {
 	if c.json {
 		c.writeRaw(data)
-	} else {
-		fmt.Fprintln(c.stdout, v.URL)
-		if v.ExpiresAt == "" {
-			fmt.Fprintf(c.stderr, "share %s never expires; after a republish of %s it serves this version for 7 more days\n", v.ID, v.Page)
-		} else {
-			fmt.Fprintf(c.stderr, "share %s expires %s\n", v.ID, v.ExpiresAt)
-		}
+		return
 	}
+	fmt.Fprintln(c.stdout, v.URL)
+	if v.ExpiresAt == "" {
+		fmt.Fprintf(c.stderr, "share %s never expires; after a republish of %s it serves this version for 7 more days\n", v.ID, v.Page)
+	} else {
+		fmt.Fprintf(c.stderr, "share %s expires %s\n", v.ID, v.ExpiresAt)
+	}
+}
+
+var conversationID = regexp.MustCompile(`^c[a-z2-7]{10}$`)
+
+// shareInbox implements `ap share <page> --conversation <id>`: a link an inbox
+// agent may make itself, for a page named after its conversation
+// (docs/inbox.md, "Share links").
+func (c *cmd) shareInbox(page, conversation string, ttlDays int) error {
+	if !conversationID.MatchString(conversation) {
+		return usagef("invalid conversation ID %q: use the one at the start of your prompt", conversation)
+	}
+	if !strings.HasPrefix(page, conversation+"-") {
+		return usagef("the page must be named %s-<what> to be shared with this conversation: publish it again with that --name", conversation)
+	}
+	cl, err := c.client()
+	if err != nil {
+		return err
+	}
+	var v share
+	data, err := cl.DoJSON(http.MethodPost, "/v1/inbox/conversations/"+conversation+"/shares",
+		map[string]any{"page": page, "ttl_days": ttlDays}, &v)
+	if err != nil {
+		return err
+	}
+	c.printShare(data, v)
 	return nil
 }
 

@@ -88,6 +88,13 @@ spec:
             # the same as the policy in infra/services/admission-policies.yaml.
             - name: AP_PUBLIC_DOMAINS
               value: atrin.dev,atrin-hojjat.com
+            # Telegram inbox (docs/inbox.md): the one identity that may take
+            # inbox jobs. Off while unset. To turn it on, follow "Telegram
+            # inbox" in infra/README.md and uncomment these two lines. Needs
+            # AP_TELEGRAM_COMMANDS on (the default) and a gateway image with
+            # the inbox.
+            # - name: AP_INBOX_IDENTITY
+            #   value: sa:agents-untrusted:agent
           envFrom:
             # AP_ADMIN_KEY_HASH, AP_OWNER_TELEGRAM_CHAT_ID, AP_TELEGRAM_BOT_TOKEN,
             # AP_OWNER_EMAIL, AP_EMAIL_FROM, AP_EMAIL_TOKEN, AP_EMAIL_PROVIDER

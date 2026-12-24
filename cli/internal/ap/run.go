@@ -43,6 +43,10 @@ Agent commands:
   ap page show <name>              show one page
   ap page rm <name>                delete a page
 
+  ap share <page> --conversation <id> [--ttl-days N]
+                                   public link for the person of a Telegram inbox
+                                   conversation; the page name must start with <id>-
+
   ap artifact put <file|-> [<key>] store a file (stdin with -; key defaults to the file name)
   ap artifact get <key> [-o PATH]  fetch a file (default ./<base name>; -o DIR writes
                                    into DIR; -o - for stdout)
@@ -87,6 +91,10 @@ Agent commands:
   ap github credential <operation> git credential helper for https://github.com
                                    (needs credential.useHttpPath; see docs/github-app.md)
 
+  ap inbox run [--t3 PATH] [--claude PATH]
+                                   move Telegram inbox messages into T3 threads
+                                   (cluster-untrusted only; see docs/inbox.md)
+
 Owner commands (admin key required):
   ap share <page> [--ttl-days N] [--slug NAME [--permanent]]
                                    public link for this generation, 1-30 days (default 7);
@@ -96,6 +104,11 @@ Owner commands (admin key required):
                                    a republish gives it 7 days on the old version
   ap share list [<page>]           list active links and IDs
   ap share revoke <share-id>       disable a public link
+  ap inbox allow <telegram-user-id> --name NAME
+                                   let a person message the agents over Telegram
+  ap inbox deny <telegram-user-id> stop it: drops their messages and share links
+  ap inbox users                   list people and their queued and running work
+  ap inbox pause | resume          stop or restart handing out messages
   ap identity create <name> [--kind agent|admin|ci]
   ap identity list
   ap identity revoke <name>
@@ -164,6 +177,7 @@ type cmd struct {
 	// stdoutIsData is set when stdout carries a download or a credential, so --json errors
 	// are written to stderr instead.
 	stdoutIsData bool
+	inboxTiming  *inboxTiming // tests only
 }
 
 // Run executes ap with args (excluding the program name) and returns the
@@ -224,6 +238,11 @@ func run(args []string, c *cmd) int {
 	case "secret":
 		err = c.sub("secret", rest, map[string]func([]string) error{
 			"set": c.secretSet, "rm": c.secretRm, "list": c.secretList, "ls": c.secretList,
+		})
+	case "inbox":
+		err = c.sub("inbox", rest, map[string]func([]string) error{
+			"allow": c.inboxAllow, "deny": c.inboxDeny, "users": c.inboxUsers,
+			"pause": c.inboxPause, "resume": c.inboxResume, "run": c.inboxRun,
 		})
 	case "github":
 		err = c.sub("github", rest, map[string]func([]string) error{

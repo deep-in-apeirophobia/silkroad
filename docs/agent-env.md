@@ -51,11 +51,11 @@ For `infra/` to reconcile against:
 | | `cluster-main` | `cluster-untrusted` |
 |---|---|---|
 | Namespace | `agents-main` | `agents-untrusted` |
-| Purpose | the owner's GitHub repos | inbound email, heavy browsing |
+| Purpose | the owner's GitHub repos | inbound email, heavy browsing, the Telegram inbox when it is on |
 | Memory limit | 3.5 GiB | 1.5 GiB |
 | GitHub credential | GitHub App tokens through the gateway: listed repos, one hour each ([github-app.md](github-app.md)). SSH key (`agent-github-ssh`): every repo the owner can push to | none |
 | Gateway identity | `sa:agents-main:agent` | `sa:agents-untrusted:agent` |
-| Comms | owner only, unless granted | owner only |
+| Comms | owner only, unless granted | owner only; with the inbox on, also replies to its conversations |
 | Lifetime | long-lived | pod and volume recreated on a schedule |
 | Pairing | once; lasts while used at least every 30 days | again after every recreate |
 
@@ -83,6 +83,7 @@ Both run the same image. Differences are configuration only.
   | `/data/t3` | T3 state (`T3CODE_HOME`): `userdata/statev2.sqlite` (threads, sessions, pairing), `userdata/secrets/` (signing keys), `userdata/environment-id`, `userdata/settings.json`, `worktrees/`, `caches/`, logs |
   | `/data/home` | `HOME`: Claude Code config (`.claude/`), git and gh config |
   | `/data/repos` | repositories agents clone; the server's working directory |
+  | `/data/inbox` | with `AP_INBOX=1`: one folder and T3 project per person of the Telegram inbox ([inbox.md](inbox.md)) |
 
   T3 keeps all its state under its base directory, set with `--base-dir` or
   `T3CODE_HOME` (`t3 serve --help`; experiment: nothing was written elsewhere
@@ -198,6 +199,12 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   for git with `git@github.com:` remotes; the client configuration and
   GitHub's host key are in `infra/agents/cluster-main/`. It acts as the
   owner's account, so only rules on GitHub keep it off default branches.
+- `AP_INBOX=1`: `cluster-untrusted` only, off by default. The entrypoint also
+  runs `ap inbox run`, which moves Telegram messages into T3 threads
+  ([inbox.md](inbox.md)), and starts it again 15 seconds after it exits. It is a
+  background process: T3 starts and serves whatever happens to it. Settings:
+  `AP_INBOX_CONCURRENCY`, `AP_INBOX_PROVIDER`, `AP_INBOX_MODEL` and
+  `AP_INBOX_ROUTER_MODEL`.
 - `AP_GATEWAY_URL`: left unset; the in-cluster default applies.
 
 Fixed by the image, not for the manifests to set: `HOME=/data/home`,
