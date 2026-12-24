@@ -172,6 +172,25 @@ func TestTelegramCommandsOwner(t *testing.T) {
 	}
 }
 
+func TestCheckInbox(t *testing.T) {
+	for _, c := range []struct {
+		identity string
+		commands bool
+		ok       bool
+	}{
+		{"", false, true},
+		{"sa:agents-untrusted:agent", true, true},
+		{"inbox-runner", true, true},
+		{"sa:agents-untrusted:agent", false, false},
+		{"admin", true, false},
+		{"sa:x", true, false},
+	} {
+		if err := checkInbox(c.identity, c.commands); (err == nil) != c.ok {
+			t.Error(c, err)
+		}
+	}
+}
+
 func TestParseOwnerEmails(t *testing.T) {
 	got, err := parseOwnerEmails(" Hi@Example.dev , other@example.com,hi@example.dev,")
 	if err != nil || strings.Join(got, ",") != "hi@example.dev,other@example.com" {

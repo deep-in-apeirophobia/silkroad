@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -58,16 +59,23 @@ const (
 	btnCancel     = 'x' // x: drop the question
 	btnRevoke     = 'r' // r<share id>: revoke, under that share's link
 	btnRevokeList = 'R' // R<share id>: revoke, then redraw /shares
+	btnAllow      = 'a' // a<person id>: let them use the inbox
+	btnIgnore     = 'i' // i<person id>: do not
+	btnPause      = 'z' // z1 or z0: pause or resume the inbox, then redraw /inbox
 )
 
 // RunTelegramCommands long-polls the bot and answers the owner's commands
-// and button presses until ctx ends. Only private messages from
-// cfg.TelegramOwner are acted on; anyone can message the bot, so everything
-// else is ignored without a reply.
+// and button presses until ctx ends, and takes in messages from the people
+// allowed to use the inbox (inbox_telegram.go). Anyone can message the bot, so
+// everything else is ignored without a reply.
 func (s *Server) RunTelegramCommands(ctx context.Context, bot TelegramBot) {
 	owner := s.cfg.TelegramOwner
 	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
-	if err := bot.SetCommands(sctx, owner, telegramCommands); err != nil && ctx.Err() == nil {
+	menu := telegramCommands
+	if s.inboxConfigured() {
+		menu = append(slices.Clone(menu), inboxOwnerCommand)
+	}
+	if err := bot.SetCommands(sctx, owner, menu); err != nil && ctx.Err() == nil {
 		s.log.Warn("telegram: set the command menu", "err", err)
 	}
 	cancel()
@@ -75,11 +83,19 @@ func (s *Server) RunTelegramCommands(ctx context.Context, bot TelegramBot) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		updates, err := bot.GetUpdates(ctx, offset, telegramPollWait)
+		for _, u := range updates {
+			// An update the store could not take stays below the offset, so
+			// the next poll returns it, and the ones after it, again.
+			if err = s.handleTelegramUpdate(ctx, bot, u); err != nil {
+				break
+			}
+			offset = u.UpdateID + 1
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			s.log.Warn("telegram: polling for commands", "err", err, "retry_in", backoff)
+			s.log.Warn("telegram: polling for updates", "err", err, "retry_in", backoff)
 			select {
 			case <-ctx.Done():
 				return
@@ -89,10 +105,6 @@ func (s *Server) RunTelegramCommands(ctx context.Context, bot TelegramBot) {
 			continue
 		}
 		backoff = time.Second
-		for _, u := range updates {
-			offset = u.UpdateID + 1
-			s.handleTelegramUpdate(ctx, bot, u)
-		}
 	}
 }
 
@@ -108,27 +120,38 @@ func (s *Server) fromTelegramOwner(user int64, chat provider.TelegramChat) bool 
 	return owner != 0 && user == owner && chat.Type == "private" && chat.ID == owner
 }
 
-func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u provider.TelegramUpdate) {
+// handleTelegramUpdate acts on one update. An error means that nothing was
+// done and the update must be handled again.
+func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u provider.TelegramUpdate) error {
 	if q := u.CallbackQuery; q != nil {
 		s.handleTelegramButton(ctx, bot, q)
-		return
+		return nil
 	}
 	m := u.Message
-	if m == nil || m.From == nil || m.Text == "" {
-		return
+	if m == nil || m.From == nil {
+		return nil
+	}
+	if s.inboxConfigured() && !(s.fromTelegramOwner(m.From.ID, m.Chat) && s.isOwnerCommand(m.Text)) {
+		if handled, err := s.telegramInbox(ctx, bot, m); handled || err != nil {
+			return err
+		}
+	}
+	if m.Text == "" {
+		return nil
 	}
 	if !s.fromTelegramOwner(m.From.ID, m.Chat) {
 		s.mTelegramCommands.Inc("refused")
 		s.log.Info("telegram: ignored a message from someone other than the owner", "from", m.From.ID, "chat", m.Chat.ID)
-		return
+		return nil
 	}
 	if s.now().Sub(time.Unix(m.Date, 0)) > telegramMaxCommandAge {
 		s.mTelegramCommands.Inc("stale")
-		return
+		return nil
 	}
 	r := s.telegramCommand(ctx, m)
 	r.ReplyTo = m.MessageID // tie the answer to its command
 	s.telegramReply(ctx, bot, r)
+	return nil
 }
 
 func (s *Server) handleTelegramButton(ctx context.Context, bot TelegramBot, q *provider.TelegramCallback) {
@@ -147,8 +170,11 @@ func (s *Server) handleTelegramButton(ctx context.Context, bot TelegramBot, q *p
 	s.telegramReply(ctx, bot, s.telegramButton(ctx, q.Data, q.Message))
 }
 
+// telegramReply sends r to r.ChatID, or to the owner when that is unset.
 func (s *Server) telegramReply(ctx context.Context, bot TelegramBot, r provider.TelegramReply) {
-	r.ChatID = s.cfg.TelegramOwner
+	if r.ChatID == 0 {
+		r.ChatID = s.cfg.TelegramOwner
+	}
 	try := func() error {
 		sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
 		defer cancel()
@@ -185,7 +211,7 @@ func (s *Server) telegramReply(ctx context.Context, bot TelegramBot, r provider.
 		dropButtons()
 	}
 	if err != nil {
-		s.log.Error("telegram: reply to the owner", "err", err)
+		s.log.Error("telegram: reply", "chat", r.ChatID, "err", err)
 	}
 }
 
@@ -206,19 +232,45 @@ func (s *Server) telegramCommand(ctx context.Context, m *provider.TelegramMessag
 		s.mTelegramCommands.Inc("invalid")
 		return tgText(telegramUsage)
 	}
-	cmd, _, _ := strings.Cut(args[0], "@") // "/share@SomeBot" in clients that add it
-	switch cmd {
+	switch cmd := telegramCommandName(m.Text); cmd {
 	case "/share":
 		return s.telegramShareCommand(ctx, m, args[1:])
 	case "/shares":
 		return s.telegramShares(ctx, 0)
 	case "/start", "/help":
 		s.mTelegramCommands.Inc("help")
+		if s.inboxConfigured() {
+			return tgText(telegramUsage + inboxOwnerUsage)
+		}
 		return tgText(telegramUsage)
-	default:
-		s.mTelegramCommands.Inc("invalid")
-		return tgText("Unknown command.\n\n" + telegramUsage)
+	case "/inbox":
+		if s.inboxConfigured() {
+			return s.telegramInboxStatus(ctx, 0)
+		}
 	}
+	s.mTelegramCommands.Inc("invalid")
+	return tgText("Unknown command.\n\n" + telegramUsage)
+}
+
+// telegramCommandName returns the first word of text, without the "@SomeBot"
+// some clients add: "/share".
+func telegramCommandName(text string) string {
+	args := strings.Fields(text)
+	if len(args) == 0 {
+		return ""
+	}
+	cmd, _, _ := strings.Cut(args[0], "@")
+	return cmd
+}
+
+// isOwnerCommand reports whether text from the owner is one of the bot's
+// commands rather than a message for the inbox.
+func (s *Server) isOwnerCommand(text string) bool {
+	switch telegramCommandName(text) {
+	case "/share", "/shares", "/start", "/help", "/inbox":
+		return true
+	}
+	return false
 }
 
 const telegramShareUsage = "Usage: /share <page> [days], days from 1 to 30, or reply /share [days] to a message that links a page."
@@ -376,6 +428,10 @@ func (s *Server) telegramShares(ctx context.Context, edit int64) provider.Telegr
 		s.mTelegramCommands.Inc("error")
 		return tgText("Could not list the links (internal error).")
 	}
+	names, err := s.st.InboxShareNames(ctx)
+	if err != nil {
+		s.log.Error("telegram: list share owners", "err", err) // the list works without
+	}
 	if edit == 0 { // a redraw after a revoke is counted there
 		s.mTelegramCommands.Inc("help")
 	}
@@ -394,6 +450,9 @@ func (s *Server) telegramShares(ctx context.Context, edit int64) provider.Telegr
 		until := "permanent"
 		if v.ExpiresAt != nil {
 			until = "until " + v.ExpiresAt.UTC().Format("2006-01-02 15:04 MST")
+		}
+		if v.ConversationID != "" {
+			until += ", inbox link for " + cmp.Or(names[v.ConversationID], "someone")
 		}
 		fmt.Fprintf(&b, "\n\n%s, %s\n%s", v.Page, until, s.shareJSON(v).URL)
 		if v.Slug != "" {
@@ -469,6 +528,16 @@ func (s *Server) telegramButton(ctx context.Context, data string, m *provider.Te
 			break
 		}
 		return s.telegramRevoke(ctx, arg, data[0] == btnRevokeList, m)
+	case btnAllow, btnIgnore:
+		if !s.inboxConfigured() {
+			break
+		}
+		return s.telegramDecide(ctx, arg, data[0] == btnAllow, m)
+	case btnPause:
+		if !s.inboxConfigured() || (arg != "0" && arg != "1") {
+			break
+		}
+		return s.telegramPause(ctx, arg == "1", m)
 	}
 	s.mTelegramCommands.Inc("invalid")
 	return tgText("That button no longer works.\n\n" + telegramUsage)

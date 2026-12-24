@@ -63,7 +63,24 @@ var routeSamples = map[string][]string{
 	"DELETE /v1/services/{name}/secrets/{key}": {"/v1/services/thing/secrets/STRIPE_KEY"},
 
 	"POST /v1/github/token": {"/v1/github/token"},
+
+	"POST /v1/inbox/claim":                     {"/v1/inbox/claim"},
+	"POST /v1/inbox/jobs/{id}/heartbeat":       {"/v1/inbox/jobs/job_1/heartbeat"},
+	"POST /v1/inbox/jobs/{id}/route":           {"/v1/inbox/jobs/job_1/route"},
+	"POST /v1/inbox/jobs/{id}/thread":          {"/v1/inbox/jobs/job_1/thread"},
+	"POST /v1/inbox/jobs/{id}/complete":        {"/v1/inbox/jobs/job_1/complete"},
+	"POST /v1/inbox/jobs/{id}/fail":            {"/v1/inbox/jobs/job_1/fail"},
+	"POST /v1/inbox/conversations/{id}/shares": {"/v1/inbox/conversations/caaaaaaaaaa/shares"},
+	"GET /v1/inbox/people":                     {"/v1/inbox/people"},
+	"PUT /v1/inbox/people/{telegram_id}":       {"/v1/inbox/people/777"},
+	"DELETE /v1/inbox/people/{telegram_id}":    {"/v1/inbox/people/777"},
+	"PUT /v1/inbox/pause":                      {"/v1/inbox/pause"},
+	"DELETE /v1/inbox/pause":                   {"/v1/inbox/pause"},
 }
+
+// ownerOnlyReads are the GET routes a viewer may not see (docs/inbox.md):
+// who uses the inbox is not the panel's business.
+var ownerOnlyReads = map[string]bool{"GET /v1/inbox/people": true}
 
 // Bodies that admin would get accepted, so a refusal is about the caller.
 var writeBodies = map[string]string{
@@ -76,6 +93,7 @@ var writeBodies = map[string]string{
 	"PUT /v1/services/{name}/public":        `{"host":"thing.example.com","repo":"owner/thing"}`,
 	"PUT /v1/services/{name}/secrets/{key}": `stolen`,
 	"POST /v1/github/token":                 `{"repository":"owner/repo"}`,
+	"PUT /v1/inbox/people/{telegram_id}":    `{"name":"Sara"}`,
 }
 
 type viewerFixture struct {
@@ -89,6 +107,7 @@ func newViewerFixture(t *testing.T) *viewerFixture {
 	t.Helper()
 	e := newServiceEnv(t, func(c *Config) {
 		c.Auth.SetViewers([]string{"sa:agent-platform:panel", "listed-key"})
+		c.TelegramOwner, c.InboxIdentity = tgOwner, inboxAgent
 	})
 	f := &viewerFixture{svcEnv: e, tokens: map[string]string{}}
 	f.agent = e.identity("builder", "agent")
@@ -161,6 +180,12 @@ func TestViewerReadsWhatAdminReads(t *testing.T) {
 			}
 			for label, tok := range f.tokens {
 				code, body := f.request(rt.Method, p, tok, "")
+				if ownerOnlyReads[rt.Method+" "+rt.Pattern] {
+					if code != 403 {
+						t.Errorf("%s: %s %s: %d %s", label, rt.Method, p, code, body)
+					}
+					continue
+				}
 				if code != 200 {
 					t.Errorf("%s: %s %s: %d %s", label, rt.Method, p, code, body)
 					continue
@@ -209,6 +234,9 @@ func (f *viewerFixture) snapshot() string {
 	fmt.Fprintf(&b, "identities %v\n", ids)
 	grants, _ := f.st.ListGrants(ctx, "")
 	fmt.Fprintf(&b, "grants %v\n", grants)
+	people, _ := f.st.InboxPeople(ctx)
+	paused, _ := f.st.InboxPaused(ctx)
+	fmt.Fprintf(&b, "inbox %v %v\n", people, paused)
 	pages, _ := f.st.ListPages(ctx, "")
 	fmt.Fprintf(&b, "pages %+v\n", pages)
 	svcs, _ := f.st.ListServices(ctx)

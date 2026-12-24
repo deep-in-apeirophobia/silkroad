@@ -6,7 +6,7 @@ topic, and the answer comes back in Telegram. This file is the contract between
 `gateway/`, `cli/`, `agent-env/` and `infra/`. It extends
 `docs/gateway-api.md`; authentication and error shape are the same.
 
-Status: design. Nothing here is built yet.
+Status: the gateway half (build step 1) is built, not deployed.
 
 ## Decisions
 

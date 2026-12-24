@@ -620,15 +620,14 @@ func (s *Server) sweepOrphans(ctx context.Context) {
 	}
 }
 
-// RunSweeper deletes expired pages every interval until ctx is done.
+// RunSweeper deletes expired pages and old inbox conversations every
+// interval until ctx is done.
 func (s *Server) RunSweeper(ctx context.Context) {
-	if s.cfg.Pages == nil {
-		return
-	}
 	t := time.NewTicker(s.cfg.SweepInterval)
 	defer t.Stop()
 	for {
 		s.SweepPages(ctx)
+		s.SweepInbox(ctx)
 		select {
 		case <-ctx.Done():
 			return
