@@ -103,6 +103,22 @@ redact() {
   '
 }
 
+# With AP_INBOX=1 (cluster-untrusted), the runner of the Telegram inbox works
+# beside T3 (docs/inbox.md) and waits for it by itself. It runs in the
+# background and is started again when it exits, so nothing that happens to it
+# keeps T3 from starting or serving.
+inbox() {
+  set +e
+  while :; do
+    /usr/local/bin/ap inbox run
+    echo "agent-env: the inbox runner exited ($?); starting it again in 15 s" >&2
+    sleep 15
+  done
+}
+if [[ "${AP_INBOX:-}" == 1 ]]; then
+  inbox < /dev/null &
+fi
+
 cd /data/repos
 exec /opt/t3/t3 serve \
   --host "${T3_HOST:-0.0.0.0}" \
