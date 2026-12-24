@@ -6,7 +6,7 @@ topic, and the answer comes back in Telegram. This file is the contract between
 `gateway/`, `cli/`, `agent-env/` and `infra/`. It extends
 `docs/gateway-api.md`; authentication and error shape are the same.
 
-Status: design. Nothing here is built yet.
+Status: the gateway half (build step 1) is built, not deployed.
 
 ## Decisions
 
@@ -102,6 +102,9 @@ The gateway routes a message itself, without a model, when:
 3. the person has no open conversation: a new one, titled with the first 60
    characters.
 
+`/new` wins over a reply. `/new` without text makes the person's next message
+start the new conversation, unless that message is a reply.
+
 Otherwise it hands the runner a *route* job. The runner calls:
 
 ```
@@ -116,7 +119,7 @@ fails, times out after 60 seconds or gives anything else, it picks the
 conversation used within the last 6 hours, or else a new one.
 
 Each reply starts with the conversation title on its own line, so a wrong guess
-is visible. To correct it, the person replies to a message in the right
+is visible. The gateway adds that line; the runner sends only the answer. To correct it, the person replies to a message in the right
 conversation or uses `/new`.
 
 ## Jobs
@@ -161,19 +164,23 @@ and `attempt` one higher. Messages that arrive meanwhile wait for the next job.
 ### Other job calls
 
 All return `409 lease_lost` if the job is finished, was claimed again (send
-`"attempt"` in every body), or the person was denied.
+`"attempt"` in every body), or the person was denied. An unknown job is `404
+not_found`; a call for the other kind of job is `400 invalid_request`. A lease
+that ran out still counts until the job is claimed again.
 
 - `POST /v1/inbox/jobs/{id}/heartbeat`: `200 {"lease_expires_at"}`, 2 more
   minutes. The gateway also shows "typing" in the chat.
 - `POST /v1/inbox/jobs/{id}/route` with `{"conversation_id"}` or `{"title"}`:
-  `200` with the conversation. An ID of another person is `404 not_found`.
+  `200 {"id", "title"}`, the conversation. An ID of another person is `404
+  not_found`. A title is cut to 60 characters.
 - `POST /v1/inbox/jobs/{id}/thread` with `{"thread_id", "runner"}`: `204`.
   Records the thread.
-- `POST /v1/inbox/jobs/{id}/complete` with `{"reply"}` (up to 32 KiB): `202`.
-  Repeating it for the same attempt returns the first answer and sends nothing.
-- `POST /v1/inbox/jobs/{id}/fail` with `{"error"}`: `204`. The job is retried
-  after 30 seconds. After 3 attempts the person is told it failed, and the owner
-  gets the error with the thread link if known.
+- `POST /v1/inbox/jobs/{id}/complete` with `{"reply"}` (up to 32 KiB): `202
+  {"id", "status": "queued"}`, the ID of the first Telegram message. Repeating it for the same attempt returns the first answer and sends nothing.
+- `POST /v1/inbox/jobs/{id}/fail` with `{"error", "thread_url"?}`: `204`. The
+  job is retried after 30 seconds. After 3 attempts the person is told it failed,
+  and the owner gets the error with the thread ID, and the link if `thread_url`
+  was sent. An attempt whose lease ran out counts too.
 
 Replies go through the existing `messages` table and its retries, addressed to
 the conversation's own chat, which the caller cannot choose. That is the only
@@ -261,6 +268,16 @@ conversation reference on `messages` and on `page_shares`, and the paused flag.
 `GET /v1/inbox/people`, `PUT /v1/inbox/people/{telegram_id}` with `{"name"}`,
 `DELETE /v1/inbox/people/{telegram_id}`, `PUT` and `DELETE /v1/inbox/pause`.
 Admin only, not `viewer`.
+
+- `GET` returns `{"paused": false, "people": [{"id", "telegram_id", "name",
+  "status", "queued", "running", "created_at"}]}`. `telegram_id` is a number,
+  `status` is `requested`, `ignored`, `allowed` or `denied`, `queued` counts
+  messages and `running` counts jobs.
+- `PUT` of a person allows them, or renames someone already allowed, and returns
+  `200` with that person in the same format.
+- The other three return `204`. `DELETE` of someone never seen is `404`. If their
+  share links cannot be removed it is `503`: they are denied already, and the
+  gateway retries the links; repeating the call is safe.
 
 ## Configuration
 
