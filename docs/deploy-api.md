@@ -273,9 +273,13 @@ services"); most services need only the tailnet.
 The service is served at the root of the host, nothing stripped, and stays at
 its tailnet URL as well, so links it generates should be relative. The host is
 an origin of its own: storage, cookies and service workers work, which an
-installable app needs. Cloudflare is the only client that can connect; Traefik
-limits each visitor to 30 requests per second with a burst of 60. The route
-has the lowest priority, so it can never take a host from a platform route.
+installable app needs. Cookies are not fully isolated, though: a shared page or
+another service on the same domain can set cookies for the parent domain and
+send same-site requests. Use `__Host-` cookies and check `Origin` or
+`Sec-Fetch-Site` on requests that change state. Cloudflare is the only client
+that can connect; Traefik limits each visitor to 30 requests per second with a
+burst of 60. The route has the lowest priority, so it can never take a host
+from a platform route.
 
 ## Viewer identities
 

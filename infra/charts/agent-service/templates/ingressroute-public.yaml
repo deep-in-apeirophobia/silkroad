@@ -1,8 +1,8 @@
 {{- /*
 https://<public_host>/ -> this Service at its root, nothing stripped. The host
-has the origin to itself, so cookies, storage and service workers are the
-service's own. Only Cloudflare may connect (TLSOption
-platform-cloudflare-origin-pull); the certificate is whatever Traefik has for
+has the origin to itself, so storage and service workers are the service's own;
+sibling hosts can still set cookies for the parent domain. Only
+Cloudflare may connect (TLSOption platform-cloudflare-origin-pull); the certificate is whatever Traefik has for
 the host, else its default one (infra/README.md, "Public services").
 */ -}}
 {{- with .Values.public_host }}
