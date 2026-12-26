@@ -97,9 +97,11 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   Links last 7 days by default, at most 30, and end sooner if the page expires,
   is deleted or is republished. The owner can list links and their URLs with
   `ap share list [<page>]` and revoke one with `ap share revoke <id>`.
-- A shared page runs sandboxed in an opaque origin: cookies, `localStorage`,
-  `sessionStorage`, IndexedDB and service workers do not work there. Keep
-  pages you expect to be shared static, with relative paths for their files.
+- Cookies, `localStorage`, `sessionStorage` and IndexedDB work on a shared
+  page, but every share link on the host uses the same storage: any shared page
+  can read, change or delete another's data. Prefix keys with the page name and
+  never store secrets. Service workers and Web Workers are blocked. Use
+  relative paths for the page's files.
 - A page expires 30 days after its last publish (`--ttl-days 1-30` for less).
   Republishing the same `--name` replaces it and resets the clock. Only the
   owner can keep a page longer (`ap page pin`); if it must outlive 30 days, ask.
@@ -248,7 +250,7 @@ that its `--repo` is right, handle it as in "On `grant_required`" below, then
 deploy again. The owner also creates the DNS record. From then on every deploy
 must be a commit on that repository's default branch, as for protected
 services. Use a public service, not a shared page, for an app that needs
-storage, a service worker or installation.
+private storage, a service worker or installation.
 
 **Other commands.** `ap status` lists your services; `ap status thing` shows
 one (status, message, URL, in-cluster URL, spec). `ap logs thing [--tail 200]

@@ -230,15 +230,30 @@ Public routes are GET/HEAD `/robots.txt`, `/sitemap.xml`, `/<token>/<path>` or `
 rules as below, and `/healthz`. All failures return plain `404`. Responses
 set `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex` (except a
 slug share's own responses),
-`Cache-Control: no-store`, `Access-Control-Allow-Origin: *` and
-`Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups
-allow-popups-to-escape-sandbox allow-modals allow-downloads; worker-src
-'none'`. The sandbox has no `allow-same-origin`, so every shared page runs in
-an opaque origin: it cannot read or set cookies (none can reach `atrin.dev` or
-its other subdomains), and `localStorage`, `sessionStorage` and IndexedDB
-throw. Pages that need storage do not work when shared. CORS `*` lets the
-opaque origin load its own module scripts, fonts and `fetch()` data. Metrics
-use a separate pod port, 9090.
+`Cache-Control: no-store` and `Content-Security-Policy: worker-src 'none'`.
+Metrics use a separate pod port, 9090.
+
+Shared pages run in the share host's normal origin, so cookies,
+`localStorage`, `sessionStorage` and IndexedDB work. They are not isolated
+from each other, by the owner's choice:
+
+- All token and slug links on a host share one origin. Any shared page can
+  read, change and delete what another stored in the same browser, so pages
+  should prefix their storage keys and never store secrets.
+- What a page stored stays in the browser after its link expires or is
+  revoked, and other shared pages can still read it.
+- A shared page can set cookies for the parent domain (`atrin.dev`), which the
+  browser then sends to its other subdomains. It is also same-site with them,
+  so `SameSite` cookies do not stop requests it makes. A service on such a
+  subdomain should use `__Host-` cookies and check the `Origin` or
+  `Sec-Fetch-Site` header on requests that change state.
+
+`worker-src 'none'` stops a shared page from registering a service worker,
+which could keep serving the page after its link expires or is revoked. It
+blocks Web Workers too. It does not stop a deliberately hostile page, which
+could register one through a same-origin Cloudflare error page (`/cdn-cgi/`),
+since those carry no CSP. There are no CORS headers: a page loads its own files
+from its own origin, and other sites cannot read them with `fetch()`.
 
 ## Artifacts
 

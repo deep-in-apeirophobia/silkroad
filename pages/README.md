@@ -53,9 +53,10 @@ without consulting `current.json`.
 `/robots.txt` points crawlers at it.
 The share and `current.json` must agree on the generation. The server caches
 each record for up to five seconds, omits request paths from access logs,
-sets `Cache-Control: no-store`, sandboxes every page into an opaque origin
-(CSP `sandbox` without `allow-same-origin`, plus CORS `*` so the page can
-still load its own files) and returns plain `404` for all errors. See
+sets `Cache-Control: no-store`, blocks service workers and Web Workers (CSP
+`worker-src 'none'`) and returns plain `404` for all errors. Pages run in the
+host's normal origin, so browser storage works and is shared between all
+share links on that host. See
 [the share contract](../docs/pages-api.md#public-shares-step-5).
 
 ## Tailnet serving

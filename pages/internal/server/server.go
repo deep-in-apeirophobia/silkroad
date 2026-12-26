@@ -161,8 +161,10 @@ func (r *statusRecorder) WriteHeader(code int) {
 // Unwrap lets http.ResponseController reach the real writer.
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
-// publicCSP sandboxes shared pages without allow-same-origin.
-const publicCSP = "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads; worker-src 'none'"
+// publicCSP keeps shared pages from registering a service worker, which
+// could go on serving a page after its link expires or is revoked. It also
+// blocks Web Workers.
+const publicCSP = "worker-src 'none'"
 
 // ServeHTTP routes without http.ServeMux on purpose: the mux cleans and
 // redirects paths, and the page path rules must not depend on that.
@@ -171,15 +173,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Robots-Tag", "noindex")
 		w.Header().Set("Cache-Control", "no-store")
-		// Every shared page lives on one origin under share.atrin.dev. The
-		// sandbox gives each response an opaque origin: no cookies (so no
-		// cookie tossing onto the parent domain), no storage shared between
-		// shares, no service workers. CORS "*" lets the page still load its
-		// own module scripts, fonts and fetch() data, which an opaque origin
-		// requests cross-origin; the content is already public to whoever
-		// holds the token.
+		// Shared pages run in the share host's own origin, so that cookies
+		// and browser storage work. The owner chose this over isolation: all
+		// shared pages on a host share one origin and its storage.
 		w.Header().Set("Content-Security-Policy", publicCSP)
-		w.Header().Set("Access-Control-Allow-Origin", "*")
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
 	}
