@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,18 @@ func publicHarness(t *testing.T) *harness {
 	h.store.publish("site", "g1", nil, map[string]string{"index.html": "report", "img/file": "asset"})
 	h.store.put("shares/"+testID+".json", testRecord)
 	return h
+}
+
+// expectPublicOrigin checks that a shared page keeps its real origin, so
+// browser storage works, and still cannot register a service worker.
+func expectPublicOrigin(t *testing.T, h http.Header) {
+	t.Helper()
+	if csp := h.Values("Content-Security-Policy"); len(csp) != 1 || csp[0] != "worker-src 'none'" {
+		t.Fatalf("Content-Security-Policy = %q", csp)
+	}
+	if cors := h.Values("Access-Control-Allow-Origin"); len(cors) != 0 {
+		t.Fatalf("Access-Control-Allow-Origin = %q", cors)
+	}
 }
 
 func TestPublicAuthenticationBeforeStorage(t *testing.T) {
@@ -44,10 +57,7 @@ func TestPublicHostsAndRevocation(t *testing.T) {
 		if w.Header().Get("Referrer-Policy") != "no-referrer" || w.Header().Get("X-Robots-Tag") != "noindex" || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal(w.Header())
 		}
-		csp := w.Header().Get("Content-Security-Policy")
-		if !strings.HasPrefix(csp, "sandbox ") || strings.Contains(csp, "allow-same-origin") || w.Header().Get("Access-Control-Allow-Origin") != "*" {
-			t.Fatal(w.Header())
-		}
+		expectPublicOrigin(t, w.Header())
 	}
 	if w := h.do("GET", "/"+testToken); w.Code != 301 || w.Header().Get("Location") != root {
 		t.Fatal(w)
@@ -86,9 +96,10 @@ func TestPublicSlug(t *testing.T) {
 	h.store.put("slugs/report.json", testRecord)
 	for _, p := range []string{"/report/", "/report/img/file"} {
 		w := h.do("GET", p)
-		if w.Code != 200 || w.Header().Get("X-Robots-Tag") != "" || w.Header().Get("Content-Security-Policy") != publicCSP || w.Header().Get("Cache-Control") != "no-store" {
+		if w.Code != 200 || w.Header().Get("X-Robots-Tag") != "" || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal(p, w.Code, w.Header())
 		}
+		expectPublicOrigin(t, w.Header())
 	}
 	if w := h.do("GET", "/report"); w.Code != 301 || w.Header().Get("Location") != "/report/" {
 		t.Fatal(w)
