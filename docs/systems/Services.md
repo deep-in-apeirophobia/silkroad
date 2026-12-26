@@ -236,7 +236,9 @@ sequenceDiagram
   with a burst of 60.
 - **Its own origin:** the service is served at `/`, nothing stripped, so
   cookies, storage and service workers belong to it. Use a public service,
-  not a shared page, for an app that needs those or installation.
+  not a shared page, for an app that needs private storage, a service worker
+  or installation: shared pages
+  [all use one origin](Public-Sharing.md#one-shared-origin).
 - **Lowest priority:** the route can never take a host from a platform route.
 - **Taking it down:** `ap unexpose <service>` removes the host from the
   release and withdraws the approval; the service stays on the tailnet.

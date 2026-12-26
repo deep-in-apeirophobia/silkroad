@@ -68,7 +68,7 @@ flowchart LR
 | `https://monitoring.<tailnet>.ts.net` | VictoriaMetrics and VictoriaLogs web UIs, read-only | none |
 | `https://t3-main.<tailnet>.ts.net` | T3 server `cluster-main` | T3 pairing |
 | `https://t3-untrusted.<tailnet>.ts.net` | T3 server `cluster-untrusted` | T3 pairing |
-| `https://share.<domain>/<token or slug>/` | public share links, sandboxed | the link is the credential |
+| `https://share.<domain>/<token or slug>/` | public share links, all on one origin | the link is the credential |
 | `https://<name>.<domain>/` | a [public service](../systems/Services.md#public-services), approved by the owner | none (services may add their own) |
 
 One `svc` hostname serves every service, so the cost is one Tailscale proxy
@@ -150,7 +150,7 @@ sequenceDiagram
     pp->>pp: verify HMAC signature and expiry
     pp->>s3: shares/id.json, sites/page/current.json
     pp->>s3: sites/page/generation/index.html
-    pp-->>v: page, sandboxed by CSP, noindex, no-store
+    pp-->>v: page, no service workers, noindex, no-store
 ```
 
 Details: [Public sharing](../systems/Public-Sharing.md).

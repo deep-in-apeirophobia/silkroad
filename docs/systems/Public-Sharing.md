@@ -4,7 +4,7 @@
 
 Pages live on the tailnet. To show one to someone outside it, the **owner**
 creates a share link. The link serves exactly the generation the owner
-approved, from a separate, sandboxed server, on a separate public hostname.
+approved, from a separate server, on a separate public hostname.
 
 Contract: [pages-api, "Public shares"](../pages-api.md#public-shares-step-5).
 
@@ -61,7 +61,7 @@ flowchart TD
     match -- no --> nf
     match -- yes --> cur{"current.json generation<br/>== shared generation?"}
     cur -- "no: republished,<br/>expired or deleted" --> nf
-    cur -- yes --> serve["serve sites/page/generation/path<br/>sandbox CSP, no-store, no-referrer"]
+    cur -- yes --> serve["serve sites/page/generation/path<br/>no service workers, no-store, no-referrer"]
 ```
 
 **Republishing invalidates a link.** The owner approved one generation, not
@@ -81,22 +81,31 @@ and **holds** its generation:
 - `ap page rm` revokes holding shares first, so a deliberate delete still
   takes the link down.
 
-## The sandbox
+## One shared origin
 
 Every response carries:
 
 ```
-Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups
-  allow-popups-to-escape-sandbox allow-modals allow-downloads; worker-src 'none'
+Content-Security-Policy: worker-src 'none'
 Referrer-Policy: no-referrer
 Cache-Control: no-store
-Access-Control-Allow-Origin: *
 ```
 
-There is no `allow-same-origin`, so each shared page runs in an opaque
-origin. It cannot read or set cookies for the owner's domains, and
-`localStorage`, `sessionStorage` and IndexedDB throw. **Pages that need
-storage do not work when shared.**
+A shared page runs in the share host's normal origin, so cookies,
+`localStorage`, `sessionStorage` and IndexedDB work. **Shared pages are not
+isolated from each other**, by the owner's choice:
+
+- Any shared page can read, change and delete what another stored in the same
+  browser, even after that page's link has expired or been revoked. Prefix
+  storage keys with the page name, and never store secrets.
+- A shared page can set cookies for the parent domain and is same-site with
+  its other subdomains. A [public service](Services.md#public-services) there
+  should use `__Host-` cookies and check `Origin` or `Sec-Fetch-Site` on
+  requests that change state.
+
+`worker-src 'none'` stops a page from registering a service worker, which
+could keep serving it after its link ends. It blocks Web Workers too. It does
+not stop a deliberately hostile page: see the contract.
 
 ## Path to the public server
 

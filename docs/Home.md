@@ -53,7 +53,7 @@ flowchart LR
 |---|---|
 | [Messaging](systems/Messaging.md) | `ap notify`: Telegram and email to the owner, grants for anyone else, retries |
 | [Pages and artifacts](systems/Pages-and-Artifacts.md) | `ap publish` to a tailnet URL, generations, expiry; private artifact storage |
-| [Public sharing](systems/Public-Sharing.md) | Signed and slug share links through Cloudflare to a sandboxed public server |
+| [Public sharing](systems/Public-Sharing.md) | Signed and slug share links through Cloudflare to a separate public server |
 | [Services](systems/Services.md) | `ap deploy`: gateway to services repository to Flux to namespace `services` |
 | [Agent environments](systems/Agent-Environments.md) | `cluster-main` and `cluster-untrusted`: T3 Code servers in the cluster |
 | [GitHub access](systems/GitHub-Access.md) | GitHub App tokens, one repository and one hour at a time |
