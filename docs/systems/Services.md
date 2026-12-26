@@ -235,7 +235,9 @@ sequenceDiagram
   hosts. Each visitor (by `CF-Connecting-IP`) gets 30 requests per second,
   with a burst of 60.
 - **Its own origin:** the service is served at `/`, nothing stripped, so
-  cookies, storage and service workers belong to it. Use a public service,
+  storage and service workers belong to it. Shared pages and sibling services
+  can still set cookies for the parent domain, so use `__Host-` cookies and
+  check `Origin` or `Sec-Fetch-Site`. Use a public service,
   not a shared page, for an app that needs private storage, a service worker
   or installation: shared pages
   [all use one origin](Public-Sharing.md#one-shared-origin).
