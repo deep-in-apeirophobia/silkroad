@@ -211,7 +211,8 @@ Also:
   links.
 - `PANEL_SHARE_HOSTS` (comma-separated, e.g.
   `share.atrin.dev,share.atrin-hojjat.com`): slug share URLs on these hosts
-  are links. Empty: they are shown as text.
+  are links. Empty: they are shown as text. `PANEL_SHARE_WILDCARD_DOMAINS`
+  does the same for subdomain shares, `https://<slug>.<domain>/`.
 - `PANEL_GATEWAY_TOKEN_FILE` (default
   `/var/run/secrets/agent-platform/token`, the projected token): re-read on
   every call.

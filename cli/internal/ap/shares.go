@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 )
 
@@ -15,6 +16,7 @@ type share struct {
 	Slug      string `json:"slug"`
 	URL       string `json:"url"`
 	ExpiresAt string `json:"expires_at"`
+	Subdomain bool   `json:"subdomain"`
 }
 
 func (c *cmd) share(args []string) error {
@@ -34,6 +36,7 @@ func (c *cmd) share(args []string) error {
 	ttl := fs.Int("ttl-days", 7, "")
 	slug := fs.String("slug", "", "")
 	permanent := fs.Bool("permanent", false, "")
+	subdomain := fs.Bool("subdomain", false, "")
 	pos, err := c.parse(fs, args)
 	if err != nil {
 		return err
@@ -43,8 +46,8 @@ func (c *cmd) share(args []string) error {
 		ttlSet = ttlSet || f.Name == "ttl-days"
 		slugSet = slugSet || f.Name == "slug"
 	})
-	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) || (slugSet && *slug == "") {
-		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent]]")
+	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) || (*subdomain && !*permanent) || (slugSet && *slug == "") {
+		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent [--subdomain]]]")
 	}
 	if err := checkPageName(pos[0]); err != nil {
 		return err
@@ -59,6 +62,12 @@ func (c *cmd) share(args []string) error {
 		}
 		path += "&slug=" + *slug
 	}
+	if *subdomain {
+		if strings.HasSuffix(*slug, "-") || strings.HasPrefix(*slug, "xn--") {
+			return usagef("invalid subdomain %q: it must not end with - or start with xn--", *slug)
+		}
+		path += "&subdomain=true"
+	}
 	cl, err := c.client()
 	if err != nil {
 		return err
@@ -68,11 +77,11 @@ func (c *cmd) share(args []string) error {
 	if err != nil {
 		return err
 	}
-	// A gateway that predates slugs ignores the parameters and makes a
+	// A gateway that predates slugs or subdomains ignores the parameters and makes a
 	// token share: never hand that out as if it were what was asked for.
-	if v.Slug != *slug || (*permanent && v.ExpiresAt != "") {
-		return fmt.Errorf("the gateway made a different share than asked (slug %q, expires %q): it may predate slug or permanent shares; revoke it with `ap share revoke %s`",
-			v.Slug, v.ExpiresAt, v.ID)
+	if v.Slug != *slug || (*permanent && v.ExpiresAt != "") || v.Subdomain != *subdomain {
+		return fmt.Errorf("the gateway made a different share than asked (slug %q, expires %q, subdomain %t): it may predate slug, permanent or subdomain shares; revoke it with `ap share revoke %s`",
+			v.Slug, v.ExpiresAt, v.Subdomain, v.ID)
 	}
 	if c.json {
 		c.writeRaw(data)

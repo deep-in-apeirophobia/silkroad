@@ -103,6 +103,7 @@ rotate it, change the env var and restart. Keys created through
 | `AP_FLUX_RECEIVER_URL` | none | Flux `Receiver` webhook URL, poked after each change; without it Flux syncs on its interval |
 | `AP_IMAGE_ALLOW` | none | comma-separated image prefixes, e.g. `ghcr.io/<owner>/`; none means every image is refused |
 | `AP_SERVICES_BASE_URL` | none | service URLs are `<this>/<name>/`, e.g. `https://svc.<tailnet>.ts.net` |
+| `AP_SHARE_WILDCARD_DOMAIN` | none | parent of subdomain shares, `https://<slug>.<domain>/`; must not be in `AP_PUBLIC_DOMAINS` or cover the share host. Unset: `ap share --subdomain` is `400 storage_unavailable` |
 | `AP_POSTGRES_ADMIN_URL` | none | `postgres://` admin URL of the shared Postgres; enables `database: true` |
 | `AP_GITHUB_TOKEN` | none | read-only token for the protected-service commit check (public repos work without) |
 | `AP_VIEWER_IDENTITIES` | none | comma-separated identity names that are `viewer`s, e.g. `sa:agent-platform:panel` |

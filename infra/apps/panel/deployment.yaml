@@ -56,6 +56,8 @@ spec:
             # Slug share URLs on these hosts are links (public by design).
             - name: PANEL_SHARE_HOSTS
               value: share.atrin.dev,share.atrin-hojjat.com
+            - name: PANEL_SHARE_WILDCARD_DOMAINS
+              value: shares.atrin.dev
             - name: GOMEMLIMIT
               value: 48MiB
           envFrom:

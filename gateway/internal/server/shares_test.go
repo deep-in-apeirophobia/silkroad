@@ -371,3 +371,59 @@ func TestSlugShareRecovery(t *testing.T) {
 		t.Fatal(string(b))
 	}
 }
+
+func TestSubdomainShares(t *testing.T) {
+	e := newStorageEnv(t, func(c *Config) {
+		c.ShareBaseURL = "https://share.example.com"
+		c.ShareKey = strings.Repeat("x", 32)
+		c.ShareWildcardDomain = "shares.example.com"
+	})
+	agent := e.identity("builder", "agent")
+	site := makeTarGz(t, file("index.html", "app"))
+	e.publish(agent, "site", site, "")
+
+	const q = "/v1/pages/site/shares?slug=app&permanent=true"
+	if r := e.do("POST", q+"&subdomain=true", agent, nil); r.str("error", "owner_command") != "ap share site --slug app --permanent --subdomain" {
+		t.Fatal(r.raw)
+	}
+	for _, bad := range []string{"subdomain=true", "slug=app&subdomain=true", "slug=app&subdomain=true&ttl_days=3",
+		"slug=app-&permanent=true&subdomain=true", "slug=xn--a&permanent=true&subdomain=true", "slug=app&permanent=true&subdomain=maybe"} {
+		if r := e.do("POST", "/v1/pages/site/shares?"+bad, e.adminKey, nil); r.code != 400 {
+			t.Fatal(bad, r.raw)
+		}
+	}
+	record := func() string {
+		b, _ := e.fake.Object("pages", slugKey("app"))
+		return string(b)
+	}
+	sitemap := func() string {
+		b, _ := e.fake.Object("pages", sitemapKey)
+		return string(b)
+	}
+
+	// Opt-in: a permanent slug share is a path unless asked otherwise.
+	if r := e.do("POST", q, e.adminKey, nil); r.str("url") != "https://share.example.com/app/" || strings.Contains(r.raw+record(), "subdomain") || !strings.Contains(sitemap(), "/app/") {
+		t.Fatal(r.raw, record(), sitemap())
+	}
+	r := e.do("POST", q+"&subdomain=true", e.adminKey, nil)
+	if r.code != 200 || r.str("url") != "https://app.shares.example.com/" || r.body["subdomain"] != true ||
+		!strings.Contains(record(), `"subdomain":true`) || strings.Contains(sitemap(), "app") {
+		t.Fatal(r.raw, record(), sitemap())
+	}
+	if l := e.do("GET", "/v1/shares", e.identity("panel", "viewer"), nil); !strings.Contains(l.raw, `"url":"https://app.shares.example.com/"`) {
+		t.Fatal(l.raw)
+	}
+	// A republish keeps it on its host while it runs out.
+	e.publish(agent, "site", site, "")
+	if got := record(); !strings.Contains(got, `"subdomain":true`) || strings.Contains(got, `"expires_at":null`) {
+		t.Fatal(got)
+	}
+
+	e.srv.cfg.ShareWildcardDomain = ""
+	if r := e.do("POST", q+"&subdomain=true", e.adminKey, nil); r.code != 400 || errCode(r) != "storage_unavailable" {
+		t.Fatal(r.raw)
+	}
+	if l := e.do("GET", "/v1/shares", e.adminKey, nil); strings.Contains(l.raw, `"url"`) {
+		t.Fatal(l.raw)
+	}
+}

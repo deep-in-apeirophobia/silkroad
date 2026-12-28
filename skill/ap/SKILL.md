@@ -93,14 +93,17 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   index (it is listed in the share host's sitemap); suggest it only for pages
   meant to be public. `--slug <name> --permanent` never expires and outlives
   the page's TTL; after a republish it serves the old version for 7 more days
-  unless the owner shares the page again. Anyone with it can read every file in that publish.
+  unless the owner shares the page again. Adding `--subdomain` to that puts the
+  page at the root of its own host (`<name>.<shares domain>/`): suggest it only
+  for an app that should be installable or work offline (PWA). Anyone with it can read every file in that publish.
   Links last 7 days by default, at most 30, and end sooner if the page expires,
   is deleted or is republished. The owner can list links and their URLs with
   `ap share list [<page>]` and revoke one with `ap share revoke <id>`.
 - Cookies, `localStorage`, `sessionStorage` and IndexedDB work on a shared
   page, but every share link on the host uses the same storage: any shared page
   can read, change or delete another's data. Prefix keys with the page name and
-  never store secrets. Service workers and Web Workers are blocked. Use
+  never store secrets. Service workers and Web Workers are blocked. A
+  `--subdomain` share has its own storage and allows both. Use
   relative paths for the page's files.
 - A page expires 30 days after its last publish (`--ttl-days 1-30` for less).
   Republishing the same `--name` replaces it and resets the clock. Only the

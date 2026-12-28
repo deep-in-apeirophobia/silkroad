@@ -160,6 +160,8 @@ var migrations = []string{
 		host    TEXT NOT NULL UNIQUE,
 		repo    TEXT NOT NULL
 	);`,
+	// A slug share that is its own host rather than a path on the share host.
+	`ALTER TABLE page_shares ADD COLUMN subdomain INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

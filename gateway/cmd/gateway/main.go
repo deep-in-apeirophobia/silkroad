@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -97,6 +98,7 @@ type config struct {
 	pagesBaseURL    string
 	shareBaseURL    string
 	shareKey        string
+	shareWildcard   string
 	artifactMax     string
 
 	servicesRepo     string
@@ -149,6 +151,7 @@ func loadConfig() config {
 		pagesBaseURL:    get("AP_PAGES_BASE_URL", ""),
 		shareBaseURL:    get("AP_SHARE_BASE_URL", ""),
 		shareKey:        get("AP_SHARE_KEY", ""),
+		shareWildcard:   get("AP_SHARE_WILDCARD_DOMAIN", ""),
 		artifactMax:     get("AP_ARTIFACT_MAX_BYTES", ""),
 
 		servicesRepo:     get("AP_SERVICES_REPO", ""),
@@ -319,13 +322,14 @@ func run(log *slog.Logger) error {
 		DefaultChannel: defaultChannel,
 		Logger:         log,
 
-		Pages:            objects.pages,
-		Artifacts:        objects.artifacts,
-		PagesBaseURL:     cfg.pagesBaseURL,
-		ShareBaseURL:     cfg.shareBaseURL,
-		ShareKey:         cfg.shareKey,
-		TelegramOwner:    botOwner,
-		ArtifactMaxBytes: objects.artifactMax,
+		Pages:               objects.pages,
+		Artifacts:           objects.artifacts,
+		PagesBaseURL:        cfg.pagesBaseURL,
+		ShareBaseURL:        cfg.shareBaseURL,
+		ShareKey:            cfg.shareKey,
+		ShareWildcardDomain: cfg.shareWildcard,
+		TelegramOwner:       botOwner,
+		ArtifactMaxBytes:    objects.artifactMax,
 
 		Services: services,
 		GitHub:   githubApp,
@@ -424,6 +428,31 @@ type objectStorage struct {
 	artifactMax      int64
 }
 
+// checkShareWildcard refuses a wildcard domain whose names could collide with
+// the share host or with services' public hosts.
+func checkShareWildcard(cfg config) error {
+	d := cfg.shareWildcard
+	if d == "" {
+		return nil
+	}
+	if !service.ValidDomain(d) {
+		return fmt.Errorf("AP_SHARE_WILDCARD_DOMAIN %q must be a lowercase domain such as shares.example.com", d)
+	}
+	if u, err := url.Parse(cfg.shareBaseURL); err == nil {
+		if h := strings.ToLower(u.Hostname()); h == d || strings.HasSuffix(h, "."+d) {
+			return fmt.Errorf("AP_SHARE_WILDCARD_DOMAIN %q covers the host of AP_SHARE_BASE_URL", d)
+		}
+	}
+	domains, err := service.ParsePublicDomains(cfg.publicDomains)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(domains, d) {
+		return fmt.Errorf("AP_SHARE_WILDCARD_DOMAIN %q is in AP_PUBLIC_DOMAINS: a share could take a service's host", d)
+	}
+	return nil
+}
+
 // storageConfig builds the S3 buckets from AP_S3_*. Without
 // AP_S3_ENDPOINT it returns no buckets and the gateway runs without pages
 // and artifacts.
@@ -447,6 +476,9 @@ func storageConfig(cfg config) (objectStorage, error) {
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || strings.ContainsAny(cfg.shareBaseURL, "?#") {
 			return out, errors.New("AP_SHARE_BASE_URL must be an HTTPS origin")
 		}
+	}
+	if err := checkShareWildcard(cfg); err != nil {
+		return out, err
 	}
 	if cfg.pagesBaseURL == "" {
 		return out, errors.New("AP_S3_ENDPOINT is set, so AP_PAGES_BASE_URL is required (e.g. https://pages.<tailnet>.ts.net)")

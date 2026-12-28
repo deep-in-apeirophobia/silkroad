@@ -41,6 +41,9 @@ type Config struct {
 	// ShareHosts are the public share hostnames (PANEL_SHARE_HOSTS), e.g.
 	// share.atrin.dev. Slug share URLs on them are rendered as links.
 	ShareHosts []string
+	// ShareWildcardDomains are the parents of subdomain shares
+	// (PANEL_SHARE_WILDCARD_DOMAINS): <slug>.<domain> is rendered as a link.
+	ShareWildcardDomains []string
 	// Timeout bounds each call to a source. Default 4 seconds.
 	Timeout time.Duration
 	Logger  *slog.Logger
@@ -62,6 +65,7 @@ type Server struct {
 	svcHost, pagesHost string
 	panelHost          string
 	shareHosts         []string
+	shareWildcard      []string
 	timeout            time.Duration
 	log                *slog.Logger
 	now                func() time.Time
@@ -104,6 +108,11 @@ func New(cfg Config) (*Server, error) {
 	for _, h := range cfg.ShareHosts {
 		if h = strings.ToLower(strings.Trim(strings.TrimSpace(h), ".")); h != "" {
 			s.shareHosts = append(s.shareHosts, h)
+		}
+	}
+	for _, d := range cfg.ShareWildcardDomains {
+		if d = strings.ToLower(strings.Trim(strings.TrimSpace(d), ".")); d != "" {
+			s.shareWildcard = append(s.shareWildcard, d)
 		}
 	}
 	if d := strings.ToLower(strings.Trim(cfg.TailnetDomain, ".")); d != "" {

@@ -43,12 +43,24 @@ func (s *Server) slugLock(slug string) func() { return s.pageLocks.lock("slug/" 
 
 func validSlug(v string) bool { return pageName.MatchString(v) && !reservedPageName(v) }
 
+// validSubdomain reports whether a slug can also be a host name: no trailing
+// hyphen, and not read as punycode.
+func validSubdomain(slug string) bool {
+	return validSlug(slug) && !strings.HasSuffix(slug, "-") && !strings.HasPrefix(slug, "xn--")
+}
+
 type shareView struct {
 	store.Share
 	URL string `json:"url,omitempty"`
 }
 
 func (s *Server) shareJSON(v store.Share) shareView {
+	if v.Subdomain {
+		if s.cfg.ShareWildcardDomain == "" { // turned off since: no host serves it
+			return shareView{Share: v}
+		}
+		return shareView{v, "https://" + v.Slug + "." + s.cfg.ShareWildcardDomain + "/"}
+	}
 	base := strings.TrimRight(s.cfg.ShareBaseURL, "/") + "/"
 	if v.Slug != "" {
 		return shareView{v, base + v.Slug + "/"}
@@ -119,6 +131,19 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		}
 		permanent = b
 	}
+	subdomain := false
+	if q.Has("subdomain") {
+		b, err := strconv.ParseBool(q.Get("subdomain"))
+		if err != nil || (b && !permanent) {
+			writeError(w, 400, "invalid_request", "subdomain=true needs a slug and permanent=true", "")
+			return
+		}
+		if b && !validSubdomain(slug) {
+			writeError(w, 400, "invalid_request", "a subdomain slug must not end with - or start with xn--", "")
+			return
+		}
+		subdomain = b
+	}
 	subcommand := name == "list" || name == "revoke"
 	flags := ""
 	if q.Has("ttl_days") || (subcommand && !permanent) {
@@ -130,6 +155,9 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if permanent {
 		flags += " --permanent"
 	}
+	if subdomain {
+		flags += " --subdomain"
+	}
 	cmd := "ap share " + name + flags
 	if subcommand {
 		cmd = "ap share" + flags + " -- " + name
@@ -137,7 +165,11 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if !s.shareAdmin(w, r, cmd) || !s.sharingReady(w) {
 		return
 	}
-	v, err := s.createShare(context.WithoutCancel(r.Context()), shareRequest{Page: name, Days: days, Slug: slug, Permanent: permanent})
+	if subdomain && s.cfg.ShareWildcardDomain == "" {
+		writeError(w, 400, "storage_unavailable", "subdomain shares are not configured on this gateway (AP_SHARE_WILDCARD_DOMAIN)", "")
+		return
+	}
+	v, err := s.createShare(context.WithoutCancel(r.Context()), shareRequest{Page: name, Days: days, Slug: slug, Permanent: permanent, Subdomain: subdomain})
 	var se storageFailure
 	var taken slugInUse
 	switch {
@@ -167,6 +199,8 @@ type shareRequest struct {
 	// the files stay and the link serves them past the page's expiry. A
 	// republish gives it holdExpiry (see holdGenerations).
 	Permanent bool
+	// Subdomain (permanent shares only) makes the slug a host of its own.
+	Subdomain bool
 }
 
 // createShare links the page's current generation for req.Days, capped at
@@ -194,7 +228,7 @@ func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share
 	var id [16]byte
 	rand.Read(id[:])
 	v := store.Share{ID: hex.EncodeToString(id[:]), Page: req.Page, Generation: p.Generation, ExpiresAt: expires,
-		Slug: req.Slug, HoldsGeneration: req.Permanent}
+		Slug: req.Slug, HoldsGeneration: req.Permanent, Subdomain: req.Subdomain}
 	data, _ := json.Marshal(v)
 	if req.Slug != "" {
 		return v, s.putSlugShare(ctx, v, data)
@@ -552,7 +586,7 @@ func (s *Server) reconcileSlugRecord(ctx context.Context, slug string) {
 // sitemapKey is outside slugs/ so no slug can name it.
 const sitemapKey = "sitemap.xml"
 
-// writeSitemap renders the live slug shares into the pages bucket, where
+// writeSitemap renders the live path slug shares into the pages bucket, where
 // the public pages server serves it at /sitemap.xml. Token links never
 // appear in it. URLs use AP_SHARE_BASE_URL, the host links are printed for.
 func (s *Server) writeSitemap(ctx context.Context) {

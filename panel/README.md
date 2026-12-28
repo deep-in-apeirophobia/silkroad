@@ -130,7 +130,7 @@ ANSI colour codes are stripped from logs, runs of combining marks are
 capped, and every field has a length limit. Links are rendered only to
 `https://svc.<PANEL_TAILNET_DOMAIN>/...`,
 `https://pages.<PANEL_TAILNET_DOMAIN>/...` and slug share URLs on
-`PANEL_SHARE_HOSTS`; any other URL is shown as text.
+`PANEL_SHARE_HOSTS` or under `PANEL_SHARE_WILDCARD_DOMAINS`; any other URL is shown as text.
 Service names are used in a path or a LogsQL query only if they match
 `^[a-z][a-z0-9-]{0,39}$`.
 
@@ -177,6 +177,7 @@ OAuth servers are in-process fakes.
 | `PANEL_ALLOWED_DID` | none | the one DID allowed to log in (required with the public listener) |
 | `PANEL_SESSION_KEY` | none | at least 32 bytes (required with the public listener) |
 | `PANEL_TAILNET_DOMAIN` | none | e.g. `tail1234.ts.net`: link targets and the accepted tailnet Host |
+| `PANEL_SHARE_WILDCARD_DOMAINS` | none | comma-separated parents of subdomain shares; `https://<slug>.<domain>/` is rendered as a link |
 | `PANEL_SHARE_HOSTS` | none | comma-separated public share hosts whose slug URLs are rendered as links |
 | `PANEL_GATEWAY_URL` | `http://gateway.agent-platform.svc.cluster.local:8080` | gateway |
 | `PANEL_GATEWAY_TOKEN_FILE` | `/var/run/secrets/agent-platform/token` | bearer token, re-read on every call |
