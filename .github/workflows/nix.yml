@@ -5,7 +5,17 @@
 name: nix
 
 on:
+  # The flake and every source it builds from (`src` and the ap skill in
+  # flake.nix). Add a directory here when flake.nix starts using it.
   pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - "cli/**"
+      - "gateway/**"
+      - "pages/**"
+      - "skill/ap/**"
+      - .github/workflows/nix.yml
   workflow_dispatch: {}
 
 permissions: {}
