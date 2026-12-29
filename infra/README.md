@@ -936,24 +936,25 @@ route, as in `apps/pages/public-ingress.yaml`.
 
 ### Users' apps
 
-People you allow to use `cluster-untrusted` can publish at
-`https://<app>.<user id>.tinyapps.atrin.dev/` (`docs/pages-api.md`, "Users'
-shares"). To let someone in:
+People you register can publish through `cluster-untrusted`: each app at its own
+host `https://<app>.<user id>.tinyapps.atrin.dev/`, and links on
+`share.atrin.dev` for at most 7 days (`docs/pages-api.md`, "Users' shares").
+They only need Telegram, not the tailnet or T3. To let someone in:
 
 1. **OWNER** `ap user add telegram:<numeric user id>`, or `ap user add
    bluesky:did:plc:<id> --telegram <numeric user id>`. Without `--telegram` you
    approve that Bluesky user's apps yourself.
 2. They open the bot in Telegram and press Start.
-3. The bot's question links the page on `https://pages.<tailnet>.ts.net`. If your
-   tailnet policy keeps them from it, they approve without seeing the page. If it
-   lets them in, they can open every page, not only their own: pages, services and
-   the panel have no login on the tailnet.
 
 Their agents then run `ap share <page> --slug <app> --permanent --subdomain
---user telegram:<id>`, and the bot asks them. `ap share list` shows the result,
+--user telegram:<id>`, or `ap share <page> --user telegram:<id>` for a link, and
+the bot asks them. They see the page once it is public. `ap share list` shows the result,
 `ap share revoke <id>` takes one app down, and `ap user rm <user>` takes down
-all of a user's apps. It does not remove their access to T3: T3 has no list of
-people, so also revoke their session there (`docs/agent-env.md`, "Linking").
+all of a user's apps and links.
+
+Nothing passes a user's Telegram messages on to an agent yet: `DESIGN.md` defers
+a Telegram dispatcher. Until there is one, someone with access to T3 starts the
+agent for them.
 
 The route is `apps/pages/public-user-ingress.yaml`. The certificate,
 `apps/pages/public-user-cert.yaml`, is the one object of this repository that
@@ -963,9 +964,9 @@ users' hosts, and the next approval puts them all back.
 
 What this leaves open:
 
-- **These are other people's pages under `atrin.dev`.** A phishing page there
-  can get the whole domain flagged by browsers, the portfolio included. A domain
-  used for nothing else avoids that, and the cookie problem below. Changing it
+- These are other people's pages under `atrin.dev`, accepted because the owner
+  trusts them. A page that browsers flag as phishing can get the whole domain
+  flagged, the portfolio included. Moving to a domain used for nothing else
   means the places listed under "Subdomain shares", the two `public-user-*`
   files and the pattern in the admission policy.
 - They can set cookies for `atrin.dev` and are same-site with everything on it.

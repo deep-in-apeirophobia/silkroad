@@ -80,10 +80,10 @@ func (e *userEnv) request(page, app string) (approve, decline string) {
 		e.t.Fatal(r.raw, len(msgs)-before)
 	}
 	m := msgs[before]
-	if m.To != "1234567" || !strings.Contains(m.Body, r.str("url")) {
+	if m.To != "1234567" || !strings.Contains(m.Body, r.str("url")) || strings.Contains(m.Body, pagesBase) {
 		e.t.Fatal(m)
 	}
-	return m.Buttons[1][0].Data, m.Buttons[1][1].Data
+	return m.Buttons[0][0].Data, m.Buttons[0][1].Data
 }
 
 // tap presses a button in from's private chat.
@@ -233,7 +233,7 @@ func TestUserShareBluesky(t *testing.T) {
 	if r := e.ask(e.agent, "site", "other", subject); r.code != 202 || e.tg.messages()[0].To != "888" {
 		t.Fatal(r.raw)
 	}
-	approve := e.tg.messages()[0].Buttons[1][0].Data
+	approve := e.tg.messages()[0].Buttons[0][0].Data
 	e.tap(alice, approve)
 	if e.live("other." + bobDID) {
 		t.Fatal("approved by another user")
@@ -397,7 +397,7 @@ func TestUserShareNewApprover(t *testing.T) {
 	if r := e.ask(e.agent, "site", "test", subject); r.code != 202 || len(e.tg.messages()) != 2 || e.tg.messages()[1].To != "999" {
 		t.Fatal(r.raw, e.tg.messages())
 	}
-	e.tap(888, e.tg.messages()[0].Buttons[1][0].Data)
+	e.tap(888, e.tg.messages()[0].Buttons[0][0].Data)
 	if e.live("test." + bobDID) {
 		t.Fatal("the old approver published")
 	}
@@ -476,5 +476,76 @@ func TestRemoveShareUser(t *testing.T) {
 	e.do("PUT", "/v1/share-users/telegram:1234567", e.adminKey, nil)
 	if r := e.ask(e.agent, "site", "test", "telegram:1234567"); r.code != 502 || !strings.Contains(r.raw, "Start") {
 		t.Fatal(r.raw)
+	}
+}
+
+func TestUserLink(t *testing.T) {
+	e := newUserEnv(t)
+	ask := func(token, query string) resp {
+		return e.do("POST", "/v1/pages/site/shares?user=telegram:1234567"+query, token, nil)
+	}
+	// Named or permanent addresses on the share host are not for users, not
+	// even when the owner asks by mistake.
+	for _, q := range []string{"&slug=home", "&slug=home&permanent=true", "&ttl_days=8", "&ttl_days=30"} {
+		for _, token := range []string{e.agent, e.adminKey} {
+			if r := ask(token, q); r.code != 400 {
+				t.Fatal(q, r.raw)
+			}
+		}
+	}
+	r := ask(e.agent, "")
+	if r.code != 202 || r.str("url") != "" || ask(e.agent, "").code != 202 || len(e.tg.messages()) != 1 {
+		t.Fatal(r.raw)
+	}
+	m := e.tg.messages()[0]
+	if !strings.Contains(m.Body, "7 days") || strings.Contains(m.Body, pagesBase) {
+		t.Fatal(m.Body)
+	}
+	e.tap(999, m.Buttons[0][0].Data)
+	if n := len(e.fake.Keys("pages", "shares/")); n != 0 {
+		t.Fatal("public without approval", n)
+	}
+	got, _ := e.tap(alice, m.Buttons[0][0].Data)
+	if !strings.Contains(got.Text, "https://share.example.com/") || len(e.fake.Keys("pages", "shares/")) != 1 || e.cert.sets != 0 {
+		t.Fatal(got)
+	}
+	links := e.shares()
+	if len(links) != 1 || links[0]["user"] != "1234567" || links[0]["expires_at"] != rfc3339(e.clock.Add(7*24*time.Hour)) {
+		t.Fatal(links)
+	}
+	// Theirs to remove, and nobody else's.
+	id := links[0]["id"].(string)
+	e.tap(999, "v"+id)
+	if len(e.shares()) != 1 {
+		t.Fatal("a stranger removed it")
+	}
+	if r := e.srv.userApps(t.Context(), []store.ShareUser{{Label: "1234567"}}); len(r.Buttons) != 1 || r.Buttons[0][0].Text != "Remove link to site" {
+		t.Fatal(r)
+	}
+	e.tap(alice, "v"+id)
+	if len(e.shares()) != 0 || len(e.fake.Keys("pages", "shares/")) != 0 {
+		t.Fatal("not removed")
+	}
+	// The owner's own links are not a user's to remove.
+	own := e.do("POST", "/v1/pages/site/shares", e.adminKey, nil)
+	e.tap(alice, "v"+own.str("id"))
+	if len(e.shares()) != 1 {
+		t.Fatal("a user removed the owner's link")
+	}
+	// Links have their own limit and go with the user.
+	for range maxUserLinks {
+		if r := ask(e.adminKey, "&ttl_days=2"); r.code != 200 {
+			t.Fatal(r.raw)
+		}
+	}
+	if r := ask(e.adminKey, ""); r.code != 409 {
+		t.Fatal(r.raw)
+	}
+	if r := e.ask(e.adminKey, "site", "test", "telegram:1234567"); r.code != 200 {
+		t.Fatal(r.raw)
+	}
+	e.do("DELETE", "/v1/share-users/telegram:1234567", e.adminKey, nil)
+	if got := e.shares(); len(got) != 1 || got[0]["id"] != own.str("id") {
+		t.Fatal(got)
 	}
 }

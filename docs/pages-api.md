@@ -210,8 +210,10 @@ keep old links working; the gateway prints only the new one.
 
 ### Users' shares
 
-People the owner registers can have apps of their own at
-`https://<app>.<user id>.<AP_SHARE_WILDCARD_DOMAIN>/`. The user id is a
+People the owner registers can have apps of their own, each at its own host
+`https://<app>.<user id>.<AP_SHARE_WILDCARD_DOMAIN>/`, and token links on the
+share host for at most 7 days. They get no slug and no permanent link there. The
+user id is a
 Telegram user id, or the last part of a Bluesky account's `did:plc:` (not the
 handle, which can pass to someone else). Agents of several people may run under
 one identity, as in `cluster-untrusted`, so an agent only claims to act for a
@@ -225,11 +227,14 @@ user. The user confirms it from their own Telegram account.
 - `GET /v1/share-users` (`admin`, `viewer`): `{"users": [...]}`.
 - `DELETE /v1/share-users/{subject}` (`admin`): `204` after revoking all the
   user's shares. If storage fails the user stays; repeat the call.
-- `POST /v1/pages/{name}/shares?slug=<app>&permanent=true&subdomain=true&user=<subject>`:
+- `POST /v1/pages/{name}/shares?slug=<app>&permanent=true&subdomain=true&user=<subject>`
+  for an app, or `?ttl_days=1..7&user=<subject>` for a link (default 7). Any
+  other mix is `400 invalid_request`, also for `admin`.
   - `admin`: creates the share at once.
   - An identity in `AP_SHARE_USER_IDENTITIES`, for its own page (any other is
     `404`): the gateway asks the user in Telegram and answers `202`
-    `{"status": "approval_required", "user", "url", "expires_at"}`. The address
+    `{"status": "approval_required", "user", "url", "expires_at"}` (no `url` for
+    a link, which the bot gives the user afterwards). The address
     does not work until the user presses Approve. Asking again for the same
     page version sends no second message. `403 forbidden` for someone who is
     not registered, without telling the owner. `429 rate_limited` after five
@@ -241,13 +246,15 @@ user. The user confirms it from their own Telegram account.
   that was current when it was made. If the page is published again first,
   Approve is refused. It is also refused while the page is being published.
 - The bot answers registered users in a private chat: `/apps` lists their apps
-  with a Remove button each. The owner's commands stay the owner's.
-- The share is a subdomain share with the slug `<app>.<user id>`, the only
+  and links with a Remove button each. The owner's commands stay the owner's.
+- A link is an ordinary token share with `"user": "<user id>"`: it ends after its
+  days, or when the page is republished, expires or is deleted.
+- An app is a subdomain share with the slug `<app>.<user id>`, the only
   slugs with a dot. The public server accepts exactly that shape. Unlike other
   permanent shares it does not end after a republish, and it survives `ap page
   rm` by an agent, because another user's agent could do either. Request it
   again to update it. The owner deleting the page still takes it down.
-- `409 conflict` for a sixth app of one user, for an address that shows another
+- `409 conflict` for a sixth app or an eleventh link of one user, for an address that shows another
   page, or when the certificate limits below are reached.
 - With `AP_SHARE_USER_CERTIFICATE`, the gateway adds the host to that
   cert-manager Certificate's `dnsNames` before it creates the share, up to 100

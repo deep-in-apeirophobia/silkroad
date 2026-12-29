@@ -88,7 +88,7 @@ Agent commands:
                                    (needs credential.useHttpPath; see docs/github-app.md)
 
 Owner commands (admin key required):
-  ap share <page> [--ttl-days N] [--slug NAME [--permanent [--subdomain [--user USER]]]]
+  ap share <page> [--ttl-days N] [--slug NAME [--permanent [--subdomain]]] [--user USER]
                                    public link for this generation, 1-30 days (default 7);
                                    --slug: share.<domain>/NAME/ instead of a signed token,
                                    indexable and listed in the share host's sitemap;
@@ -96,9 +96,10 @@ Owner commands (admin key required):
                                    a republish gives it 7 days on the old version;
                                    --subdomain: NAME.<shares domain> as its own origin,
                                    for installable and offline apps (service workers);
-                                   --user: NAME.<user id>.<shares domain>, an app of a
-                                   person the owner added. Agents of a shared environment
-                                   may run this one: the user is asked in Telegram
+                                   --user: for a person the owner added, either an app at
+                                   NAME.<user id>.<shares domain> (with the three flags
+                                   above) or a link for at most 7 days. Agents of a shared
+                                   environment may run it: the user is asked in Telegram
   ap user add <user> [--telegram ID]
                                    let telegram:<id> or bluesky:did:plc:<id> have apps;
                                    --telegram: who approves for a Bluesky user

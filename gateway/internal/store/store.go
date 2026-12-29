@@ -176,6 +176,7 @@ var migrations = []string{
 		slug       TEXT NOT NULL,
 		page       TEXT NOT NULL,
 		generation TEXT NOT NULL,
+		days       INTEGER NOT NULL,
 		identity   TEXT NOT NULL,
 		created_at INTEGER NOT NULL,
 		open       INTEGER NOT NULL
@@ -183,7 +184,9 @@ var migrations = []string{
 	CREATE TABLE share_cert_adds (
 		label    TEXT NOT NULL,
 		added_at INTEGER NOT NULL
-	);`,
+	);
+	-- Whose token link it is; an app names its user in the slug.
+	ALTER TABLE page_shares ADD COLUMN user_label TEXT NOT NULL DEFAULT '';`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

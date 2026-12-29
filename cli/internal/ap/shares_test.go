@@ -74,11 +74,14 @@ func TestUserShares(t *testing.T) {
 	if r := g.run(t, "", append([]string{"share", "made"}, append(flags, "telegram:42")...)...); r.code != ExitOK || r.stdout != "https://test.42.apps.example/\n" {
 		t.Fatal(r)
 	}
+	if r := g.run(t, "", "share", "asked", "--user", "telegram:42"); r.code != ExitForbidden || g.requests[2].Query != "ttl_days=7&user=telegram:42" {
+		t.Fatal(r, g.requests[2].Query)
+	}
 	// A gateway that ignores user made some other share.
 	if r := g.run(t, "", append([]string{"share", "made"}, append(flags, "telegram:43")...)...); r.code == ExitOK || r.stdout != "" {
 		t.Fatal(r)
 	}
-	if r := g.run(t, "", "user", "add", did, "--telegram", "42"); r.code != ExitOK || g.requests[3].Query != "telegram_id=42" {
+	if r := g.run(t, "", "user", "add", did, "--telegram", "42"); r.code != ExitOK || g.requests[4].Query != "telegram_id=42" {
 		t.Fatal(r)
 	}
 	if r := g.run(t, "", "user", "add", "telegram:42"); r.code != ExitOK || !strings.Contains(r.stderr, "Start") {
@@ -92,6 +95,7 @@ func TestUserShares(t *testing.T) {
 	}
 	for _, args := range [][]string{{"user", "add", "alice"}, {"user", "add", "bluesky:alice.bsky.social"}, {"user", "add", "telegram:01"},
 		{"user", "rm"}, {"user", "add", did, "--telegram", "x"}, {"share", "made", "--slug", "test", "--permanent", "--user", "telegram:42"},
+		{"share", "made", "--slug", "test", "--user", "telegram:42"}, {"share", "made", "--ttl-days", "8", "--user", "telegram:42"},
 		append([]string{"share", "made"}, append(flags, "telegram:42&x=1")...)} {
 		if r := g.run(t, "", args...); r.code != ExitUsage {
 			t.Fatal(args, r)

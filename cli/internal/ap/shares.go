@@ -17,6 +17,7 @@ type share struct {
 	URL       string `json:"url"`
 	ExpiresAt string `json:"expires_at"`
 	Subdomain bool   `json:"subdomain"`
+	User      string `json:"user"`
 	Status    string `json:"status"` // approval_required: a user was asked
 }
 
@@ -48,8 +49,8 @@ func (c *cmd) share(args []string) error {
 		ttlSet = ttlSet || f.Name == "ttl-days"
 		slugSet = slugSet || f.Name == "slug"
 	})
-	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) || (*subdomain && !*permanent) || (*user != "" && !*subdomain) || (slugSet && *slug == "") {
-		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent [--subdomain [--user <user>]]]]")
+	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) || (*subdomain && !*permanent) || (*user != "" && !*subdomain && (slugSet || *ttl > 7)) || (slugSet && *slug == "") {
+		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent [--subdomain]]] [--user <user>]; for a user: either --slug with --permanent and --subdomain, or a link for at most 7 days")
 	}
 	if err := checkPageName(pos[0]); err != nil {
 		return err
@@ -77,7 +78,9 @@ func (c *cmd) share(args []string) error {
 			return usagef("invalid user %q: %s", *user, shareUserUsage)
 		}
 		path += "&user=" + *user
-		wantSlug += "." + m[1] + m[2]
+		if *slug != "" {
+			wantSlug += "." + m[1] + m[2]
+		}
 	}
 	cl, err := c.client()
 	if err != nil {
@@ -91,11 +94,11 @@ func (c *cmd) share(args []string) error {
 	if v.Status == "approval_required" {
 		// Not on stdout: the address does not work yet.
 		return &APIError{Status: http.StatusForbidden, Code: "approval_required",
-			Message: fmt.Sprintf("%s was asked in Telegram to approve %s by %s. It is not public until they press Approve; tell them to look there", *user, v.URL, v.ExpiresAt)}
+			Message: fmt.Sprintf("%s was asked in Telegram to approve %s by %s. It is not public until they press Approve, and the bot then gives them the address; tell them to look there", *user, orDefault(v.URL, "a link"), v.ExpiresAt)}
 	}
 	// A gateway that predates slugs or subdomains ignores the parameters and makes a
 	// token share: never hand that out as if it were what was asked for.
-	if v.Slug != wantSlug || (*permanent && v.ExpiresAt != "") || v.Subdomain != *subdomain {
+	if v.Slug != wantSlug || (*permanent && v.ExpiresAt != "") || v.Subdomain != *subdomain || (*user != "" && *slug == "" && v.User == "") {
 		return fmt.Errorf("the gateway made a different share than asked (slug %q, expires %q, subdomain %t): it may predate slug, permanent or subdomain shares; revoke it with `ap share revoke %s`",
 			v.Slug, v.ExpiresAt, v.Subdomain, v.ID)
 	}

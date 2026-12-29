@@ -148,8 +148,14 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	var user shareSubject
 	if q.Has("user") {
 		var ok bool
-		if user, ok = parseShareSubject(q.Get("user")); !ok || !subdomain {
-			writeError(w, 400, "invalid_request", "user must be telegram:<numeric id> or bluesky:did:plc:<id>, with a slug, permanent=true and subdomain=true", "")
+		if user, ok = parseShareSubject(q.Get("user")); !ok {
+			writeError(w, 400, "invalid_request", "user must be telegram:<numeric id> or bluesky:did:plc:<id>", "")
+			return
+		}
+		// Permanent and named addresses of a user are only ever under their
+		// own subdomain, not on the share host.
+		if !subdomain && (slug != "" || days > maxUserLinkDays) {
+			writeError(w, 400, "invalid_request", fmt.Sprintf("a user gets either an app (slug, permanent=true and subdomain=true) or a link without a slug for at most %d days", maxUserLinkDays), "")
 			return
 		}
 	}
@@ -174,7 +180,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if subcommand {
 		cmd = "ap share" + flags + " -- " + name
 	}
-	if user.label != "" && s.handleUserShareRequest(w, r, name, slug, user) {
+	if user.label != "" && s.handleUserShareRequest(w, r, name, slug, days, user) {
 		return
 	}
 	if !s.shareAdmin(w, r, cmd) || !s.sharingReady(w) {
@@ -188,7 +194,11 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	var v store.Share
 	var err error
 	if user.label != "" {
-		v, err = s.createUserShare(context.WithoutCancel(r.Context()), user.label, slug, name, "")
+		q := store.ShareRequest{Label: user.label, Page: name, Days: days}
+		if subdomain {
+			q.Slug, q.Days = slug+"."+user.label, 0
+		}
+		v, err = s.createUserShare(context.WithoutCancel(r.Context()), q)
 	} else {
 		v, err = s.createShare(context.WithoutCancel(r.Context()), req)
 	}
@@ -233,6 +243,7 @@ type shareRequest struct {
 	// upload holds the page's lock for as long as its sender likes, and the
 	// bot has one loop for everyone.
 	NoWait bool
+	User   string // the label of the user a token link is for
 }
 
 // createShare links the page's current generation for req.Days, capped at
@@ -269,7 +280,7 @@ func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share
 	var id [16]byte
 	rand.Read(id[:])
 	v := store.Share{ID: hex.EncodeToString(id[:]), Page: req.Page, Generation: p.Generation, ExpiresAt: expires,
-		Slug: req.Slug, HoldsGeneration: req.Permanent, Subdomain: req.Subdomain}
+		Slug: req.Slug, HoldsGeneration: req.Permanent, Subdomain: req.Subdomain, User: req.User}
 	data, _ := json.Marshal(v)
 	if req.Slug != "" {
 		return v, s.putSlugShare(ctx, v, data)

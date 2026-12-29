@@ -17,8 +17,8 @@ import (
 	"agent-platform/gateway/internal/store"
 )
 
-// Users' shares: https://<app>.<user>.<ShareWildcardDomain>/, for people the
-// owner registers (docs/pages-api.md, "Users' shares"). Agents of several
+// Users' shares: apps at https://<app>.<user>.<ShareWildcardDomain>/ and token
+// links of at most a week on the share host, for people the owner registers (docs/pages-api.md, "Users' shares"). Agents of several
 // people run under one identity, so which user asked is only the agent's
 // claim. The user proves it by pressing Approve in their own Telegram chat.
 
@@ -30,6 +30,9 @@ const (
 	maxShareRequests = 5
 	// Live apps per user.
 	maxUserShares = 5
+	// Live links per user, and how long one lasts.
+	maxUserLinks    = 10
+	maxUserLinkDays = 7
 
 	// Every new host is a new certificate. Let's Encrypt puts at most 100
 	// names on one and issues 50 a week for the whole registered domain,
@@ -158,7 +161,7 @@ func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 
 // handleUserShareRequest answers a share request for a user, unless the owner
 // has to decide or is asking: then it returns false and the caller goes on.
-func (s *Server) handleUserShareRequest(w http.ResponseWriter, r *http.Request, page, app string, u shareSubject) bool {
+func (s *Server) handleUserShareRequest(w http.ResponseWriter, r *http.Request, page, app string, days int, u shareSubject) bool {
 	ctx := r.Context()
 	id := identityFrom(ctx)
 	if !id.IsAdmin() && !slices.Contains(s.cfg.ShareRequesters, id.Name) {
@@ -167,7 +170,7 @@ func (s *Server) handleUserShareRequest(w http.ResponseWriter, r *http.Request, 
 	if !s.sharingReady(w) {
 		return true
 	}
-	if s.cfg.ShareWildcardDomain == "" {
+	if app != "" && s.cfg.ShareWildcardDomain == "" {
 		writeError(w, 400, "storage_unavailable", "subdomain shares are not configured on this gateway (AP_SHARE_WILDCARD_DOMAIN)", "")
 		return true
 	}
@@ -192,15 +195,18 @@ func (s *Server) handleUserShareRequest(w http.ResponseWriter, r *http.Request, 
 	if user.TelegramID == 0 || s.cfg.TelegramOwner == 0 {
 		return false
 	}
-	slug := app + "." + u.label
-	if old, err := s.st.ShareBySlug(ctx, slug); err == nil && old.Page != page {
+	now := s.now()
+	q := store.ShareRequest{Label: u.label, Page: page, Generation: p.Generation, Days: days, Identity: id.Name, CreatedAt: now}
+	if app != "" {
+		q.Slug, q.Days = app+"."+u.label, 0
+	}
+	if old, err := s.st.ShareBySlug(ctx, q.Slug); app != "" && err == nil && old.Page != page {
 		writeError(w, 409, "conflict", fmt.Sprintf("%s already shows page %q; the user can remove it with /apps in the bot", s.shareJSON(old).URL, old.Page), "")
 		return true
 	}
-	now := s.now()
-	req, err := s.st.OpenShareRequest(ctx, slug, page, p.Generation, now.Add(-shareRequestTTL))
+	req, err := s.st.OpenShareRequest(ctx, q, now.Add(-shareRequestTTL))
 	if errors.Is(err, store.ErrNotFound) {
-		req, ok = s.askUser(w, r, store.ShareRequest{Label: u.label, Slug: slug, Page: page, Generation: p.Generation, Identity: id.Name, CreatedAt: now}, user)
+		req, ok = s.askUser(w, r, q, user)
 		if !ok {
 			return true
 		}
@@ -208,9 +214,11 @@ func (s *Server) handleUserShareRequest(w http.ResponseWriter, r *http.Request, 
 		s.internalError(w, "get share request", err)
 		return true
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"status": "approval_required", "user": u.subject, "url": s.hostURL(slug), "expires_at": rfc3339(req.CreatedAt.Add(shareRequestTTL)),
-	})
+	out := map[string]any{"status": "approval_required", "user": u.subject, "expires_at": rfc3339(req.CreatedAt.Add(shareRequestTTL))}
+	if q.Slug != "" { // a link has no address before it exists
+		out["url"] = s.hostURL(q.Slug)
+	}
+	writeJSON(w, http.StatusAccepted, out)
 	return true
 }
 
@@ -235,15 +243,18 @@ func (s *Server) askUser(w http.ResponseWriter, r *http.Request, q store.ShareRe
 	}
 	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
 	defer cancel()
-	// Nothing in this text is the agent's own words: both names are validated.
+	what := fmt.Sprintf("An agent asks to publish an app in your name.\n\nPublic address: %s\n"+
+		"Anyone on the internet could open it, and the address contains your user id. It stays until you remove it.", s.hostURL(q.Slug))
+	if q.Slug == "" {
+		what = fmt.Sprintf("An agent asks to make a public link for you.\n\nAnyone with the link could open the page, for %d days at most.", q.Days)
+	}
+	// Nothing here is the agent's own words: the names are validated. No link to
+	// the page itself: it is on the tailnet, which users are not on.
 	_, err = tg.Send(sctx, provider.Message{
 		To: strconv.FormatInt(user.TelegramID, 10),
-		Body: fmt.Sprintf("An agent asks to publish an app in your name.\n\nPublic address: %s\nPage: %s (%s)\nAsked by: %s\n\n"+
-			"Anyone on the internet could open it, and the address contains your user id. "+
-			"Did you ask for this? If not, press Decline. The request expires in an hour.",
-			s.hostURL(q.Slug), q.Page, s.pageURL(q.Page), q.Identity),
+		Body: fmt.Sprintf("%s\n\nPage: %s\nAsked by: %s\n\nDid you ask for this? If not, press Decline. The request expires in an hour.",
+			what, q.Page, q.Identity),
 		Buttons: [][]provider.Button{
-			{{Text: "Open the page first", URL: s.pageURL(q.Page)}},
 			{{Text: "Approve", Data: string(btnApprove) + q.ID}, {Text: "Decline", Data: string(btnDecline) + q.ID}},
 		},
 	})
@@ -262,42 +273,53 @@ func (s *Server) hostURL(slug string) string {
 	return "https://" + slug + "." + s.cfg.ShareWildcardDomain + "/"
 }
 
-// createUserShare publishes page as the user's app. generation, if set, is
+// createUserShare makes the app or link q asks for. q.Generation, if set, is
 // the one the user approved.
-func (s *Server) createUserShare(ctx context.Context, label, app, page, generation string) (store.Share, error) {
+func (s *Server) createUserShare(ctx context.Context, q store.ShareRequest) (store.Share, error) {
 	s.shareUserMu.Lock()
 	defer s.shareUserMu.Unlock()
-	if _, err := s.st.GetShareUser(ctx, label); err != nil {
+	if _, err := s.st.GetShareUser(ctx, q.Label); err != nil {
 		return store.Share{}, err
 	}
-	p, err := s.st.GetPage(ctx, page)
+	p, err := s.st.GetPage(ctx, q.Page)
 	if err == nil && p.Expired(s.now()) {
 		err = store.ErrNotFound
 	}
 	if err != nil {
 		return store.Share{}, err
 	}
-	if generation != "" && p.Generation != generation {
-		return store.Share{}, shareRefusal(fmt.Sprintf("page %q changed after the request; ask again", page))
+	if q.Generation != "" && p.Generation != q.Generation {
+		return store.Share{}, shareRefusal(fmt.Sprintf("page %q changed after the request; ask again", q.Page))
 	}
-	slug := app + "." + label
-	shares, err := s.st.UserShares(ctx, label)
+	shares, err := s.st.UserShares(ctx, q.Label)
 	if err != nil {
 		return store.Share{}, err
 	}
-	others := 0
+	apps, links := 0, 0
 	for _, v := range shares {
-		if v.Slug != slug {
-			others++
+		if v.Slug == "" {
+			if live, err := s.st.ShareActive(ctx, v, s.now()); err != nil {
+				return store.Share{}, err
+			} else if live {
+				links++
+			}
+		} else if v.Slug != q.Slug {
+			apps++
 		}
 	}
-	if others >= maxUserShares {
+	if q.Slug == "" {
+		if links >= maxUserLinks {
+			return store.Share{}, shareRefusal(fmt.Sprintf("a user can have %d links; remove one first", maxUserLinks))
+		}
+		return s.createShare(ctx, shareRequest{Page: q.Page, Days: q.Days, Generation: q.Generation, NoWait: true, User: q.Label})
+	}
+	if apps >= maxUserShares {
 		return store.Share{}, shareRefusal(fmt.Sprintf("a user can have %d apps; remove one first", maxUserShares))
 	}
-	if err := s.ensureCertName(ctx, slug); err != nil {
+	if err := s.ensureCertName(ctx, q.Slug); err != nil {
 		return store.Share{}, err
 	}
-	return s.createShare(ctx, shareRequest{Page: page, Slug: slug, Permanent: true, Subdomain: true, Generation: generation, NoWait: true})
+	return s.createShare(ctx, shareRequest{Page: q.Page, Slug: q.Slug, Permanent: true, Subdomain: true, Generation: q.Generation, NoWait: true})
 }
 
 // ensureCertName puts slug's host on the users' certificate. Names of apps
@@ -371,7 +393,7 @@ func (s *Server) ensureCertName(ctx context.Context, slug string) error {
 
 const userUsage = `This bot asks you before an agent publishes an app in your name.
 
-/apps - your apps, with buttons to remove them.`
+/apps - your apps and links, with buttons to remove them.`
 
 func privateChat(user int64, chat provider.TelegramChat) bool {
 	return user > 0 && chat.Type == "private" && chat.ID == user
@@ -408,24 +430,31 @@ func (s *Server) handleUserMessage(ctx context.Context, bot TelegramBot, m *prov
 }
 
 func (s *Server) userApps(ctx context.Context, users []store.ShareUser) provider.TelegramReply {
-	r := tgText("Your apps:")
+	r := tgText("Your apps and links:")
+	live, err := s.st.Shares(ctx, "", s.now(), true)
+	if err != nil {
+		s.log.Error("telegram: list user shares", "err", err)
+		return tgText("Could not list your apps (internal error).")
+	}
 	for _, u := range users {
-		shares, err := s.st.UserShares(ctx, u.Label)
-		if err != nil {
-			s.log.Error("telegram: list user shares", "err", err)
-			return tgText("Could not list your apps (internal error).")
-		}
-		for _, v := range shares {
+		for _, v := range live {
+			if !v.OwnedBy(u.Label) {
+				continue
+			}
 			r.Text += "\n\n" + s.shareJSON(v).URL + "\nPage: " + v.Page
 			app, _, _ := strings.Cut(v.Slug, ".")
-			if len(users) > 1 { // the same app name may be there twice
+			if len(users) > 1 && v.Slug != "" { // the same app name may be there twice
 				app = v.Slug
+			}
+			if v.Slug == "" {
+				app = "link to " + v.Page
+				r.Text += "\nUntil " + v.ExpiresAt.UTC().Format("2006-01-02 15:04 MST")
 			}
 			r.Buttons = append(r.Buttons, []provider.Button{{Text: "Remove " + app, Data: string(btnRevokeApp) + v.ID}})
 		}
 	}
 	if len(r.Buttons) == 0 {
-		return tgText("You have no apps.")
+		return tgText("You have no apps or links.")
 	}
 	return r
 }
@@ -480,8 +509,7 @@ func (s *Server) userAnswer(ctx context.Context, from int64, id string, approve 
 		s.log.Info("share request declined", "user", q.Label, "page", q.Page, "identity", q.Identity)
 		return "Declined. Nothing was published.", "ok"
 	}
-	app, _, _ := strings.Cut(q.Slug, ".")
-	v, err := s.createUserShare(ctx, q.Label, app, q.Page, q.Generation)
+	v, err := s.createUserShare(ctx, q)
 	var refused shareRefusal
 	var taken slugInUse
 	switch {
@@ -497,19 +525,26 @@ func (s *Server) userAnswer(ctx context.Context, from int64, id string, approve 
 		return "Something went wrong. Check /apps to see whether it was published, or ask your agent to request it again later.", "error"
 	}
 	s.log.Info("share request approved", "user", q.Label, "page", q.Page, "identity", q.Identity, "share", v.ID)
+	if v.Slug == "" {
+		return fmt.Sprintf("Published: %s\n\nIt works until %s, or until the page changes. Remove it with /apps.",
+			s.shareJSON(v).URL, v.ExpiresAt.UTC().Format("2006-01-02 15:04 MST")), "ok"
+	}
 	return fmt.Sprintf("Published: %s\n\nA new address can take a few minutes until browsers accept it. Remove it with /apps.", s.shareJSON(v).URL), "ok"
 }
 
 func (s *Server) userRemoveApp(ctx context.Context, from int64, id string) (text, result string) {
 	ctx = context.WithoutCancel(ctx)
 	v, err := s.st.GetShare(ctx, id)
-	_, label, _ := strings.Cut(v.Slug, ".")
-	if err != nil || !isUserSlug(v.Slug) || !s.approves(ctx, from, label) {
-		return "That app is already gone. See /apps.", "stale"
+	label := v.User
+	if isUserSlug(v.Slug) {
+		_, label, _ = strings.Cut(v.Slug, ".")
+	}
+	if err != nil || label == "" || !s.approves(ctx, from, label) {
+		return "That is already gone. See /apps.", "stale"
 	}
 	if err := s.removeShare(ctx, v); err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.log.Error("remove a user's app", "slug", v.Slug, "err", err)
 		return "Could not remove it, so it is still public. Try /apps again later.", "error"
 	}
-	return "Removed: " + s.hostURL(v.Slug), "ok"
+	return "Removed: " + s.shareJSON(v).URL, "ok"
 }

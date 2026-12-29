@@ -101,9 +101,12 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
 - In the shared environment (`cluster-untrusted`), a person the owner registered
   can have the page as their own app. Ask which `telegram:<numeric id>` or
   `bluesky:did:plc:<id>` is theirs, never guess, then run `ap share <page> --slug
-  <app> --permanent --subdomain --user <user>`. It exits 4 `approval_required`:
-  the bot has asked that person in Telegram. Tell them to open the page, press
-  Approve there, and that the address contains their user id. Do not publish the
+  <app> --permanent --subdomain --user <user>`. For a link that ends after at most
+  7 days, run `ap share <page> --user <user>`; users get no other link on the share
+  host. Either exits 4 `approval_required`:
+  the bot has asked that person in Telegram. Tell them to press Approve
+  there. They cannot open the tailnet page, so describe what you made. An app's
+  address contains their user id. Do not publish the
   page again before they answer, or the approval is refused. Run it again to
   update the app after a republish. Such an app does not expire and keeps the
   approved version. A Bluesky user without Telegram gives `grant_required`: the

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 )
 
@@ -86,23 +85,10 @@ func (s *Store) DeleteShareUser(ctx context.Context, label string) error {
 	return tx.Commit()
 }
 
-// UserShares lists every share under label, live or not.
+// UserShares lists every app and link of the user label, live or not.
 func (s *Store) UserShares(ctx context.Context, label string) ([]Share, error) {
-	all, err := s.sharesWhere(ctx, `s.slug LIKE '%.%'`)
-	if err != nil {
-		return nil, err
-	}
-	var out []Share
-	for _, v := range all {
-		if strings.HasSuffix(v.Slug, "."+label) {
-			out = append(out, v)
-		}
-	}
-	return out, nil
-}
-
-func (s *Store) sharesWhere(ctx context.Context, where string) ([]Share, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+shareCols+` FROM page_shares s WHERE `+where+` ORDER BY s.slug`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+shareCols+` FROM page_shares s
+	 WHERE s.user_label=? OR s.slug LIKE '%.'||? ORDER BY s.slug IS NULL,s.slug,s.expires_at`, label, label)
 	if err != nil {
 		return nil, err
 	}
@@ -123,19 +109,20 @@ func (s *Store) sharesWhere(ctx context.Context, where string) ([]Share, error) 
 type ShareRequest struct {
 	ID         string
 	Label      string
-	Slug       string // <app>.<Label>
+	Slug       string // <app>.<Label>; "" for a link
 	Page       string
 	Generation string
+	Days       int // a link for this long; 0: an app
 	Identity   string
 	CreatedAt  time.Time
 }
 
-const shareRequestCols = `id,label,slug,page,generation,identity,created_at`
+const shareRequestCols = `id,label,slug,page,generation,days,identity,created_at`
 
 func scanShareRequest(r rowScanner) (ShareRequest, error) {
 	var q ShareRequest
 	var created int64
-	err := r.Scan(&q.ID, &q.Label, &q.Slug, &q.Page, &q.Generation, &q.Identity, &created)
+	err := r.Scan(&q.ID, &q.Label, &q.Slug, &q.Page, &q.Generation, &q.Days, &q.Identity, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return q, ErrNotFound
 	}
@@ -161,17 +148,18 @@ func (s *Store) AddShareRequest(ctx context.Context, q ShareRequest, since time.
 	if n >= limit {
 		return false, tx.Commit()
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO share_requests (`+shareRequestCols+`,open) VALUES (?,?,?,?,?,?,?,1)`,
-		q.ID, q.Label, q.Slug, q.Page, q.Generation, q.Identity, ms(q.CreatedAt)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO share_requests (`+shareRequestCols+`,open) VALUES (?,?,?,?,?,?,?,?,1)`,
+		q.ID, q.Label, q.Slug, q.Page, q.Generation, q.Days, q.Identity, ms(q.CreatedAt)); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
 }
 
 // OpenShareRequest finds an unanswered request for the same thing.
-func (s *Store) OpenShareRequest(ctx context.Context, slug, page, generation string, since time.Time) (ShareRequest, error) {
+func (s *Store) OpenShareRequest(ctx context.Context, q ShareRequest, since time.Time) (ShareRequest, error) {
 	return scanShareRequest(s.db.QueryRowContext(ctx, `SELECT `+shareRequestCols+` FROM share_requests
-	 WHERE slug=? AND page=? AND generation=? AND open=1 AND created_at>?`, slug, page, generation, ms(since)))
+	 WHERE label=? AND slug=? AND page=? AND generation=? AND days=? AND open=1 AND created_at>?`,
+		q.Label, q.Slug, q.Page, q.Generation, q.Days, ms(since)))
 }
 
 func (s *Store) GetShareRequest(ctx context.Context, id string) (ShareRequest, error) {
