@@ -62,6 +62,10 @@ spec:
             # (infra/README.md, "Users' apps").
             - name: AP_SHARE_USER_IDENTITIES
               value: sa:agents-untrusted:agent
+            # Whose bridge answers what registered users write to the Telegram
+            # bot (docs/gateway-api.md, "Chat").
+            - name: AP_CHAT_IDENTITY
+              value: sa:agents-untrusted:agent
             # The Certificate those hosts are added to
             # (apps/pages/public-user-cert.yaml).
             - name: AP_SHARE_USER_CERTIFICATE

@@ -101,6 +101,7 @@ type config struct {
 	shareWildcard   string
 	shareRequesters string
 	shareCert       string
+	chatIdentity    string
 	artifactMax     string
 
 	servicesRepo     string
@@ -156,6 +157,7 @@ func loadConfig() config {
 		shareWildcard:   get("AP_SHARE_WILDCARD_DOMAIN", ""),
 		shareRequesters: get("AP_SHARE_USER_IDENTITIES", ""),
 		shareCert:       get("AP_SHARE_USER_CERTIFICATE", ""),
+		chatIdentity:    get("AP_CHAT_IDENTITY", ""),
 		artifactMax:     get("AP_ARTIFACT_MAX_BYTES", ""),
 
 		servicesRepo:     get("AP_SERVICES_REPO", ""),
@@ -313,6 +315,10 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	chat, err := parseIdentities(cfg.chatIdentity)
+	if err != nil || len(chat) > 1 {
+		return fmt.Errorf("AP_CHAT_IDENTITY must be one identity name: %v", err)
+	}
 	viewers, err := parseIdentities(cfg.viewerIdentities)
 	if err != nil {
 		return fmt.Errorf("AP_VIEWER_IDENTITIES: %w", err)
@@ -341,6 +347,7 @@ func run(log *slog.Logger) error {
 		ShareKey:            cfg.shareKey,
 		ShareWildcardDomain: cfg.shareWildcard,
 		ShareRequesters:     requesters,
+		ChatIdentity:        strings.Join(chat, ""),
 		ShareCertificate:    shareCert,
 		TelegramOwner:       botOwner,
 		ArtifactMaxBytes:    objects.artifactMax,

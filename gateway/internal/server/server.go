@@ -50,6 +50,9 @@ type Config struct {
 	// ShareRequesters are the identities whose agents may ask a user to
 	// approve a share at <app>.<user>.<ShareWildcardDomain>.
 	ShareRequesters []string
+	// ChatIdentity is the identity whose bridge answers what users write to
+	// the bot (chat.go). Empty: there is no chat.
+	ChatIdentity string
 	// ShareCertificate holds the names of users' hosts. Nil: something else
 	// provides their certificates.
 	ShareCertificate kube.CertificateNames
@@ -104,7 +107,12 @@ type Server struct {
 	tgAnswered map[int64]time.Time
 	tgAsked    map[int64]time.Time // lists turned into questions, by message id
 
-	shareUserMu sync.Mutex // users' shares: quotas and the certificate
+	shareUserMu  sync.Mutex // users' shares: quotas and the certificate
+	chatMu       sync.Mutex
+	chatLastPoll time.Time
+	chatNew      chan struct{} // a message may be waiting
+	chatWait     time.Duration // chatPollWait; shorter in tests
+
 	sitemapMu   sync.Mutex
 	sitemapLast []byte // last sitemap written, to skip identical rewrites
 
@@ -152,6 +160,8 @@ func New(cfg Config) *Server {
 		metrics: metrics.NewRegistry(),
 
 		siteLimits: defaultSiteLimits,
+		chatNew:    make(chan struct{}, 1),
+		chatWait:   chatPollWait,
 	}
 	m := s.metrics
 	s.mHTTP = m.Counter("ap_gateway_http_requests_total", "HTTP requests by route and status code.", "route", "code")
@@ -269,6 +279,9 @@ func (s *Server) routes() {
 	s.handle("POST", "/v1/pages/{name}/shares", authenticated, s.handleCreateShare)
 	s.handle("GET", "/v1/shares", readers, s.handleListShares)
 	s.handle("DELETE", "/v1/shares/{id}", authenticated, s.handleRevokeShare)
+
+	s.handle("POST", "/v1/chat/next", authenticated, s.handleChatNext)
+	s.handle("POST", "/v1/chat/{id}/done", authenticated, s.handleChatDone)
 
 	s.handle("GET", "/v1/share-users", readers, s.handleListShareUsers)
 	s.handle("PUT", "/v1/share-users/{subject}", adminOnly, s.handlePutShareUser)

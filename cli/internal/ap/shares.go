@@ -78,6 +78,11 @@ func (c *cmd) share(args []string) error {
 			return usagef("invalid user %q: %s", *user, shareUserUsage)
 		}
 		path += "&user=" + *user
+		// In the project of a person who is being answered in the Telegram
+		// chat, their app needs no approval.
+		if key := chatKeyHere(c.getenv); key != "" {
+			path += "&chat_key=" + key
+		}
 		if *slug != "" {
 			wantSlug += "." + m[1] + m[2]
 		}
@@ -153,15 +158,15 @@ func (c *cmd) shareList(args []string) error {
 	tw := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tPAGE\tEXPIRES\tURL")
 	for _, v := range links {
-		url := v.URL
-		if url == "" {
-			url = "-" // only the owner's key gets URLs
+		link := v.URL
+		if link == "" {
+			link = "-" // only the owner's key gets URLs
 		}
 		expires := v.ExpiresAt
 		if expires == "" {
 			expires = "never"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", v.ID, v.Page, expires, url)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", v.ID, v.Page, expires, link)
 	}
 	return tw.Flush()
 }

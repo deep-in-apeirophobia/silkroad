@@ -25,6 +25,11 @@ spec:
           env:
             - name: T3_ENV_LABEL
               value: cluster-untrusted
+            # Answer registered users who write to the Telegram bot
+            # (docs/agent-env.md, "Chat"). Every answer runs an agent within this
+            # pod's memory limit; AGENT_CHAT_WORKERS (2) is how many at once.
+            - name: AGENT_CHAT
+              value: "1"
           # 1.5 GiB (DESIGN.md, memory budget). The low request makes this pod
           # the first evicted under node memory pressure, before cluster-main.
           resources:

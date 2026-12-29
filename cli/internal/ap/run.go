@@ -213,6 +213,8 @@ func run(args []string, c *cmd) int {
 		err = c.publish(rest)
 	case "share":
 		err = c.share(rest)
+	case "chat-bridge": // run by agent-env, not by people or agents
+		err = c.chatBridge(rest)
 	case "user":
 		err = c.sub("user", rest, map[string]func([]string) error{
 			"add": c.userAdd, "list": c.userList, "ls": c.userList, "rm": c.userRm,

@@ -240,6 +240,9 @@ user. The user confirms it from their own Telegram account.
     not registered, without telling the owner. `429 rate_limited` after five
     requests to a user in an hour. `502 delivery_failed` if the bot cannot
     write to them: they have to press Start in it once.
+  - The same, for an app of a person who is being answered in the chat, with
+    their key (`&chat_key=...`, which `ap` adds in their project): `200`, without
+    asking (`docs/gateway-api.md`, "Chat").
   - Anyone else, or a Bluesky user without `telegram_id`: `403 grant_required`
     with an `owner_command`, like every other share.
 - A request holds for one hour, for one answer, and only for the generation

@@ -63,6 +63,7 @@ const (
 	btnApprove   = 'a' // a<request id>: publish the app
 	btnDecline   = 'n' // n<request id>: do not
 	btnRevokeApp = 'v' // v<share id>: take one of their apps down
+	btnThread    = 't' // t<chat thread>: switch to it, or to a new one with 0
 )
 
 // RunTelegramCommands long-polls the bot and answers the owner's commands
@@ -120,10 +121,10 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u pr
 		return
 	}
 	m := u.Message
-	if m == nil || m.From == nil || m.Text == "" {
+	if m == nil || m.From == nil {
 		return
 	}
-	if s.handleUserMessage(ctx, bot, m) {
+	if s.handleUserMessage(ctx, bot, m) || m.Text == "" {
 		return
 	}
 	if !s.fromTelegramOwner(m.From.ID, m.Chat) {

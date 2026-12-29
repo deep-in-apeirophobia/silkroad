@@ -103,6 +103,19 @@ redact() {
   '
 }
 
+# With AGENT_CHAT=1 (cluster-untrusted), answer people who write to the Telegram
+# bot (docs/agent-env.md, "Chat"). It waits for T3, and starts again if it ends.
+# It logs message numbers and errors, never what people write.
+if [[ "${AGENT_CHAT:-}" == 1 ]]; then
+  (
+    until curl -fsS -o /dev/null -m 2 "http://127.0.0.1:$T3_PORT/.well-known/t3/environment" 2>/dev/null; do sleep 2; done
+    while true; do
+      /usr/local/bin/ap chat-bridge --workers "${AGENT_CHAT_WORKERS:-2}" || true
+      sleep 10
+    done
+  ) &
+fi
+
 cd /data/repos
 exec /opt/t3/t3 serve \
   --host "${T3_HOST:-0.0.0.0}" \

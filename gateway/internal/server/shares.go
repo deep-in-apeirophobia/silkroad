@@ -180,10 +180,14 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if subcommand {
 		cmd = "ap share" + flags + " -- " + name
 	}
-	if user.label != "" && s.handleUserShareRequest(w, r, name, slug, days, user) {
-		return
+	mayPublish := false // an agent, without the owner or an approval
+	if user.label != "" {
+		var done bool
+		if done, mayPublish = s.handleUserShareRequest(w, r, name, slug, days, user); done {
+			return
+		}
 	}
-	if !s.shareAdmin(w, r, cmd) || !s.sharingReady(w) {
+	if (!mayPublish && !s.shareAdmin(w, r, cmd)) || !s.sharingReady(w) {
 		return
 	}
 	if subdomain && s.cfg.ShareWildcardDomain == "" {
@@ -217,6 +221,11 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.internalError(w, "create share", err)
 	default:
+		if mayPublish {
+			if u, err := s.st.GetShareUser(r.Context(), user.label); err == nil {
+				s.chatPublished(context.WithoutCancel(r.Context()), u, v)
+			}
+		}
 		writeJSON(w, 200, s.shareJSON(v))
 	}
 }

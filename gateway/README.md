@@ -105,6 +105,7 @@ rotate it, change the env var and restart. Keys created through
 | `AP_SERVICES_BASE_URL` | none | service URLs are `<this>/<name>/`, e.g. `https://svc.<tailnet>.ts.net` |
 | `AP_SHARE_WILDCARD_DOMAIN` | none | parent of subdomain shares, `https://<slug>.<domain>/`; must not be in `AP_PUBLIC_DOMAINS` or cover the share host. Unset: `ap share --subdomain` is `400 storage_unavailable` |
 | `AP_SHARE_USER_IDENTITIES` | none | comma-separated identities whose agents may ask a user added with `ap user add` to approve a share, e.g. `sa:agents-untrusted:agent` |
+| `AP_CHAT_IDENTITY` | none | the identity whose bridge (`ap chat-bridge`) answers what users added with `ap user add` write to the Telegram bot; none means no chat |
 | `AP_SHARE_USER_CERTIFICATE` | none | cert-manager Certificate in namespace `agent-platform` that users' hosts are added to; none means something else provides their certificates |
 | `AP_POSTGRES_ADMIN_URL` | none | `postgres://` admin URL of the shared Postgres; enables `database: true` |
 | `AP_GITHUB_TOKEN` | none | read-only token for the protected-service commit check (public repos work without) |

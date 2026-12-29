@@ -79,6 +79,10 @@ records decisions already made. Do not reopen them; raise a question instead.
   - `cluster-untrusted`: inbound email and heavy browsing. No repo write
     access, no reach into the rest of the cluster (NetworkPolicy), comms to
     owner only.
+- People the owner registers can write to agents in `cluster-untrusted` through
+  the Telegram bot, each in threads of their own, and publish under their own
+  subdomain. A bridge in the pod fetches messages from the gateway; nothing
+  connects into it.
 - Worktrees are wiped on task completion; the untrusted pod is recreated on a
   schedule.
 - Model credentials are separate from the laptop's login.
@@ -100,7 +104,7 @@ records decisions already made. Do not reopen them; raise a question instead.
 5. Public exposure, share links, previews with Sablier, service inbound, panel,
    observability, then Slack.
 
-Deferred: Tangled, a Telegram dispatcher, scale-to-zero for public services,
+Deferred: Tangled, scale-to-zero for public services,
 standing staging, offsite DB backup, a second node.
 
 ## Repo layout

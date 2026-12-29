@@ -946,15 +946,19 @@ They only need Telegram, not the tailnet or T3. To let someone in:
    approve that Bluesky user's apps yourself.
 2. They open the bot in Telegram and press Start.
 
-Their agents then run `ap share <page> --slug <app> --permanent --subdomain
+Then they write to the bot what they want. `/new` starts another thread and
+`/threads` switches between them (`docs/gateway-api.md`, "Chat"). The agent runs
+in `cluster-untrusted` on its model credentials: 50 messages a day per person, two
+answers at a time. You can read every conversation in T3, in the projects
+`telegram-<id>`; tell people that. The agent publishes apps under their own
+subdomain without asking.
+
+Other agents there can run `ap share <page> --slug <app> --permanent --subdomain
 --user telegram:<id>`, or `ap share <page> --user telegram:<id>` for a link, and
-the bot asks them. They see the page once it is public. `ap share list` shows the result,
+the bot asks that
+person first. They see the page once it is public. `ap share list` shows the result,
 `ap share revoke <id>` takes one app down, and `ap user rm <user>` takes down
 all of a user's apps and links.
-
-Nothing passes a user's Telegram messages on to an agent yet: `DESIGN.md` defers
-a Telegram dispatcher. Until there is one, someone with access to T3 starts the
-agent for them.
 
 The route is `apps/pages/public-user-ingress.yaml`. The certificate,
 `apps/pages/public-user-cert.yaml`, is the one object of this repository that
@@ -972,7 +976,9 @@ What this leaves open:
 - They can set cookies for `atrin.dev` and are same-site with everything on it.
 - Users of `cluster-untrusted` share one identity, so one user's agent can use up
   another's five questions an hour, or republish their page so that the approval
-  is refused. It cannot publish for them or change an approved app.
+  is refused. An agent that goes looking for another person's chat key could
+  publish under their subdomain while they are being answered; they would see
+  the bot's message.
 - The approval proves who agreed, not that the page is harmless.
 - One name that Let's Encrypt cannot validate blocks every new address, and in
   the end the renewal of all of them. Watch the Certificate's `Ready` condition.

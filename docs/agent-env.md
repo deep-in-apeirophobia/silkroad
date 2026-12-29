@@ -205,6 +205,34 @@ Fixed by the image, not for the manifests to set: `HOME=/data/home`,
 `DISABLE_AUTOUPDATER=1` (Claude Code cannot update itself on a read-only
 root; update by bumping the image).
 
+## Chat
+
+With `AGENT_CHAT=1` (`cluster-untrusted` only) the entrypoint also runs `ap
+chat-bridge`. It fetches what registered users write to the Telegram bot from the
+gateway (`docs/gateway-api.md`, "Chat") and answers with the `t3` CLI:
+
+- Each person has a T3 project, `/data/repos/telegram-<id>`. Each of their chat
+  threads is a T3 thread in it, titled `Telegram: ...`, which the owner can open
+  in T3 like any other.
+- A message becomes one `t3 thread start` or `t3 thread send` with `--wait
+  --json`, which prints the run's status and reply when it has ended. The bridge
+  does not poll: one `t3` call against the server took about 17 seconds of CPU on
+  france01, so each answer also starts that much later. New threads need a default model in T3's settings, which
+  `providers.sh` sets with a Claude subscription.
+- After the weekly recreation T3 knows none of the threads. The next message
+  starts a new one, and the person is told that the agent's memory was cleared.
+- Nothing connects into the pod: the bridge only calls the gateway and T3 on
+  loopback.
+- At most two answers run at once, and an answer may take 30 minutes. After that
+  the person is told so, and the agent goes on.
+- The person's key, which lets their agents publish without approval, is in
+  `$HOME/.local/state/ap-chat/telegram-<id>`. `ap share --user` sends it when it
+  runs inside that person's project. It is not in the project, because agents
+  publish whole folders.
+
+The output of `t3 thread --wait --json` was checked with T3 0.1.15 for failed runs
+only, since the test server had no model login. Check it again after a T3 upgrade.
+
 ## Linking
 
 What the owner does is **pairing**: their desktop and phone apps each become

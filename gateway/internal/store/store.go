@@ -187,6 +187,31 @@ var migrations = []string{
 	);
 	-- Whose token link it is; an app names its user in the slug.
 	ALTER TABLE page_shares ADD COLUMN user_label TEXT NOT NULL DEFAULT '';`,
+	// Chat: people write to agents through the bot. Text is cleared once it
+	// has been answered.
+	`CREATE TABLE chat_threads (
+		id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		telegram_id INTEGER NOT NULL,
+		title       TEXT NOT NULL,
+		t3_thread   TEXT NOT NULL,
+		used_at     INTEGER NOT NULL
+	);
+	CREATE INDEX chat_threads_person ON chat_threads (telegram_id, used_at);
+	CREATE TABLE chat_current (
+		telegram_id INTEGER PRIMARY KEY,
+		thread      INTEGER NOT NULL
+	);
+	CREATE TABLE chat_messages (
+		id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		telegram_id INTEGER NOT NULL,
+		thread      INTEGER NOT NULL,
+		text        TEXT NOT NULL,
+		state       TEXT NOT NULL,
+		instance    TEXT NOT NULL,
+		started_at  INTEGER NOT NULL,
+		created_at  INTEGER NOT NULL
+	);
+	CREATE INDEX chat_messages_state ON chat_messages (state, id);`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {
