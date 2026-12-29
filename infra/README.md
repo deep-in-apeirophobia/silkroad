@@ -906,35 +906,31 @@ reach the solver pods). Each zone has a Cloudflare Configuration Rule for its
 `https://<name>.tinyapps.atrin.dev/`, an origin of its own, so it can be an
 installable, offline app (`docs/pages-api.md`, "Subdomain shares"). The route
 is `apps/pages/public-subdomain-ingress.yaml`, to the same `pages-public` pods.
-It is off until `AP_SHARE_WILDCARD_DOMAIN` is set on the gateway.
 
-Choosing the domain: Cloudflare's free Universal SSL covers a zone's apex and
-one level below it. `<name>.tinyapps.atrin.dev` is two levels down, so it needs
-the paid Advanced Certificate Manager. A domain used only for shares
-(`<name>.example.page`) needs nothing extra, and its pages are not same-site
-with `atrin.dev` and cannot set cookies for it. Decide before people install
-apps: an installed app cannot move to another domain.
+To add an app:
 
-1. Pin gateway, pages and panel images built with subdomain share support.
-2. If the domain is not `tinyapps.atrin.dev`, change it in
-   `apps/gateway/deployment.yaml` (`AP_SHARE_WILDCARD_DOMAIN`),
-   `apps/pages/public.yaml` (`PAGES_SHARE_WILDCARD_DOMAINS`),
-   `apps/pages/public-subdomain-ingress.yaml` and `apps/panel/deployment.yaml`
-   (`PANEL_SHARE_WILDCARD_DOMAINS`).
-3. **OWNER** In the domain's Cloudflare zone: a proxied wildcard A record
-   (`*.tinyapps` for `tinyapps.atrin.dev`, `*` for a domain of its own) for
-   `185.216.26.125`; Authenticated Origin Pulls on; caching bypassed for the
-   hosts; SSL mode Full for them. Full (strict) needs a certificate at the
-   origin, e.g. a Cloudflare Origin CA one for `*.<domain>` in a TLS Secret
-   named as `secretName` in the route.
-4. **OWNER** For `tinyapps.atrin.dev`, order an edge certificate for
-   `*.tinyapps.atrin.dev` (SSL/TLS, Edge Certificates; needs Advanced
-   Certificate Manager).
-5. Uncomment `AP_SHARE_WILDCARD_DOMAIN` in `apps/gateway/deployment.yaml`.
-6. **OWNER** Share a disposable page with `--subdomain`, open it, revoke it and
-   check for a `404` after five seconds. Check that a direct connection to the
-   node (`curl -k --resolve x.tinyapps.atrin.dev:443:185.216.26.125
-   https://x.tinyapps.atrin.dev/`) fails the TLS handshake.
+1. Add `<name>.tinyapps.atrin.dev` to `apps/pages/public-subdomain-cert.yaml`,
+   merge, and wait until `kubectl -n agent-platform get certificate
+   pages-public-subdomain-tls` is `Ready` again. Until then browsers refuse the
+   host. Names appear in public certificate logs.
+2. **OWNER** Run the `ap share` command above.
+
+The hosts are not proxied by Cloudflare, unlike `share.atrin.dev`. Its free
+certificate covers one level below the zone, and `<name>.tinyapps.atrin.dev` is
+two. So `*.tinyapps` is a **DNS only** A record for `185.216.26.125`, the node's
+address is public, there is no DDoS protection, and rate limits are per app and
+in total, not per visitor. A wildcard certificate would need a DNS token, which
+Cloudflare can only limit to the whole zone.
+
+A domain used only for shares (`<name>.example.page`) could be proxied with the
+free certificate, and its pages could not set cookies for `atrin.dev`. To
+change the domain, edit `apps/gateway/deployment.yaml`
+(`AP_SHARE_WILDCARD_DOMAIN`), `apps/pages/public.yaml`
+(`PAGES_SHARE_WILDCARD_DOMAINS`), `apps/pages/public-subdomain-*.yaml` and
+`apps/panel/deployment.yaml` (`PANEL_SHARE_WILDCARD_DOMAINS`). Installed apps
+cannot move to another domain. If the new hosts are proxied, also restore the
+`cloudflare-origin-pull` TLS option and the `CF-Connecting-IP` limit in the
+route, as in `apps/pages/public-ingress.yaml`.
 
 ### Public services
 

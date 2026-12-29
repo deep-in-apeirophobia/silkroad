@@ -1,5 +1,15 @@
-# Subdomain shares: https://<slug>.tinyapps.atrin.dev/, each page an origin of its
-# own (infra/README.md, "Subdomain shares").
+# Subdomain shares: https://<slug>.tinyapps.atrin.dev/, each page an origin of
+# its own (infra/README.md, "Subdomain shares").
+#
+# These hosts are DNS only, not proxied by Cloudflare: its free certificate does
+# not cover names two levels below the zone. Browsers connect to the node, so
+# there is no origin-pull TLS option here. The share hosts keep theirs: Traefik
+# answers 421 when a connection opened for one of these hosts asks for a host
+# with other TLS options.
+#
+# The node's service load balancer hides client addresses and anyone could send
+# CF-Connecting-IP, so there is no limit per client. One limit per host keeps
+# the apps from using up each other's share; the total covers made-up hosts.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
@@ -11,9 +21,31 @@ spec:
     average: 100
     period: 1s
     burst: 300
-    # Only Cloudflare can connect (below), so the header is Cloudflare's.
     sourceCriterion:
-      requestHeaderName: CF-Connecting-IP
+      requestHost: true
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: pages-public-subdomain-total
+spec:
+  rateLimit:
+    average: 300
+    period: 1s
+    burst: 600
+    # A header Traefik always sets to the same value on this entry point, so
+    # every request counts against one limit.
+    sourceCriterion:
+      requestHeaderName: X-Forwarded-Proto
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: pages-public-subdomain-https
+spec:
+  redirectScheme:
+    scheme: https
+    permanent: true
 ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
@@ -23,19 +55,34 @@ spec:
   entryPoints: [websecure]
   routes:
     - kind: Rule
-      # A wildcard Host (Traefik 3.7), not HostRegexp: Traefik applies TLS
-      # options only to hosts named in Host, so with HostRegexp anyone could
-      # connect without Cloudflare's client certificate.
       match: Host(`*.tinyapps.atrin.dev`)
       observability:
         accessLogs: false
       middlewares:
+        - name: pages-public-subdomain-total
         - name: pages-public-subdomain-limit
       services:
         - name: pages-public
           port: 8081
-  # No certificate of its own: Traefik serves its default one, which Cloudflare
-  # SSL mode Full accepts.
+  # From public-subdomain-cert.yaml. A host missing there gets Traefik's
+  # default certificate, which browsers refuse.
   tls:
-    options:
-      name: cloudflare-origin-pull
+    secretName: pages-public-subdomain-tls
+---
+# cert-manager's HTTP-01 solver route has a longer rule, so it wins over this.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: pages-public-subdomain-http
+spec:
+  entryPoints: [web]
+  routes:
+    - kind: Rule
+      match: Host(`*.tinyapps.atrin.dev`)
+      observability:
+        accessLogs: false
+      middlewares:
+        - name: pages-public-subdomain-https
+      services:
+        - name: pages-public
+          port: 8081

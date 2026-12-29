@@ -95,7 +95,10 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   the page's TTL; after a republish it serves the old version for 7 more days
   unless the owner shares the page again. Adding `--subdomain` to that puts the
   page at the root of its own host (`<name>.<shares domain>/`): suggest it only
-  for an app that should be installable or work offline (PWA). Anyone with it can read every file in that publish.
+  for an app that should be installable or work offline (PWA). Such a host needs
+  a certificate first: add it to `infra/apps/pages/public-subdomain-cert.yaml`
+  in the platform repository by pull request, or ask the owner to.
+  Anyone with a public link can read every file in that publish.
   Links last 7 days by default, at most 30, and end sooner if the page expires,
   is deleted or is republished. The owner can list links and their URLs with
   `ap share list [<page>]` and revoke one with `ap share revoke <id>`.
