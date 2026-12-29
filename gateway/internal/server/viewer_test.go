@@ -62,6 +62,10 @@ var routeSamples = map[string][]string{
 	"PUT /v1/services/{name}/secrets/{key}":    {"/v1/services/thing/secrets/STRIPE_KEY", "/v1/services/thing/secrets/NEW_KEY"},
 	"DELETE /v1/services/{name}/secrets/{key}": {"/v1/services/thing/secrets/STRIPE_KEY"},
 
+	"GET /v1/share-users":              {"/v1/share-users"},
+	"PUT /v1/share-users/{subject}":    {"/v1/share-users/telegram:123456"},
+	"DELETE /v1/share-users/{subject}": {"/v1/share-users/telegram:123456"},
+
 	"POST /v1/github/token": {"/v1/github/token"},
 }
 

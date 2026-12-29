@@ -17,6 +17,7 @@ type share struct {
 	URL       string `json:"url"`
 	ExpiresAt string `json:"expires_at"`
 	Subdomain bool   `json:"subdomain"`
+	Status    string `json:"status"` // approval_required: a user was asked
 }
 
 func (c *cmd) share(args []string) error {
@@ -37,6 +38,7 @@ func (c *cmd) share(args []string) error {
 	slug := fs.String("slug", "", "")
 	permanent := fs.Bool("permanent", false, "")
 	subdomain := fs.Bool("subdomain", false, "")
+	user := fs.String("user", "", "")
 	pos, err := c.parse(fs, args)
 	if err != nil {
 		return err
@@ -46,8 +48,8 @@ func (c *cmd) share(args []string) error {
 		ttlSet = ttlSet || f.Name == "ttl-days"
 		slugSet = slugSet || f.Name == "slug"
 	})
-	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) || (*subdomain && !*permanent) || (slugSet && *slug == "") {
-		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent [--subdomain]]]")
+	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) || (*subdomain && !*permanent) || (*user != "" && !*subdomain) || (slugSet && *slug == "") {
+		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent [--subdomain [--user <user>]]]]")
 	}
 	if err := checkPageName(pos[0]); err != nil {
 		return err
@@ -68,6 +70,15 @@ func (c *cmd) share(args []string) error {
 		}
 		path += "&subdomain=true"
 	}
+	wantSlug := *slug
+	if *user != "" {
+		m := shareUser.FindStringSubmatch(*user)
+		if m == nil {
+			return usagef("invalid user %q: %s", *user, shareUserUsage)
+		}
+		path += "&user=" + *user
+		wantSlug += "." + m[1] + m[2]
+	}
 	cl, err := c.client()
 	if err != nil {
 		return err
@@ -77,9 +88,14 @@ func (c *cmd) share(args []string) error {
 	if err != nil {
 		return err
 	}
+	if v.Status == "approval_required" {
+		// Not on stdout: the address does not work yet.
+		return &APIError{Status: http.StatusForbidden, Code: "approval_required",
+			Message: fmt.Sprintf("%s was asked in Telegram to approve %s by %s. It is not public until they press Approve; tell them to look there", *user, v.URL, v.ExpiresAt)}
+	}
 	// A gateway that predates slugs or subdomains ignores the parameters and makes a
 	// token share: never hand that out as if it were what was asked for.
-	if v.Slug != *slug || (*permanent && v.ExpiresAt != "") || v.Subdomain != *subdomain {
+	if v.Slug != wantSlug || (*permanent && v.ExpiresAt != "") || v.Subdomain != *subdomain {
 		return fmt.Errorf("the gateway made a different share than asked (slug %q, expires %q, subdomain %t): it may predate slug, permanent or subdomain shares; revoke it with `ap share revoke %s`",
 			v.Slug, v.ExpiresAt, v.Subdomain, v.ID)
 	}
@@ -88,6 +104,10 @@ func (c *cmd) share(args []string) error {
 	} else {
 		fmt.Fprintln(c.stdout, v.URL)
 		if v.ExpiresAt == "" {
+			if *user != "" {
+				fmt.Fprintf(c.stderr, "share %s never expires and keeps showing this version of %s\n", v.ID, v.Page)
+				return nil
+			}
 			fmt.Fprintf(c.stderr, "share %s never expires; after a republish of %s it serves this version for 7 more days\n", v.ID, v.Page)
 		} else {
 			fmt.Fprintf(c.stderr, "share %s expires %s\n", v.ID, v.ExpiresAt)
@@ -144,7 +164,9 @@ func (c *cmd) shareList(args []string) error {
 }
 
 var (
-	shareID     = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	shareID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	// telegram:<user id>, or bluesky:did:plc:<id>; not a handle.
+	shareUser   = regexp.MustCompile(`^(?:telegram:([1-9][0-9]{0,18})|bluesky:did:plc:([a-z2-7]{24}))$`)
 	slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 )
 
@@ -168,6 +190,113 @@ func (c *cmd) shareRevoke(args []string) error {
 		c.writeRaw(data)
 	} else {
 		fmt.Fprintf(c.stdout, "revoked share %s\n", pos[0])
+	}
+	return nil
+}
+
+const shareUserUsage = "want telegram:<numeric user id> or bluesky:did:plc:<id> (the DID, not the handle)"
+
+type shareUserView struct {
+	Subject    string `json:"subject"`
+	Label      string `json:"label"`
+	TelegramID int64  `json:"telegram_id"`
+}
+
+func (c *cmd) userAdd(args []string) error {
+	fs := c.flags("user add")
+	telegram := fs.String("telegram", "", "")
+	pos, err := c.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || !shareUser.MatchString(pos[0]) {
+		return usagef("usage: ap user add <user> [--telegram <user id>]; %s", shareUserUsage)
+	}
+	path := "/v1/share-users/" + pos[0]
+	if *telegram != "" {
+		if !shareUser.MatchString("telegram:" + *telegram) {
+			return usagef("--telegram wants a numeric user id")
+		}
+		path += "?telegram_id=" + *telegram
+	}
+	cl, err := c.client()
+	if err != nil {
+		return err
+	}
+	var u shareUserView
+	data, err := cl.DoJSON(http.MethodPut, path, nil, &u)
+	if err != nil {
+		return err
+	}
+	if c.json {
+		c.writeRaw(data)
+		return nil
+	}
+	fmt.Fprintf(c.stdout, "added %s; apps go to <app>.%s.<shares domain>\n", u.Subject, u.Label)
+	if u.TelegramID == 0 {
+		fmt.Fprintln(c.stderr, "no Telegram account: you approve this user's apps yourself")
+	} else {
+		fmt.Fprintln(c.stderr, "they must open the bot in Telegram and press Start once, so that it can ask them")
+	}
+	return nil
+}
+
+func (c *cmd) userList(args []string) error {
+	pos, err := c.parse(c.flags("user list"), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return usagef("usage: ap user list")
+	}
+	cl, err := c.client()
+	if err != nil {
+		return err
+	}
+	data, err := cl.Do(http.MethodGet, "/v1/share-users", nil)
+	if err != nil {
+		return err
+	}
+	if c.json {
+		c.writeRaw(data)
+		return nil
+	}
+	var users []shareUserView
+	if err := decodeList(data, "users", &users); err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "USER\tAPPROVES")
+	for _, u := range users {
+		approver := "owner"
+		if u.TelegramID != 0 {
+			approver = "telegram:" + strconv.FormatInt(u.TelegramID, 10)
+		}
+		fmt.Fprintf(tw, "%s\t%s\n", u.Subject, approver)
+	}
+	return tw.Flush()
+}
+
+func (c *cmd) userRm(args []string) error {
+	pos, err := c.parse(c.flags("user rm"), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || !shareUser.MatchString(pos[0]) {
+		return usagef("usage: ap user rm <user>; %s", shareUserUsage)
+	}
+	cl, err := c.client()
+	if err != nil {
+		return err
+	}
+	data, err := cl.Do(http.MethodDelete, "/v1/share-users/"+pos[0], nil)
+	if err != nil {
+		return err
+	}
+	if c.json {
+		c.writeRaw(data)
+	} else {
+		fmt.Fprintf(c.stdout, "removed %s and took their apps down\n", pos[0])
 	}
 	return nil
 }

@@ -45,11 +45,22 @@ func (s *Server) subdomainOf(host string) (string, bool) {
 	return "", false
 }
 
+// userLabel is a Telegram user id or the last part of a did:plc.
+var userLabel = regexp.MustCompile(`^([1-9][0-9]{0,18}|[a-z2-7]{24})$`)
+
+// validHostSlug reports whether a host may name a share: <slug>, or
+// <app>.<user label> for a user's share. Hosts come from anyone and become a
+// bucket key, so nothing else gets that far.
+func validHostSlug(v string) bool {
+	app, label, dotted := strings.Cut(v, ".")
+	return validName(app) && (!dotted || userLabel.MatchString(label))
+}
+
 // serveSubdomain serves a subdomain share: the page is the root of a host of
 // its own, so it may register service workers and be installed.
 func (s *Server) serveSubdomain(w http.ResponseWriter, r *http.Request, slug string) {
 	rest, ok := strings.CutPrefix(r.URL.Path, "/")
-	if !ok || !validName(slug) {
+	if !ok || !validHostSlug(slug) {
 		s.plainError(w, http.StatusNotFound)
 		return
 	}

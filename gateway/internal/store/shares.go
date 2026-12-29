@@ -14,6 +14,7 @@ type Share struct {
 	// ExpiresAt is nil for a permanent share (slug shares only).
 	ExpiresAt *time.Time `json:"expires_at"`
 	// Slug is set for a share reached by name rather than by signed token.
+	// A user's share is <app>.<user label>, the only slugs with a dot.
 	Slug string `json:"slug,omitempty"`
 	// HoldsGeneration is set on permanent slug shares, and stays set once a
 	// republish gives them an expiry: the share serves its own generation,
@@ -230,10 +231,11 @@ func (s *Store) ReplaceShare(ctx context.Context, oldID string, v Share) error {
 
 // PagesWithHeldPermanentShares lists pages whose current generation is not
 // the one a permanent share holds: a republish whose expiry hand-off did
-// not complete.
+// not complete. Users' shares (a dot in the slug) have no hand-off.
 func (s *Store) PagesWithHeldPermanentShares(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT s.page FROM page_shares s JOIN pages p ON p.name=s.page
- WHERE s.holds_generation=1 AND s.expires_at IS NULL AND p.generation<>s.generation ORDER BY s.page`)
+ WHERE s.holds_generation=1 AND s.expires_at IS NULL AND p.generation<>s.generation
+	 AND COALESCE(s.slug,'') NOT LIKE '%.%' ORDER BY s.page`)
 	if err != nil {
 		return nil, err
 	}

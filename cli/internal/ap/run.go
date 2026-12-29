@@ -88,14 +88,22 @@ Agent commands:
                                    (needs credential.useHttpPath; see docs/github-app.md)
 
 Owner commands (admin key required):
-  ap share <page> [--ttl-days N] [--slug NAME [--permanent [--subdomain]]]
+  ap share <page> [--ttl-days N] [--slug NAME [--permanent [--subdomain [--user USER]]]]
                                    public link for this generation, 1-30 days (default 7);
                                    --slug: share.<domain>/NAME/ instead of a signed token,
                                    indexable and listed in the share host's sitemap;
                                    --permanent: never expires, outlives the page's TTL;
                                    a republish gives it 7 days on the old version;
                                    --subdomain: NAME.<shares domain> as its own origin,
-                                   for installable and offline apps (service workers)
+                                   for installable and offline apps (service workers);
+                                   --user: NAME.<user id>.<shares domain>, an app of a
+                                   person the owner added. Agents of a shared environment
+                                   may run this one: the user is asked in Telegram
+  ap user add <user> [--telegram ID]
+                                   let telegram:<id> or bluesky:did:plc:<id> have apps;
+                                   --telegram: who approves for a Bluesky user
+  ap user list
+  ap user rm <user>                remove a user and take their apps down
   ap share list [<page>]           list active links and IDs
   ap share revoke <share-id>       disable a public link
   ap identity create <name> [--kind agent|admin|ci]
@@ -204,6 +212,10 @@ func run(args []string, c *cmd) int {
 		err = c.publish(rest)
 	case "share":
 		err = c.share(rest)
+	case "user":
+		err = c.sub("user", rest, map[string]func([]string) error{
+			"add": c.userAdd, "list": c.userList, "ls": c.userList, "rm": c.userRm,
+		})
 	case "page":
 		err = c.sub("page", rest, map[string]func([]string) error{
 			"list": c.pageList, "ls": c.pageList, "show": c.pageShow, "rm": c.pageRm,

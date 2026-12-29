@@ -144,6 +144,14 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		}
 		subdomain = b
 	}
+	var user shareSubject
+	if q.Has("user") {
+		var ok bool
+		if user, ok = parseShareSubject(q.Get("user")); !ok || !subdomain {
+			writeError(w, 400, "invalid_request", "user must be telegram:<numeric id> or bluesky:did:plc:<id>, with a slug, permanent=true and subdomain=true", "")
+			return
+		}
+	}
 	subcommand := name == "list" || name == "revoke"
 	flags := ""
 	if q.Has("ttl_days") || (subcommand && !permanent) {
@@ -158,9 +166,15 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if subdomain {
 		flags += " --subdomain"
 	}
+	if user.label != "" {
+		flags += " --user " + user.subject
+	}
 	cmd := "ap share " + name + flags
 	if subcommand {
 		cmd = "ap share" + flags + " -- " + name
+	}
+	if user.label != "" && s.handleUserShareRequest(w, r, name, slug, user) {
+		return
 	}
 	if !s.shareAdmin(w, r, cmd) || !s.sharingReady(w) {
 		return
@@ -169,10 +183,20 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "storage_unavailable", "subdomain shares are not configured on this gateway (AP_SHARE_WILDCARD_DOMAIN)", "")
 		return
 	}
-	v, err := s.createShare(context.WithoutCancel(r.Context()), shareRequest{Page: name, Days: days, Slug: slug, Permanent: permanent, Subdomain: subdomain})
+	req := shareRequest{Page: name, Days: days, Slug: slug, Permanent: permanent, Subdomain: subdomain}
+	var v store.Share
+	var err error
+	if user.label != "" {
+		v, err = s.createUserShare(context.WithoutCancel(r.Context()), user.label, slug, name, "")
+	} else {
+		v, err = s.createShare(context.WithoutCancel(r.Context()), req)
+	}
+	var refused shareRefusal
 	var se storageFailure
 	var taken slugInUse
 	switch {
+	case errors.As(err, &refused):
+		writeError(w, 409, "conflict", refused.Error(), "")
 	case errors.As(err, &se):
 		s.storageError(w, "share_put", err)
 	case errors.As(err, &taken):
@@ -201,6 +225,9 @@ type shareRequest struct {
 	Permanent bool
 	// Subdomain (permanent shares only) makes the slug a host of its own.
 	Subdomain bool
+	// Generation, if set, is the only one that may be shared: what a user saw
+	// when they were asked.
+	Generation string
 }
 
 // createShare links the page's current generation for req.Days, capped at
@@ -215,6 +242,9 @@ func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share
 	}
 	if err != nil {
 		return store.Share{}, err
+	}
+	if req.Generation != "" && req.Generation != p.Generation {
+		return store.Share{}, shareRefusal(fmt.Sprintf("page %q changed after the request; ask again", req.Page))
 	}
 	var expires *time.Time
 	if !req.Permanent {
@@ -431,7 +461,9 @@ func (s *Server) holdGenerations(ctx context.Context, p store.Page) ([]string, e
 		return nil, err
 	}
 	for _, v := range holding {
-		if v.ExpiresAt != nil || v.Generation == current || v.Slug == "" {
+		// A user's app stays on the version they approved: the page belongs to
+		// an identity they share with others, who could republish it.
+		if v.ExpiresAt != nil || v.Generation == current || v.Slug == "" || isUserSlug(v.Slug) {
 			continue
 		}
 		// Counted from the republish, also when the sweep finishes the
@@ -463,13 +495,17 @@ func (s *Server) expireHeldShare(ctx context.Context, v store.Share, exp time.Ti
 }
 
 // removeHoldingShares revokes the page's permanent shares when the page is
-// deleted on purpose; expiry alone leaves them serving.
-func (s *Server) removeHoldingShares(ctx context.Context, page string) error {
+// deleted on purpose; expiry alone leaves them serving. Users' shares go only
+// if the owner deletes the page: other users' agents could delete it too.
+func (s *Server) removeHoldingShares(ctx context.Context, page string, users bool) error {
 	holding, err := s.st.HoldingShares(ctx, page)
 	if err != nil {
 		return err
 	}
 	for _, v := range holding {
+		if isUserSlug(v.Slug) && !users {
+			continue
+		}
 		if err := s.removeShare(ctx, v); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
@@ -516,7 +552,7 @@ func (s *Server) sweepSlugRecords(ctx context.Context) {
 	// failed outright gets its record once storage is back.
 	slugs := map[string]bool{}
 	for _, o := range objs {
-		if slug, ok := strings.CutSuffix(strings.TrimPrefix(o.Key, "slugs/"), ".json"); ok && validSlug(slug) {
+		if slug, ok := strings.CutSuffix(strings.TrimPrefix(o.Key, "slugs/"), ".json"); ok && (validSlug(slug) || isUserSlug(slug)) {
 			slugs[slug] = true
 		}
 	}

@@ -58,12 +58,18 @@ const (
 	btnCancel     = 'x' // x: drop the question
 	btnRevoke     = 'r' // r<share id>: revoke, under that share's link
 	btnRevokeList = 'R' // R<share id>: revoke, then redraw /shares
+
+	// For registered users (shareusers.go), not only the owner.
+	btnApprove   = 'a' // a<request id>: publish the app
+	btnDecline   = 'n' // n<request id>: do not
+	btnRevokeApp = 'v' // v<share id>: take one of their apps down
 )
 
 // RunTelegramCommands long-polls the bot and answers the owner's commands
 // and button presses until ctx ends. Only private messages from
-// cfg.TelegramOwner are acted on; anyone can message the bot, so everything
-// else is ignored without a reply.
+// cfg.TelegramOwner are acted on, and the few things registered users may do
+// (shareusers.go); anyone can message the bot, so everything else is ignored
+// without a reply.
 func (s *Server) RunTelegramCommands(ctx context.Context, bot TelegramBot) {
 	owner := s.cfg.TelegramOwner
 	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
@@ -117,6 +123,9 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u pr
 	if m == nil || m.From == nil || m.Text == "" {
 		return
 	}
+	if s.handleUserMessage(ctx, bot, m) {
+		return
+	}
 	if !s.fromTelegramOwner(m.From.ID, m.Chat) {
 		s.mTelegramCommands.Inc("refused")
 		s.log.Info("telegram: ignored a message from someone other than the owner", "from", m.From.ID, "chat", m.Chat.ID)
@@ -132,6 +141,9 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u pr
 }
 
 func (s *Server) handleTelegramButton(ctx context.Context, bot TelegramBot, q *provider.TelegramCallback) {
+	if s.handleUserButton(ctx, bot, q) {
+		return
+	}
 	if q.Message == nil || !s.fromTelegramOwner(q.From.ID, q.Message.Chat) {
 		s.mTelegramCommands.Inc("refused")
 		s.log.Info("telegram: ignored a button press from someone other than the owner", "from", q.From.ID)
@@ -148,7 +160,9 @@ func (s *Server) handleTelegramButton(ctx context.Context, bot TelegramBot, q *p
 }
 
 func (s *Server) telegramReply(ctx context.Context, bot TelegramBot, r provider.TelegramReply) {
-	r.ChatID = s.cfg.TelegramOwner
+	if r.ChatID == 0 {
+		r.ChatID = s.cfg.TelegramOwner
+	}
 	try := func() error {
 		sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
 		defer cancel()
@@ -185,7 +199,7 @@ func (s *Server) telegramReply(ctx context.Context, bot TelegramBot, r provider.
 		dropButtons()
 	}
 	if err != nil {
-		s.log.Error("telegram: reply to the owner", "err", err)
+		s.log.Error("telegram: reply", "err", err)
 	}
 }
 

@@ -54,3 +54,47 @@ func TestShareCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestUserShares(t *testing.T) {
+	const did = "bluesky:did:plc:ewvi7nxzyoun6zhxrhs64oiz"
+	g := newFakeGateway(t, map[string]response{
+		"POST /v1/pages/asked/shares":        {202, `{"status":"approval_required","user":"telegram:42","url":"https://test.42.apps.example/","expires_at":"2027-01-03T00:00:00Z"}`},
+		"POST /v1/pages/made/shares":         {200, `{"id":"0123456789abcdef0123456789abcdef","page":"made","slug":"test.42","url":"https://test.42.apps.example/","expires_at":null,"subdomain":true}`},
+		"PUT /v1/share-users/telegram:42":    {200, `{"label":"42","subject":"telegram:42","telegram_id":42}`},
+		"PUT /v1/share-users/" + did:         {200, `{"label":"ewvi7nxzyoun6zhxrhs64oiz","subject":"` + did + `"}`},
+		"GET /v1/share-users":                {200, `{"users":[{"subject":"telegram:42","telegram_id":42},{"subject":"` + did + `"}]}`},
+		"DELETE /v1/share-users/telegram:42": {204, ""},
+	})
+	flags := []string{"--slug", "test", "--permanent", "--subdomain", "--user"}
+	r := g.run(t, "", append([]string{"share", "asked"}, append(flags, "telegram:42")...)...)
+	if r.code != ExitForbidden || r.stdout != "" || !strings.Contains(r.stderr, "not public until they press Approve") ||
+		g.requests[0].Query != "permanent=true&slug=test&subdomain=true&user=telegram:42" {
+		t.Fatal(r, g.requests[0].Query)
+	}
+	if r := g.run(t, "", append([]string{"share", "made"}, append(flags, "telegram:42")...)...); r.code != ExitOK || r.stdout != "https://test.42.apps.example/\n" {
+		t.Fatal(r)
+	}
+	// A gateway that ignores user made some other share.
+	if r := g.run(t, "", append([]string{"share", "made"}, append(flags, "telegram:43")...)...); r.code == ExitOK || r.stdout != "" {
+		t.Fatal(r)
+	}
+	if r := g.run(t, "", "user", "add", did, "--telegram", "42"); r.code != ExitOK || g.requests[3].Query != "telegram_id=42" {
+		t.Fatal(r)
+	}
+	if r := g.run(t, "", "user", "add", "telegram:42"); r.code != ExitOK || !strings.Contains(r.stderr, "Start") {
+		t.Fatal(r)
+	}
+	if r := g.run(t, "", "user", "list"); r.code != ExitOK || !strings.Contains(r.stdout, "owner") {
+		t.Fatal(r)
+	}
+	if r := g.run(t, "", "user", "rm", "telegram:42"); r.code != ExitOK {
+		t.Fatal(r)
+	}
+	for _, args := range [][]string{{"user", "add", "alice"}, {"user", "add", "bluesky:alice.bsky.social"}, {"user", "add", "telegram:01"},
+		{"user", "rm"}, {"user", "add", did, "--telegram", "x"}, {"share", "made", "--slug", "test", "--permanent", "--user", "telegram:42"},
+		append([]string{"share", "made"}, append(flags, "telegram:42&x=1")...)} {
+		if r := g.run(t, "", args...); r.code != ExitUsage {
+			t.Fatal(args, r)
+		}
+	}
+}

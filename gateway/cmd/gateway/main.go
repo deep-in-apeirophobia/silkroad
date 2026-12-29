@@ -99,6 +99,8 @@ type config struct {
 	shareBaseURL    string
 	shareKey        string
 	shareWildcard   string
+	shareRequesters string
+	shareCert       string
 	artifactMax     string
 
 	servicesRepo     string
@@ -152,6 +154,8 @@ func loadConfig() config {
 		shareBaseURL:    get("AP_SHARE_BASE_URL", ""),
 		shareKey:        get("AP_SHARE_KEY", ""),
 		shareWildcard:   get("AP_SHARE_WILDCARD_DOMAIN", ""),
+		shareRequesters: get("AP_SHARE_USER_IDENTITIES", ""),
+		shareCert:       get("AP_SHARE_USER_CERTIFICATE", ""),
 		artifactMax:     get("AP_ARTIFACT_MAX_BYTES", ""),
 
 		servicesRepo:     get("AP_SERVICES_REPO", ""),
@@ -286,12 +290,20 @@ func run(log *slog.Logger) error {
 	}
 
 	var cluster kube.Cluster
+	var shareCert kube.CertificateNames
 	if auth.InClusterAvailable() {
 		c, err := kube.InCluster()
 		if err != nil {
 			return fmt.Errorf("kubernetes API: %w", err)
 		}
 		cluster = c
+		if cfg.shareCert != "" {
+			shareCert = c.Certificate(cfg.shareCert)
+		}
+	}
+	requesters, err := parseIdentities(cfg.shareRequesters)
+	if err != nil {
+		return fmt.Errorf("AP_SHARE_USER_IDENTITIES: %w", err)
 	}
 	services, err := servicesConfig(cfg, cluster, log)
 	if err != nil {
@@ -301,9 +313,9 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	viewers, err := parseViewers(cfg.viewerIdentities)
+	viewers, err := parseIdentities(cfg.viewerIdentities)
 	if err != nil {
-		return err
+		return fmt.Errorf("AP_VIEWER_IDENTITIES: %w", err)
 	}
 
 	st, err := store.Open(cfg.dbPath)
@@ -328,6 +340,8 @@ func run(log *slog.Logger) error {
 		ShareBaseURL:        cfg.shareBaseURL,
 		ShareKey:            cfg.shareKey,
 		ShareWildcardDomain: cfg.shareWildcard,
+		ShareRequesters:     requesters,
+		ShareCertificate:    shareCert,
 		TelegramOwner:       botOwner,
 		ArtifactMaxBytes:    objects.artifactMax,
 
@@ -634,8 +648,9 @@ func githubAppConfig(cfg config, log *slog.Logger) (server.GitHubConfig, error) 
 	return out, nil
 }
 
-// parseViewers parses AP_VIEWER_IDENTITIES.
-func parseViewers(v string) ([]string, error) {
+// parseIdentities parses a list of identity names (AP_VIEWER_IDENTITIES,
+// AP_SHARE_USER_IDENTITIES).
+func parseIdentities(v string) ([]string, error) {
 	var out []string
 	for _, n := range strings.Split(v, ",") {
 		n = strings.TrimSpace(n)
@@ -643,7 +658,7 @@ func parseViewers(v string) ([]string, error) {
 			continue
 		}
 		if !viewerRE.MatchString(n) || n == auth.BootstrapAdminName {
-			return nil, fmt.Errorf("AP_VIEWER_IDENTITIES: %q is not an identity name (sa:<namespace>:<serviceaccount> or an API-key identity, not admin)", n)
+			return nil, fmt.Errorf("%q is not an identity name (sa:<namespace>:<serviceaccount> or an API-key identity, not admin)", n)
 		}
 		out = append(out, n)
 	}
