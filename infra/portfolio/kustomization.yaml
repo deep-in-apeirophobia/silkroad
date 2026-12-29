@@ -1,0 +1,15 @@
+# atrin.dev: deploys what deep-in-apeirophobia/portfolio publishes, and messages
+# the owner when that fails (infra/README.md, "The portfolio").
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: portfolio
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - release.yaml
+  - deploy-alerter.yaml
+configMapGenerator:
+  # Hash-suffixed: a script change restarts the alerter.
+  - name: deploy-alerter-script
+    files:
+      - deploy-alerter.sh

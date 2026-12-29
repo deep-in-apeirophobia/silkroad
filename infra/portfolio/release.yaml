@@ -1,0 +1,47 @@
+# The chart is published by the portfolio repository on every push to its
+# production branch (.github/workflows/deploy-production.yaml there), as
+# version 0.2.<run number> with the image tag built in. Public, so no pull
+# secret.
+#
+# To stay on an older version, replace semver with `tag: 0.2.<n>`.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: portfolio
+spec:
+  interval: 1m
+  url: oci://ghcr.io/deep-in-apeirophobia/charts/portfolio
+  ref:
+    semver: ">=0.2.0 <1.0.0"
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+---
+# Name and namespace match the release that was installed with the helm CLI
+# before Flux, so Flux upgrades that release in place.
+#
+# Values live in the chart (k8s/portfolio/values.yaml in the portfolio
+# repository), so that a change to them deploys together with the image.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: atrin-portfolio
+spec:
+  interval: 10m
+  # A rollout on this node can take several minutes.
+  timeout: 10m
+  releaseName: atrin-portfolio
+  serviceAccountName: portfolio-installer
+  chartRef:
+    kind: OCIRepository
+    name: portfolio
+  maxHistory: 5
+  upgrade:
+    # One attempt, then back to the last good version. The next published
+    # version is tried again.
+    remediation:
+      retries: 0
+      remediateLastFailure: true
+      strategy: rollback
+  driftDetection:
+    mode: enabled

@@ -1,0 +1,21 @@
+# Flux entry point for the owner's website, atrin.dev (infra/portfolio). It
+# shares the node with the platform and nothing else, so it depends on no other
+# Kustomization, and none depends on it.
+#
+# wait: false: a failed rollout is reported by the HelmRelease and the
+# deploy-alerter, not here.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: portfolio
+  namespace: flux-system
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./infra/portfolio
+  prune: true
+  wait: false
