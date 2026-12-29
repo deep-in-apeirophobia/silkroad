@@ -220,7 +220,7 @@ func ValidDomain(v string) bool { return len(v) <= 253 && domainRE.MatchString(v
 
 // reservedHosts are first labels the platform keeps for itself. The admission
 // policy in infra/services/admission-policies.yaml refuses the same ones.
-var reservedHosts = []string{"api", "share", "shares", "www"}
+var reservedHosts = []string{"api", "share", "tinyapps", "www"}
 
 // CheckPublicHost reports why host may not be a service's public host, or
 // nil: exactly one unreserved label under one of the domains

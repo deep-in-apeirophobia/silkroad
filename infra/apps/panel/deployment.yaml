@@ -57,7 +57,7 @@ spec:
             - name: PANEL_SHARE_HOSTS
               value: share.atrin.dev,share.atrin-hojjat.com
             - name: PANEL_SHARE_WILDCARD_DOMAINS
-              value: shares.atrin.dev
+              value: tinyapps.atrin.dev
             - name: GOMEMLIMIT
               value: 48MiB
           envFrom:

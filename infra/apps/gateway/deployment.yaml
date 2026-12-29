@@ -57,7 +57,7 @@ spec:
             # after infra/README.md, "Subdomain shares", which also lists the
             # other places that name the domain.
             # - name: AP_SHARE_WILDCARD_DOMAIN
-            #   value: shares.atrin.dev
+            #   value: tinyapps.atrin.dev
             - name: AP_S3_ARTIFACTS_BUCKET
               value: artifacts
             # 1 GiB, the contract's default, stated here so it is visible.

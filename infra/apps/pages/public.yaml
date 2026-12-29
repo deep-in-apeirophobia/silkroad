@@ -45,7 +45,7 @@ spec:
             # Subdomain shares, <slug>.<domain>. Same domains as
             # public-subdomain-ingress.yaml.
             - name: PAGES_SHARE_WILDCARD_DOMAINS
-              value: shares.atrin.dev
+              value: tinyapps.atrin.dev
             - name: PAGES_S3_ENDPOINT
               value: http://garage.agent-platform.svc.cluster.local:3900
             - name: PAGES_S3_ACCESS_KEY

@@ -35,7 +35,7 @@ func TestPublicServices(t *testing.T) {
 	if r := e.do("PUT", "/v1/services/thing/public", agent, map[string]string{"host": host, "repo": "owner/thing"}); r.code != 403 {
 		t.Fatal(r.raw)
 	}
-	for _, h := range []string{"", "example.com", "a.b.example.com", "x.example.org", "xexample.com", "share.example.com", "shares.example.com", "X.example.com", "x`.example.com"} {
+	for _, h := range []string{"", "example.com", "a.b.example.com", "x.example.org", "xexample.com", "share.example.com", "tinyapps.example.com", "X.example.com", "x`.example.com"} {
 		if r := approve("thing", h, "owner/thing"); r.code != 400 {
 			t.Errorf("host %q: %d %s", h, r.code, r.raw)
 		}
