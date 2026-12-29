@@ -1,0 +1,17 @@
+# Let's Encrypt certificate for the subdomain shares, from the same issuer as
+# public-cert.yaml. A wildcard name would need DNS-01, and Cloudflare cannot
+# limit a DNS token to one subdomain, so every app is listed by name: add
+# <slug>.tinyapps.atrin.dev here before `ap share <page> --slug <slug>
+# --permanent --subdomain`. At most 100 names. The names are public in
+# certificate transparency logs.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: pages-public-subdomain-tls
+spec:
+  secretName: pages-public-subdomain-tls
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt
+  dnsNames:
+    - hello.tinyapps.atrin.dev

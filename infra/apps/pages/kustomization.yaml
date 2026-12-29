@@ -9,6 +9,7 @@ resources:
   - public.yaml
   - public-ingress.yaml
   - public-subdomain-ingress.yaml
+  - public-subdomain-cert.yaml
   - public-cert.yaml
   - public-origin-pull.yaml
 # S3 credentials come from Secret garage-credentials (apps/garage).

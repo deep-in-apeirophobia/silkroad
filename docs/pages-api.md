@@ -184,6 +184,8 @@ so it may register service workers, work offline and be installed as an app
   `/robots.txt` and `/sitemap.xml`. Absolute paths (`/app.js`) work. The
   gateway's sitemap does not list these shares.
 - Responses have no `Content-Security-Policy`.
+- The gateway does not check that the host has a certificate. On france01 each
+  one is listed by name first (`infra/README.md`, "Subdomain shares").
 - `400 storage_unavailable` if `AP_SHARE_WILDCARD_DOMAIN` is not set. It may
   not be one of `AP_PUBLIC_DOMAINS` or cover the share host; the gateway
   refuses to start.
