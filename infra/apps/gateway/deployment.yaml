@@ -57,6 +57,15 @@ spec:
             # "Subdomain shares", lists the other places that name the domain.
             - name: AP_SHARE_WILDCARD_DOMAIN
               value: tinyapps.atrin.dev
+            # Agents of these identities may ask a user registered with
+            # `ap user add` to approve <app>.<user id>.<the domain above>
+            # (infra/README.md, "Users' apps").
+            - name: AP_SHARE_USER_IDENTITIES
+              value: sa:agents-untrusted:agent
+            # The Certificate those hosts are added to
+            # (apps/pages/public-user-cert.yaml).
+            - name: AP_SHARE_USER_CERTIFICATE
+              value: pages-public-user-tls
             - name: AP_S3_ARTIFACTS_BUCKET
               value: artifacts
             # 1 GiB, the contract's default, stated here so it is visible.

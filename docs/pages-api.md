@@ -206,6 +206,52 @@ the same flags within them, or installed apps are retired.
 move. List both domains in `PAGES_SHARE_WILDCARD_DOMAINS` and route both to
 keep old links working; the gateway prints only the new one.
 
+### Users' shares
+
+People the owner registers can have apps of their own at
+`https://<app>.<user id>.<AP_SHARE_WILDCARD_DOMAIN>/`. The user id is a
+Telegram user id, or the last part of a Bluesky account's `did:plc:` (not the
+handle, which can pass to someone else). Agents of several people may run under
+one identity, as in `cluster-untrusted`, so an agent only claims to act for a
+user. The user confirms it from their own Telegram account.
+
+- `PUT /v1/share-users/{subject}?telegram_id=N` (`admin`): `200` with
+  `{"label", "subject", "telegram_id", "created_at"}`. The subject is
+  `telegram:<id>` or `bluesky:did:plc:<id>`. `telegram_id` says who approves for
+  a Bluesky user; a Telegram user approves for themselves. Repeating the call
+  changes the approver.
+- `GET /v1/share-users` (`admin`, `viewer`): `{"users": [...]}`.
+- `DELETE /v1/share-users/{subject}` (`admin`): `204` after revoking all the
+  user's shares. If storage fails the user stays; repeat the call.
+- `POST /v1/pages/{name}/shares?slug=<app>&permanent=true&subdomain=true&user=<subject>`:
+  - `admin`: creates the share at once.
+  - An identity in `AP_SHARE_USER_IDENTITIES`, for its own page (any other is
+    `404`): the gateway asks the user in Telegram and answers `202`
+    `{"status": "approval_required", "user", "url", "expires_at"}`. The address
+    does not work until the user presses Approve. Asking again for the same
+    page version sends no second message. `403 forbidden` for someone who is
+    not registered, without telling the owner. `429 rate_limited` after five
+    requests to a user in an hour. `502 delivery_failed` if the bot cannot
+    write to them: they have to press Start in it once.
+  - Anyone else, or a Bluesky user without `telegram_id`: `403 grant_required`
+    with an `owner_command`, like every other share.
+- A request holds for one hour, for one answer, and only for the generation
+  that was current when it was made. If the page is published again first,
+  Approve is refused.
+- The bot answers registered users in a private chat: `/apps` lists their apps
+  with a Remove button each. The owner's commands stay the owner's.
+- The share is a subdomain share with the slug `<app>.<user id>`, the only
+  slugs with a dot. The public server accepts exactly that shape. Unlike other
+  permanent shares it does not end after a republish, and it survives `ap page
+  rm` by an agent, because another user's agent could do either. Request it
+  again to update it. The owner deleting the page still takes it down.
+- `409 conflict` for a sixth app of one user, for an address that shows another
+  page, or when the certificate limits below are reached.
+- With `AP_SHARE_USER_CERTIFICATE`, the gateway adds the host to that
+  cert-manager Certificate's `dnsNames` before it creates the share, up to 100
+  names and 20 new ones in 7 days for all users together. A removed app's name
+  leaves the certificate when the next one is added.
+
 ### Sitemap
 
 The gateway renders the live path slug shares into `sitemap.xml` at the root of

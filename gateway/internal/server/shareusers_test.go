@@ -320,6 +320,11 @@ func TestUserShareLimits(t *testing.T) {
 	if !slices.Equal(e.cert.names, []string{"placeholder.apps.example.com", "test." + bobDID + ".apps.example.com"}) {
 		t.Fatal(e.cert.names)
 	}
+	// A certificate that was created anew gets the live names back.
+	e.cert.names = []string{"placeholder.apps.example.com"}
+	if r := e.ask(e.adminKey, "site", "again", bob); r.code != 200 || len(e.cert.names) != 3 {
+		t.Fatal(r.raw, e.cert.names)
+	}
 	// No certificate, no share.
 	e.cert.err = errors.New("offline")
 	if r := e.ask(e.adminKey, "site", "two", bob); r.code != 500 || e.live("two."+bobDID) {

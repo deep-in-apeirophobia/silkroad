@@ -43,7 +43,7 @@ spec:
                   name: gateway-env
                   key: AP_SHARE_KEY
             # Subdomain shares, <slug>.<domain>. Same domains as
-            # public-subdomain-ingress.yaml.
+            # public-subdomain-ingress.yaml and public-user-ingress.yaml.
             - name: PAGES_SHARE_WILDCARD_DOMAINS
               value: tinyapps.atrin.dev
             - name: PAGES_S3_ENDPOINT

@@ -934,6 +934,41 @@ cannot move to another domain. If the new hosts are proxied, also restore the
 `cloudflare-origin-pull` TLS option and the `CF-Connecting-IP` limit in the
 route, as in `apps/pages/public-ingress.yaml`.
 
+### Users' apps
+
+People you allow to use `cluster-untrusted` can publish at
+`https://<app>.<user id>.tinyapps.atrin.dev/` (`docs/pages-api.md`, "Users'
+shares"). To let someone in:
+
+1. **OWNER** `ap user add telegram:<numeric user id>`, or `ap user add
+   bluesky:did:plc:<id> --telegram <numeric user id>`. Without `--telegram` you
+   approve that Bluesky user's apps yourself.
+2. They open the bot in Telegram and press Start.
+
+Their agents then run `ap share <page> --slug <app> --permanent --subdomain
+--user telegram:<id>`, and the bot asks them. `ap share list` shows the result,
+`ap share revoke <id>` takes one app down, and `ap user rm <user>` takes down
+all of a user's apps. It does not remove their access to T3: T3 has no list of
+people, so also revoke their session there (`docs/agent-env.md`, "Linking").
+
+The route is `apps/pages/public-user-ingress.yaml`. The certificate,
+`apps/pages/public-user-cert.yaml`, is the one object of this repository that
+the gateway edits; a Role and an admission policy limit it to adding and
+removing such hosts. If the object is ever deleted, Flux creates it with no
+users' hosts, and the next approval puts them all back.
+
+What this leaves open:
+
+- **These are other people's pages under `atrin.dev`.** A phishing page there
+  can get the whole domain flagged by browsers, the portfolio included. A domain
+  used for nothing else avoids that, and the cookie problem below. Changing it
+  means the places listed under "Subdomain shares", the two `public-user-*`
+  files and the pattern in the admission policy.
+- They can set cookies for `atrin.dev` and are same-site with everything on it.
+- The approval proves who agreed, not that the page is harmless.
+- One name that Let's Encrypt cannot validate blocks every new address, and in
+  the end the renewal of all of them. Watch the Certificate's `Ready` condition.
+
 ### Public services
 
 Agent services are on the tailnet only unless one has its own public hostname

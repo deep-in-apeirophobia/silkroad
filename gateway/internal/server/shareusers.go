@@ -327,14 +327,17 @@ func (s *Server) ensureCertName(ctx context.Context, host string) error {
 	if err != nil {
 		return err
 	}
-	keep := map[string]bool{}
-	for _, v := range live {
-		keep[v.Slug+"."+s.cfg.ShareWildcardDomain] = true
-	}
+	// Rebuilt from the live apps, which also repairs a certificate that was
+	// created anew. Names that are not users' hosts stay.
 	names = slices.DeleteFunc(names, func(n string) bool {
 		slug, ok := strings.CutSuffix(n, "."+s.cfg.ShareWildcardDomain)
-		return ok && isUserSlug(slug) && !keep[n]
+		return ok && isUserSlug(slug)
 	})
+	for _, v := range live {
+		if isUserSlug(v.Slug) {
+			names = append(names, v.Slug+"."+s.cfg.ShareWildcardDomain)
+		}
+	}
 	if len(names) >= maxCertNames {
 		return shareRefusal("there is no room for more apps; ask the owner")
 	}
