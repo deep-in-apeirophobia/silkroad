@@ -150,9 +150,10 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   an unpinned `nix shell` gives the same versions each time. To update it, set
   `rev` to a newer commit of the current NixOS release branch.
 - `max-jobs = 1` and `cores = 2` limit builds Nix does itself, not what a
-  project's own build tool starts. The pod's memory limit applies to both, and
-  reaching it kills every process in the pod, T3 included
-  (`memory.oom.group`).
+  project's own build tool starts. The pod's memory limit applies to both.
+  Reaching it kills the largest process, or every process in the pod, T3
+  included, on a node without `singleProcessOOMKill`
+  (`infra/bootstrap/kubelet-config.yaml`).
 - Nothing cleans the store up. In the pod, `nix store gc` removes everything
   that is not in use by a profile or a `result` link; Nix itself is kept.
 

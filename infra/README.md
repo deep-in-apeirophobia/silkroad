@@ -1930,6 +1930,13 @@ and `etcd` are on the PATH, runs `scripts/test-confinement.sh`.
   `bootstrap/kubelet-config.yaml`. On a node bootstrapped before step 3, copy
   the file to `/etc/rancher/k3s/kubelet-config.yaml` and
   `sudo systemctl restart k3s`.
+- **Kill one process, not the pod, at a memory limit:**
+  `singleProcessOOMKill: true` in the same file. On a node bootstrapped before
+  it was added (2026-12-29), install the file and restart k3s the same way. It
+  applies to containers created afterwards, so recreate the agent pods when no
+  session is running. Check with
+  `kubectl -n agents-main exec t3-0 -- cat /sys/fs/cgroup/memory.oom.group`:
+  `0` is the new behaviour, `1` the old.
 - **Upgrade T3 Code or Claude Code:** bump the version and checksum in
   `agent-env/Dockerfile`, merge, and set the new full SHA as `newTag` in
   `agents/base/kustomization.yaml`. Never set an older T3 than the volume has
