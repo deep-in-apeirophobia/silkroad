@@ -42,6 +42,10 @@ spec:
                 secretKeyRef:
                   name: gateway-env
                   key: AP_SHARE_KEY
+            # Subdomain shares, <slug>.<domain>. Same domains as
+            # public-subdomain-ingress.yaml.
+            - name: PAGES_SHARE_WILDCARD_DOMAINS
+              value: tinyapps.atrin.dev
             - name: PAGES_S3_ENDPOINT
               value: http://garage.agent-platform.svc.cluster.local:3900
             - name: PAGES_S3_ACCESS_KEY

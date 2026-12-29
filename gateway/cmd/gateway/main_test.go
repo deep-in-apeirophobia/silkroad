@@ -183,3 +183,15 @@ func TestParseOwnerEmails(t *testing.T) {
 		}
 	}
 }
+
+func TestShareWildcard(t *testing.T) {
+	base := config{shareBaseURL: "https://share.example.com", publicDomains: "example.com,example.org"}
+	for d, ok := range map[string]bool{"": true, "shares.example.com": true, "example.page": true,
+		"example.com": false, "example.org": false, "share.example.com": false, "*.example.page": false, "https://example.page": false} {
+		c := base
+		c.shareWildcard = d
+		if err := checkShareWildcard(c); (err == nil) != ok {
+			t.Errorf("%q: %v", d, err)
+		}
+	}
+}

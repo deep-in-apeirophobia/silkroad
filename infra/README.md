@@ -900,6 +900,42 @@ reach the solver pods). Each zone has a Cloudflare Configuration Rule for its
    both hosts, then run `ap share revoke <id>`. Both must return 404 after
    five seconds.
 
+### Subdomain shares
+
+`ap share <page> --slug <name> --permanent --subdomain` publishes a page at
+`https://<name>.tinyapps.atrin.dev/`, an origin of its own, so it can be an
+installable, offline app (`docs/pages-api.md`, "Subdomain shares"). The route
+is `apps/pages/public-subdomain-ingress.yaml`, to the same `pages-public` pods.
+It is off until `AP_SHARE_WILDCARD_DOMAIN` is set on the gateway.
+
+Choosing the domain: Cloudflare's free Universal SSL covers a zone's apex and
+one level below it. `<name>.tinyapps.atrin.dev` is two levels down, so it needs
+the paid Advanced Certificate Manager. A domain used only for shares
+(`<name>.example.page`) needs nothing extra, and its pages are not same-site
+with `atrin.dev` and cannot set cookies for it. Decide before people install
+apps: an installed app cannot move to another domain.
+
+1. Pin gateway, pages and panel images built with subdomain share support.
+2. If the domain is not `tinyapps.atrin.dev`, change it in
+   `apps/gateway/deployment.yaml` (`AP_SHARE_WILDCARD_DOMAIN`),
+   `apps/pages/public.yaml` (`PAGES_SHARE_WILDCARD_DOMAINS`),
+   `apps/pages/public-subdomain-ingress.yaml` and `apps/panel/deployment.yaml`
+   (`PANEL_SHARE_WILDCARD_DOMAINS`).
+3. **OWNER** In the domain's Cloudflare zone: a proxied wildcard A record
+   (`*.tinyapps` for `tinyapps.atrin.dev`, `*` for a domain of its own) for
+   `185.216.26.125`; Authenticated Origin Pulls on; caching bypassed for the
+   hosts; SSL mode Full for them. Full (strict) needs a certificate at the
+   origin, e.g. a Cloudflare Origin CA one for `*.<domain>` in a TLS Secret
+   named as `secretName` in the route.
+4. **OWNER** For `tinyapps.atrin.dev`, order an edge certificate for
+   `*.tinyapps.atrin.dev` (SSL/TLS, Edge Certificates; needs Advanced
+   Certificate Manager).
+5. Uncomment `AP_SHARE_WILDCARD_DOMAIN` in `apps/gateway/deployment.yaml`.
+6. **OWNER** Share a disposable page with `--subdomain`, open it, revoke it and
+   check for a `404` after five seconds. Check that a direct connection to the
+   node (`curl -k --resolve x.tinyapps.atrin.dev:443:185.216.26.125
+   https://x.tinyapps.atrin.dev/`) fails the TLS handshake.
+
 ### Public services
 
 Agent services are on the tailnet only unless one has its own public hostname

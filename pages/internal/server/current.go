@@ -21,6 +21,9 @@ type current struct {
 	// as the record lives, whatever current.json says. The gateway keeps
 	// its files and removes the record when the page is deleted.
 	HoldsGeneration bool `json:"holds_generation"`
+	// Subdomain (slug share records only): served at the root of
+	// <slug>.<wildcard domain>, and not as a path on the share host.
+	Subdomain bool `json:"subdomain"`
 }
 
 func (c *current) expired(now time.Time) bool {

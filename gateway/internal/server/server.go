@@ -43,6 +43,9 @@ type Config struct {
 	PagesBaseURL string
 	ShareBaseURL string
 	ShareKey     string
+	// ShareWildcardDomain is the parent of subdomain shares,
+	// https://<slug>.<ShareWildcardDomain>/. Empty: they cannot be created.
+	ShareWildcardDomain string
 	// TelegramOwner is the owner's Telegram user id when the bot answers
 	// the owner's commands and buttons (RunTelegramCommands), else 0.
 	TelegramOwner int64

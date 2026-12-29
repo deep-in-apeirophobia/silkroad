@@ -1,0 +1,41 @@
+# Subdomain shares: https://<slug>.tinyapps.atrin.dev/, each page an origin of its
+# own (infra/README.md, "Subdomain shares").
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: pages-public-subdomain-limit
+spec:
+  rateLimit:
+    # More than pages-public-limit: an app that works offline fetches all its
+    # files at once when installed, and one 429 fails the whole install.
+    average: 100
+    period: 1s
+    burst: 300
+    # Only Cloudflare can connect (below), so the header is Cloudflare's.
+    sourceCriterion:
+      requestHeaderName: CF-Connecting-IP
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: pages-public-subdomain
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      # A wildcard Host (Traefik 3.7), not HostRegexp: Traefik applies TLS
+      # options only to hosts named in Host, so with HostRegexp anyone could
+      # connect without Cloudflare's client certificate.
+      match: Host(`*.tinyapps.atrin.dev`)
+      observability:
+        accessLogs: false
+      middlewares:
+        - name: pages-public-subdomain-limit
+      services:
+        - name: pages-public
+          port: 8081
+  # No certificate of its own: Traefik serves its default one, which Cloudflare
+  # SSL mode Full accepts.
+  tls:
+    options:
+      name: cloudflare-origin-pull

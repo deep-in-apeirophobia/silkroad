@@ -115,7 +115,7 @@ spec:
         || (type(object.spec.values.public_host) == string
         && (object.spec.values.public_host == ''
         || (object.spec.values.public_host.matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.](atrin[.]dev|atrin-hojjat[.]com)$')
-        && !object.spec.values.public_host.matches('^(api|share|www)[.]'))))
+        && !object.spec.values.public_host.matches('^(api|share|tinyapps|www)[.]'))))
       message: "spec.values.public_host must be one unreserved name under an allowed domain (AP_PUBLIC_DOMAINS, infra/services/admission-policies.yaml)"
 ---
 apiVersion: admissionregistration.k8s.io/v1

@@ -83,14 +83,15 @@ func (f *fakes) state() fakes {
 func (f *fakes) config() Config {
 	client := &http.Client{Timeout: 2 * time.Second}
 	return Config{
-		Gateway:       &source.Gateway{BaseURL: f.gw.URL, TokenFile: f.tokenFile, Client: client},
-		Metrics:       &source.Metrics{BaseURL: f.vm.URL, Client: client},
-		Logs:          &source.Logs{BaseURL: f.vl.URL, Client: client},
-		TailnetDomain: testDomain,
-		ShareHosts:    []string{" Share.Example. "},
-		Timeout:       2 * time.Second,
-		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Now:           func() time.Time { return fixedNow },
+		Gateway:              &source.Gateway{BaseURL: f.gw.URL, TokenFile: f.tokenFile, Client: client},
+		Metrics:              &source.Metrics{BaseURL: f.vm.URL, Client: client},
+		Logs:                 &source.Logs{BaseURL: f.vl.URL, Client: client},
+		TailnetDomain:        testDomain,
+		ShareHosts:           []string{" Share.Example. "},
+		ShareWildcardDomains: []string{"Shares.Example"},
+		Timeout:              2 * time.Second,
+		Logger:               slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:                  func() time.Time { return fixedNow },
 	}
 }
 
@@ -173,6 +174,10 @@ func (f *fakes) gateway(w http.ResponseWriter, r *http.Request) {
 				"url": "https://share.example/old-kept/", "holds_generation": true},
 			{"id": "33333333333333333333333333333333", "page": "vanished", "generation": "v1", "expires_at": nil, "slug": "vanished",
 				"url": "https://share.example/vanished/", "holds_generation": true},
+			{"id": "44444444444444444444444444444444", "page": "vanished", "generation": "v1", "expires_at": nil, "slug": "app",
+				"url": "https://app.shares.example/", "holds_generation": true, "subdomain": true},
+			{"id": "55555555555555555555555555555555", "page": "vanished", "generation": "v1", "expires_at": nil, "slug": "app",
+				"url": "https://other.shares.example/", "holds_generation": true, "subdomain": true},
 		}
 		if st.hostile {
 			shares = append(shares, map[string]any{"id": hostile, "page": hostile, "expires_at": hostile, "slug": hostile, "url": "https://evil.example/x/"})
@@ -340,7 +345,7 @@ func checkHTML(t *testing.T, body string) {
 			if !(strings.HasPrefix(val, "/static/panel.css?v=") || strings.HasPrefix(val, "/") && !strings.HasPrefix(val, "//") ||
 				strings.HasPrefix(val, "#") ||
 				strings.HasPrefix(val, "https://svc."+testDomain+"/") || strings.HasPrefix(val, "https://pages."+testDomain+"/") ||
-				strings.HasPrefix(val, "https://share.example/")) {
+				strings.HasPrefix(val, "https://share.example/") || val == "https://app.shares.example/") {
 				t.Errorf("link to a disallowed target: href=%q", val)
 			}
 		case "action":

@@ -38,6 +38,7 @@ type Config struct {
 	SessionKey                                 []byte
 	TailnetDomain                              string
 	ShareHosts                                 []string
+	ShareWildcardDomains                       []string
 }
 
 // loadConfig reads the environment through lookupEnv (os.LookupEnv in
@@ -51,17 +52,18 @@ func loadConfig(lookupEnv func(string) (string, bool)) (Config, error) {
 		return def
 	}
 	c := Config{
-		GatewayURL:    get("PANEL_GATEWAY_URL", "http://gateway.agent-platform.svc.cluster.local:8080"),
-		TokenFile:     get("PANEL_GATEWAY_TOKEN_FILE", "/var/run/secrets/agent-platform/token"),
-		MetricsURL:    get("PANEL_METRICS_URL", "http://victoria-metrics.observability.svc.cluster.local:8428"),
-		LogsURL:       get("PANEL_LOGS_URL", "http://victoria-logs.observability.svc.cluster.local:9428"),
-		TailnetAddr:   get("PANEL_TAILNET_ADDR", ":8080"),
-		PublicAddr:    get("PANEL_PUBLIC_ADDR", ":8081"),
-		PublicURL:     get("PANEL_PUBLIC_URL", ""),
-		AllowedDID:    get("PANEL_ALLOWED_DID", ""),
-		SessionKey:    []byte(get("PANEL_SESSION_KEY", "")),
-		TailnetDomain: get("PANEL_TAILNET_DOMAIN", ""),
-		ShareHosts:    strings.FieldsFunc(get("PANEL_SHARE_HOSTS", ""), func(r rune) bool { return r == ',' || r == ' ' }),
+		GatewayURL:           get("PANEL_GATEWAY_URL", "http://gateway.agent-platform.svc.cluster.local:8080"),
+		TokenFile:            get("PANEL_GATEWAY_TOKEN_FILE", "/var/run/secrets/agent-platform/token"),
+		MetricsURL:           get("PANEL_METRICS_URL", "http://victoria-metrics.observability.svc.cluster.local:8428"),
+		LogsURL:              get("PANEL_LOGS_URL", "http://victoria-logs.observability.svc.cluster.local:9428"),
+		TailnetAddr:          get("PANEL_TAILNET_ADDR", ":8080"),
+		PublicAddr:           get("PANEL_PUBLIC_ADDR", ":8081"),
+		PublicURL:            get("PANEL_PUBLIC_URL", ""),
+		AllowedDID:           get("PANEL_ALLOWED_DID", ""),
+		SessionKey:           []byte(get("PANEL_SESSION_KEY", "")),
+		TailnetDomain:        get("PANEL_TAILNET_DOMAIN", ""),
+		ShareHosts:           strings.FieldsFunc(get("PANEL_SHARE_HOSTS", ""), func(r rune) bool { return r == ',' || r == ' ' }),
+		ShareWildcardDomains: strings.FieldsFunc(get("PANEL_SHARE_WILDCARD_DOMAINS", ""), func(r rune) bool { return r == ',' || r == ' ' }),
 	}
 	for k, v := range map[string]string{"PANEL_GATEWAY_URL": c.GatewayURL, "PANEL_METRICS_URL": c.MetricsURL, "PANEL_LOGS_URL": c.LogsURL} {
 		if !strings.HasPrefix(v, "http://") && !strings.HasPrefix(v, "https://") {
@@ -101,12 +103,13 @@ func run(log *slog.Logger) error {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	wcfg := web.Config{
-		Gateway:       &source.Gateway{BaseURL: cfg.GatewayURL, TokenFile: cfg.TokenFile, Client: client},
-		Metrics:       &source.Metrics{BaseURL: cfg.MetricsURL, Client: client},
-		Logs:          &source.Logs{BaseURL: cfg.LogsURL, Client: client},
-		TailnetDomain: cfg.TailnetDomain,
-		ShareHosts:    cfg.ShareHosts,
-		Logger:        log,
+		Gateway:              &source.Gateway{BaseURL: cfg.GatewayURL, TokenFile: cfg.TokenFile, Client: client},
+		Metrics:              &source.Metrics{BaseURL: cfg.MetricsURL, Client: client},
+		Logs:                 &source.Logs{BaseURL: cfg.LogsURL, Client: client},
+		TailnetDomain:        cfg.TailnetDomain,
+		ShareHosts:           cfg.ShareHosts,
+		ShareWildcardDomains: cfg.ShareWildcardDomains,
+		Logger:               log,
 	}
 	if cfg.TailnetDomain == "" {
 		log.Warn("PANEL_TAILNET_DOMAIN is not set: no links are rendered and the tailnet listener accepts only in-cluster host names")

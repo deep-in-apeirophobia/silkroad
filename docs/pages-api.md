@@ -85,11 +85,12 @@ Only `admin` can create or revoke links. An agent requesting creation
 or revocation gets `403 grant_required` with `owner_command` and
 `owner_notified` as in `docs/gateway-api.md`.
 
-- `POST /v1/pages/{name}/shares?ttl_days=N&slug=S&permanent=true` (no body): `200` with
+- `POST /v1/pages/{name}/shares?ttl_days=N&slug=S&permanent=true&subdomain=true` (no body): `200` with
   `{"id", "page", "generation", "expires_at", "url"}`, plus `"slug"` for a
-  slug share. Missing or expired page: `404 not_found`. TTL is 1 to 30 days,
+  slug share and `"subdomain": true` for a subdomain share. Missing or expired page: `404 not_found`. TTL is 1 to 30 days,
   default 7, capped at the page's expiry. Outside that range: `400
-  invalid_request`. `slug` is optional; see "Slug shares" below.
+  invalid_request`. `slug` is optional; see "Slug shares" below. `subdomain`
+  is optional; see "Subdomain shares".
 - `GET /v1/shares?page=<name>`: `admin` and `viewer` only. `200` with
   `{"shares": [...]}` in the same format. Only `admin` gets `url` for token
   shares, recomputed from the key; `viewer` (the panel) gets those records
@@ -97,7 +98,7 @@ or revocation gets `403 grant_required` with `owner_command` and
   Omit `page` for all active shares.
 - `DELETE /v1/shares/{id}`: `204` after removing the bucket record, or
   `404 not_found` for an unknown ID.
-- CLI: `ap share <page> [--ttl-days N] [--slug S [--permanent]]` prints the URL. `ap share list
+- CLI: `ap share <page> [--ttl-days N] [--slug S [--permanent [--subdomain]]]` prints the URL. `ap share list
   [<page>]` lists active links with their URLs (owner key only), and
   `ap share revoke <id>` revokes one. Use `ap share -- list`
   or `ap share -- revoke` for pages named like subcommands.
@@ -163,9 +164,49 @@ dots and a slug never does. A slug lookup reads `slugs/<slug>.json` without a
 signature check, so unknown slugs cost one S3 request each (cached as missing
 for up to five seconds).
 
+### Subdomain shares
+
+With `subdomain=true` (permanent slug shares only, otherwise `400
+invalid_request`), the link is `https://<slug>.<AP_SHARE_WILDCARD_DOMAIN>/`
+instead of `<AP_SHARE_BASE_URL>/<slug>/`. It is opt-in: every other share stays
+a path on the share host. The page is then the root of an origin of its own,
+so it may register service workers, work offline and be installed as an app
+(PWA). Everything under "Slug shares" applies too, with these differences:
+
+- The slug must be usable as a host name: no `-` at the end, no `xn--` at the
+  start (`400 invalid_request`). Path and subdomain shares use the same set of
+  slugs: one slug is one or the other, and sharing the page again with or
+  without `subdomain` moves the link.
+- The bucket record `slugs/<slug>.json` has `"subdomain": true`. The public
+  server serves such a record only on `<slug>.<domain>`, for each domain in
+  `PAGES_SHARE_WILDCARD_DOMAINS`, and serves any other record only as a path.
+- Every path on the host is the page's own, including `/healthz`,
+  `/robots.txt` and `/sitemap.xml`. Absolute paths (`/app.js`) work. The
+  gateway's sitemap does not list these shares.
+- Responses have no `Content-Security-Policy`.
+- `400 storage_unavailable` if `AP_SHARE_WILDCARD_DOMAIN` is not set. It may
+  not be one of `AP_PUBLIC_DOMAINS` or cover the share host; the gateway
+  refuses to start.
+
+**Revoking an installed app.** A service worker can keep serving a page after
+its link is gone. When a browser asks for a worker script (`Service-Worker:
+script`, sent when it registers or updates a worker) and the share is revoked,
+expired or has no such file, the public server answers with a small worker that
+deletes the origin's caches, unregisters itself and reloads its tabs. Browsers
+look for an update when the app is opened, so the app goes the next time it is
+opened online; a device that stays offline keeps it. `localStorage` and
+IndexedDB are left alone. A storage outage does not trigger this.
+
+After a republish the 7 days above apply here too: share the page again with
+the same flags within them, or installed apps are retired.
+
+**Changing the domain.** An installed app is tied to its origin and cannot
+move. List both domains in `PAGES_SHARE_WILDCARD_DOMAINS` and route both to
+keep old links working; the gateway prints only the new one.
+
 ### Sitemap
 
-The gateway renders the live slug shares into `sitemap.xml` at the root of
+The gateway renders the live path slug shares into `sitemap.xml` at the root of
 the pages bucket (a key no slug can produce): one `<url>` per slug with
 `<loc>` on `AP_SHARE_BASE_URL` and `<lastmod>` set to the shared
 generation's publish time while it is still the page's current one (omitted
@@ -230,14 +271,17 @@ Public routes are GET/HEAD `/robots.txt`, `/sitemap.xml`, `/<token>/<path>` or `
 rules as below, and `/healthz`. All failures return plain `404`. Responses
 set `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex` (except a
 slug share's own responses),
-`Cache-Control: no-store` and `Content-Security-Policy: worker-src 'none'`.
+`Cache-Control: no-store` and `Content-Security-Policy: worker-src 'none'`
+(except on a subdomain share). Hosts under `PAGES_SHARE_WILDCARD_DOMAINS` serve
+only their subdomain share, at `/<path>`.
 Metrics use a separate pod port, 9090.
 
 Shared pages run in the share host's normal origin, so cookies,
 `localStorage`, `sessionStorage` and IndexedDB work. They are not isolated
 from each other, by the owner's choice:
 
-- All token and slug links on a host share one origin. Any shared page can
+- All token and slug links on a host share one origin (a subdomain share has
+  its own). Any shared page can
   read, change and delete what another stored in the same browser, so pages
   should prefix their storage keys and never store secrets.
 - What a page stored stays in the browser after its link expires or is

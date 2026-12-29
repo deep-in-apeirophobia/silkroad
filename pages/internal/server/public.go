@@ -72,7 +72,7 @@ func (s *Server) resolveShare(ctx context.Context, segment string) *current {
 	if validName(segment) {
 		// A slug record's expires_at may be null: a permanent share.
 		v, _, err := s.shares.get(ctx, "slugs/"+segment+".json")
-		if err != nil || v == nil || !validName(v.Page) || v.expired(s.now()) {
+		if err != nil || v == nil || !validName(v.Page) || v.Subdomain || v.expired(s.now()) {
 			return nil
 		}
 		return v

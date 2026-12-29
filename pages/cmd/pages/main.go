@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -46,6 +47,10 @@ func run(log *slog.Logger) error {
 	default:
 		return errors.New("PAGES_MODE must be tailnet or public")
 	}
+	wildcard, err := server.ParseDomains(get("PAGES_SHARE_WILDCARD_DOMAINS", ""))
+	if err != nil {
+		return fmt.Errorf("PAGES_SHARE_WILDCARD_DOMAINS: %w", err)
+	}
 	endpoint := get("PAGES_S3_ENDPOINT", "")
 	if endpoint == "" {
 		return errors.New("PAGES_S3_ENDPOINT is required")
@@ -65,7 +70,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
-	srv := server.New(server.Config{Store: client, Logger: log, Public: mode == "public", ShareKey: key})
+	srv := server.New(server.Config{Store: client, Logger: log, Public: mode == "public", ShareKey: key, WildcardDomains: wildcard})
 	httpSrv := &http.Server{
 		Addr:              listen,
 		Handler:           srv,

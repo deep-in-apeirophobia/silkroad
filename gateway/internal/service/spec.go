@@ -215,9 +215,12 @@ func (s Spec) Validate(allow []string) error {
 // domainRE: lowercase DNS labels, at least two. CheckPublicHost adds which domain.
 var domainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 
+// ValidDomain reports whether v is a lowercase hostname of at least two labels.
+func ValidDomain(v string) bool { return len(v) <= 253 && domainRE.MatchString(v) }
+
 // reservedHosts are first labels the platform keeps for itself. The admission
 // policy in infra/services/admission-policies.yaml refuses the same ones.
-var reservedHosts = []string{"api", "share", "www"}
+var reservedHosts = []string{"api", "share", "tinyapps", "www"}
 
 // CheckPublicHost reports why host may not be a service's public host, or
 // nil: exactly one unreserved label under one of the domains

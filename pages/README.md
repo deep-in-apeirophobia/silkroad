@@ -30,6 +30,7 @@ fakes of S3, never a real endpoint or credentials.
 | `PAGES_MODE` | `tailnet` | `public` accepts signed links only, plus `/healthz` |
 | `PAGES_PUBLIC_LISTEN_ADDR` | `:8081` | public mode HTTP address instead of `PAGES_LISTEN_ADDR` |
 | `PAGES_SHARE_KEY` | required in public mode | same value as gateway `AP_SHARE_KEY`, at least 32 bytes |
+| `PAGES_SHARE_WILDCARD_DOMAINS` | none | comma-separated parents of subdomain shares, served at `<slug>.<domain>`; include the gateway's `AP_SHARE_WILDCARD_DOMAIN` |
 | `PAGES_S3_ENDPOINT` | none (required) | S3 base URL, e.g. `http://garage.garage.svc:3900`; path-style addressing |
 | `PAGES_S3_REGION` | `garage` | SigV4 region |
 | `PAGES_S3_ACCESS_KEY` | none (required) | key with read access to the bucket; it needs nothing else |
@@ -49,6 +50,9 @@ Garage; a slug (`/<slug>/`, page-name shaped) is looked up directly in
 `slugs/<slug>.json`, and its responses drop `X-Robots-Tag: noindex`. A slug
 record with `holds_generation` (a permanent share) serves its generation
 without consulting `current.json`.
+A record with `subdomain` is served only at the root of `<slug>.<domain>` for a
+domain in `PAGES_SHARE_WILDCARD_DOMAINS`, without the CSP below, so it can be an
+installable app ([subdomain shares](../docs/pages-api.md#subdomain-shares)).
 `/sitemap.xml` serves the gateway's `sitemap.xml` from the bucket and
 `/robots.txt` points crawlers at it.
 The share and `current.json` must agree on the generation. The server caches

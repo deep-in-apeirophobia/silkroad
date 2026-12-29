@@ -30,8 +30,11 @@ type Store interface {
 type Config struct {
 	Public   bool
 	ShareKey string
-	Store    Store
-	Logger   *slog.Logger
+	// WildcardDomains are the parents of subdomain shares, which are served
+	// at <slug>.<domain>. Public mode only.
+	WildcardDomains []string
+	Store           Store
+	Logger          *slog.Logger
 	// CacheTTL bounds how long current.json is cached. The contract caps it
 	// at 5 seconds, which is the default.
 	CacheTTL time.Duration
@@ -48,6 +51,7 @@ type Server struct {
 	cache    *currentCache
 	shares   *currentCache // share records by bucket key; non-nil only on the public listener
 	shareKey string
+	wildcard []string // see Config.WildcardDomains
 
 	metrics  *pmetrics.Registry
 	mHTTP    *pmetrics.CounterVec
@@ -91,6 +95,7 @@ func New(cfg Config) *Server {
 	}
 	if cfg.Public {
 		s.shareKey = cfg.ShareKey
+		s.wildcard = cfg.WildcardDomains
 		lookups := m.Counter("ap_pages_share_lookups_total", "Share record cache lookups.", "result")
 		s.shares = &currentCache{
 			key:        func(key string) string { return key }, // shares/<id>.json or slugs/<slug>.json
@@ -163,12 +168,14 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter 
 
 // publicCSP keeps shared pages from registering a service worker, which
 // could go on serving a page after its link expires or is revoked. It also
-// blocks Web Workers.
+// blocks Web Workers. Subdomain shares go without it: each is its own origin,
+// and serveSubdomain retires their workers.
 const publicCSP = "worker-src 'none'"
 
 // ServeHTTP routes without http.ServeMux on purpose: the mux cleans and
 // redirects paths, and the page path rules must not depend on that.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	slug, onSubdomain := s.subdomainOf(r.Host)
 	if s.shares != nil {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Robots-Tag", "noindex")
@@ -176,21 +183,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Shared pages run in the share host's own origin, so that cookies
 		// and browser storage work. The owner chose this over isolation: all
 		// shared pages on a host share one origin and its storage.
-		w.Header().Set("Content-Security-Policy", publicCSP)
+		if !onSubdomain {
+			w.Header().Set("Content-Security-Policy", publicCSP)
+		}
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
 	}
 	rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
 	start := time.Now()
 	route := "page"
-	switch r.URL.Path {
-	case "/healthz":
-		route = "healthz"
-	case "/metrics":
-		route = "metrics"
-	case "/robots.txt", "/sitemap.xml":
-		if s.shares != nil { // tailnet pages are never crawled
-			route = strings.TrimPrefix(r.URL.Path, "/")
+	if !onSubdomain { // there every path is the page's own
+		switch r.URL.Path {
+		case "/healthz":
+			route = "healthz"
+		case "/metrics":
+			route = "metrics"
+		case "/robots.txt", "/sitemap.xml":
+			if s.shares != nil { // tailnet pages are never crawled
+				route = strings.TrimPrefix(r.URL.Path, "/")
+			}
 		}
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -211,7 +222,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "sitemap.xml":
 			s.handleSitemap(rec, r)
 		default:
-			s.handlePage(rec, r)
+			if onSubdomain {
+				s.serveSubdomain(rec, r, slug)
+			} else {
+				s.handlePage(rec, r)
+			}
 		}
 	}
 	s.mHTTP.Inc(route, strconv.Itoa(rec.code))
@@ -259,6 +274,11 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		s.plainError(w, http.StatusNotFound)
 		return
 	}
+	s.servePage(w, r, name, rest, hasSlash, share)
+}
+
+// servePage serves the file rest of page name. share is nil on the tailnet.
+func (s *Server) servePage(w http.ResponseWriter, r *http.Request, name, rest string, hasSlash bool, share *current) {
 	if !hasSlash && share == nil {
 		// "/<name>" -> "/<name>/". name is [a-z0-9-] so it needs no escaping
 		// and the target can't be read as a scheme-relative URL.
@@ -312,6 +332,10 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 			// "/<name>/docs" where docs/index.html exists: redirect to the
 			// directory so the page's relative links resolve.
 			redirect(w, r, r.URL.EscapedPath()+"/")
+			return
+		}
+		if share != nil && share.Subdomain && isWorkerScript(r) {
+			serveRetiredWorker(w, r)
 			return
 		}
 		s.plainError(w, http.StatusNotFound)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -520,7 +521,11 @@ func (s *Server) overview(ctx context.Context) *Overview {
 				Link: Link{Text: "signed token, owner only"}, Permanent: sh.ExpiresAt == nil}
 			if sh.Slug != "" {
 				row.Kind = "slug"
-				row.Link = tailnetLink(sh.URL, s.shareHosts...)
+				hosts := slices.Clone(s.shareHosts)
+				for _, d := range s.shareWildcard {
+					hosts = append(hosts, sh.Slug+"."+d)
+				}
+				row.Link = tailnetLink(sh.URL, hosts...)
 			}
 			row.Status, row.StatusClass = shareStatus(sh, pageGen, pagesErr == nil)
 			if !row.Permanent {
