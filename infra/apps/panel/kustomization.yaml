@@ -21,4 +21,4 @@ images:
   # digest with `digest:`.
   - name: panel
     newName: ghcr.io/deep-in-apeirophobia/silkroad-panel
-    newTag: 48f1f42aac8b202c49ee7e82d5dfe071080ba339
+    newTag: 7095b3099384ecd1e71f62ca0993e125f093692c
