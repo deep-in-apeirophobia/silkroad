@@ -44,9 +44,10 @@ func (s *Server) slugLock(slug string) func() { return s.pageLocks.lock("slug/" 
 func validSlug(v string) bool { return pageName.MatchString(v) && !reservedPageName(v) }
 
 // validSubdomain reports whether a slug can also be a host name: no trailing
-// hyphen, and not read as punycode.
+// hyphen, and no "--" in third place, which marks encoded names (xn--). Let's
+// Encrypt refuses those, and one refused name holds up a whole certificate.
 func validSubdomain(slug string) bool {
-	return validSlug(slug) && !strings.HasSuffix(slug, "-") && !strings.HasPrefix(slug, "xn--")
+	return validSlug(slug) && !strings.HasSuffix(slug, "-") && (len(slug) < 4 || slug[2:4] != "--")
 }
 
 type shareView struct {
@@ -139,7 +140,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if b && !validSubdomain(slug) {
-			writeError(w, 400, "invalid_request", "a subdomain slug must not end with - or start with xn--", "")
+			writeError(w, 400, "invalid_request", "a subdomain slug must not end with - or have -- as its third and fourth characters", "")
 			return
 		}
 		subdomain = b
@@ -228,13 +229,23 @@ type shareRequest struct {
 	// Generation, if set, is the only one that may be shared: what a user saw
 	// when they were asked.
 	Generation string
+	// NoWait refuses while the page is being published instead of waiting. An
+	// upload holds the page's lock for as long as its sender likes, and the
+	// bot has one loop for everyone.
+	NoWait bool
 }
 
 // createShare links the page's current generation for req.Days, capped at
 // the page's expiry. It returns store.ErrNotFound for a missing or expired
 // page. The caller has checked that the owner asked for it.
 func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share, error) {
-	unlock := s.pageLocks.lock(req.Page)
+	unlock, ok := s.pageLocks.tryLock(req.Page)
+	if !ok {
+		if req.NoWait {
+			return store.Share{}, shareRefusal(fmt.Sprintf("page %q is being published right now; ask again in a moment", req.Page))
+		}
+		unlock = s.pageLocks.lock(req.Page)
+	}
 	defer unlock()
 	p, err := s.st.GetPage(ctx, req.Page)
 	if err == nil && p.Expired(s.now()) {

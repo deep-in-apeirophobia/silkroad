@@ -34,8 +34,12 @@ func scanShareUser(r rowScanner) (ShareUser, error) {
 	return u, err
 }
 
-// PutShareUser adds u, or changes who approves for it.
+// PutShareUser adds u, or changes who approves for it. Open requests went to
+// the old approver, so they are closed.
 func (s *Store) PutShareUser(ctx context.Context, u ShareUser) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE share_requests SET open=0 WHERE label=?`, u.Label); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO share_users (`+shareUserCols+`) VALUES (?,?,?,?)
 	 ON CONFLICT (label) DO UPDATE SET telegram_id=excluded.telegram_id`,
 		u.Label, u.Subject, u.TelegramID, ms(u.CreatedAt))
@@ -185,18 +189,17 @@ func (s *Store) SetShareRequestOpen(ctx context.Context, id string, open bool) (
 	return n > 0, err
 }
 
-// CertAdds counts names added to the user certificate since a time, and
-// forgets older ones.
-func (s *Store) CertAdds(ctx context.Context, since time.Time) (int, error) {
+// CertAdds counts names added to the user certificate since a time, by label
+// and by anyone, and forgets older ones.
+func (s *Store) CertAdds(ctx context.Context, label string, since time.Time) (user, all int, err error) {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM share_cert_adds WHERE added_at<=?`, ms(since)); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM share_cert_adds`).Scan(&n)
-	return n, err
+	err = s.db.QueryRowContext(ctx, `SELECT count(CASE WHEN label=? THEN 1 END), count(*) FROM share_cert_adds`, label).Scan(&user, &all)
+	return user, all, err
 }
 
-func (s *Store) NoteCertAdd(ctx context.Context, host string, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO share_cert_adds (host,added_at) VALUES (?,?)`, host, ms(now))
+func (s *Store) NoteCertAdd(ctx context.Context, label string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO share_cert_adds (label,added_at) VALUES (?,?)`, label, ms(now))
 	return err
 }

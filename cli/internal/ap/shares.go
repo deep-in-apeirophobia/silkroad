@@ -65,8 +65,8 @@ func (c *cmd) share(args []string) error {
 		path += "&slug=" + *slug
 	}
 	if *subdomain {
-		if strings.HasSuffix(*slug, "-") || strings.HasPrefix(*slug, "xn--") {
-			return usagef("invalid subdomain %q: it must not end with - or start with xn--", *slug)
+		if strings.HasSuffix(*slug, "-") || (len(*slug) > 3 && (*slug)[2:4] == "--") {
+			return usagef("invalid subdomain %q: it must not end with - or have -- as its third and fourth characters", *slug)
 		}
 		path += "&subdomain=true"
 	}

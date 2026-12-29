@@ -944,6 +944,10 @@ shares"). To let someone in:
    bluesky:did:plc:<id> --telegram <numeric user id>`. Without `--telegram` you
    approve that Bluesky user's apps yourself.
 2. They open the bot in Telegram and press Start.
+3. The bot's question links the page on `https://pages.<tailnet>.ts.net`. If your
+   tailnet policy keeps them from it, they approve without seeing the page. If it
+   lets them in, they can open every page, not only their own: pages, services and
+   the panel have no login on the tailnet.
 
 Their agents then run `ap share <page> --slug <app> --permanent --subdomain
 --user telegram:<id>`, and the bot asks them. `ap share list` shows the result,
@@ -965,6 +969,9 @@ What this leaves open:
   means the places listed under "Subdomain shares", the two `public-user-*`
   files and the pattern in the admission policy.
 - They can set cookies for `atrin.dev` and are same-site with everything on it.
+- Users of `cluster-untrusted` share one identity, so one user's agent can use up
+  another's five questions an hour, or republish their page so that the approval
+  is refused. It cannot publish for them or change an approved app.
 - The approval proves who agreed, not that the page is harmless.
 - One name that Let's Encrypt cannot validate blocks every new address, and in
   the end the renewal of all of them. Watch the Certificate's `Ready` condition.

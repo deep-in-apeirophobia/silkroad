@@ -196,8 +196,10 @@ func TestUserShareWhoMayAsk(t *testing.T) {
 			t.Fatal(bad, r.raw)
 		}
 	}
-	if r := e.ask(e.agent, "site", "a.b", "telegram:1234567"); r.code != 400 {
-		t.Fatal(r.raw)
+	for _, app := range []string{"a.b", "my--app", "xn--a", "a-"} {
+		if r := e.ask(e.agent, "site", app, "telegram:1234567"); r.code != 400 {
+			t.Fatal(app, r.raw)
+		}
 	}
 	// Without user, an untrusted agent still needs the owner.
 	if r := e.do("POST", "/v1/pages/site/shares?slug=x&permanent=true&subdomain=true", e.agent, nil); errCode(r) != "grant_required" {
@@ -300,27 +302,53 @@ func TestUserShareLimits(t *testing.T) {
 		t.Fatal(r.raw)
 	}
 
-	// The weekly limit covers everyone, and a removed name leaves with the
-	// next addition.
-	for i := range maxCertAddsWeekly - maxUserShares {
-		if err := e.st.NoteCertAdd(t.Context(), fmt.Sprint(i), e.clock); err != nil {
+	// A sixth new address in a week is refused, even with room for the app:
+	// one user cannot spend everyone's weekly allowance.
+	gone, err := e.st.ShareBySlug(t.Context(), "app1.1234567")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tap(alice, "v"+gone.ID)
+	approve, _ = e.request("site", "sixth")
+	if r, _ := e.tap(alice, approve); !strings.Contains(r.Text, "a week") || e.live("sixth.1234567") {
+		t.Fatal(r)
+	}
+	// One they had is still on the certificate, so it costs nothing. The name
+	// stays there so that browsers can learn the app is gone.
+	if !slices.Contains(e.cert.names, "app1.1234567.apps.example.com") || e.cert.sets != sets {
+		t.Fatal(e.cert.names)
+	}
+	approve, _ = e.request("site", "app1")
+	if r, _ := e.tap(alice, approve); !strings.Contains(r.Text, "Published") || e.cert.sets != sets {
+		t.Fatal(r)
+	}
+
+	bob := "bluesky:did:plc:" + bobDID
+	for range maxCertAddsWeekly - maxUserShares {
+		if err := e.st.NoteCertAdd(t.Context(), "someone", e.clock); err != nil {
 			t.Fatal(err)
 		}
 	}
-	bob := "bluesky:did:plc:" + bobDID
-	if r := e.ask(e.adminKey, "site", "test", bob); r.code != 409 || !strings.Contains(r.raw, "a week") {
+	if r := e.ask(e.adminKey, "site", "test", bob); r.code != 409 || !strings.Contains(r.raw, "all users") {
 		t.Fatal(r.raw)
 	}
 	e.clock = e.clock.Add(8 * 24 * time.Hour)
-	e.publish(e.agent, "site", e.site, "")
 	e.do("DELETE", "/v1/share-users/telegram:1234567", e.adminKey, nil)
-	if r := e.ask(e.adminKey, "site", "test", bob); r.code != 200 {
-		t.Fatal(r.raw)
+	// Full: names of apps that are gone make room.
+	for i := range maxCertNames - len(e.cert.names) {
+		e.cert.names = append(e.cert.names, fmt.Sprintf("old%d.42.apps.example.com", i))
 	}
-	if !slices.Equal(e.cert.names, []string{"placeholder.apps.example.com", "test." + bobDID + ".apps.example.com"}) {
-		t.Fatal(e.cert.names)
+	if r := e.ask(e.adminKey, "site", "test", bob); r.code != 200 ||
+		!slices.Equal(e.cert.names, []string{"placeholder.apps.example.com", "test." + bobDID + ".apps.example.com"}) {
+		t.Fatal(r.raw, e.cert.names)
 	}
-	// A certificate that was created anew gets the live names back.
+	// A certificate that was created anew gets the live names back, once each.
+	e.cert.names = []string{"placeholder.apps.example.com"}
+	for range 2 {
+		if r := e.ask(e.adminKey, "site", "test", bob); r.code != 200 || len(e.cert.names) != 2 {
+			t.Fatal(r.raw, e.cert.names)
+		}
+	}
 	e.cert.names = []string{"placeholder.apps.example.com"}
 	if r := e.ask(e.adminKey, "site", "again", bob); r.code != 200 || len(e.cert.names) != 3 {
 		t.Fatal(r.raw, e.cert.names)
@@ -336,6 +364,42 @@ func TestUserShareLimits(t *testing.T) {
 	}
 	if r := e.ask(e.adminKey, "site", "two", bob); r.code != 409 || !strings.Contains(r.raw, "no room") {
 		t.Fatal(r.raw)
+	}
+}
+
+// An upload holds its page's lock for as long as the sender likes. The bot
+// must not wait for it.
+func TestUserShareDuringUpload(t *testing.T) {
+	e := newUserEnv(t)
+	approve, _ := e.request("site", "test")
+	unlock := e.srv.pageLocks.lock("site")
+	r, _ := e.tap(alice, approve) // would hang here
+	if !strings.Contains(r.Text, "being published right now") || e.live(aliceApp) {
+		t.Fatal(r)
+	}
+	if r := e.say("/share site"); !strings.Contains(r.Text, "being published right now") {
+		t.Fatal(r)
+	}
+	unlock()
+	approve, _ = e.request("site", "test")
+	if r, _ := e.tap(alice, approve); !strings.Contains(r.Text, "Published") {
+		t.Fatal(r)
+	}
+}
+
+func TestUserShareNewApprover(t *testing.T) {
+	e := newUserEnv(t)
+	subject := "bluesky:did:plc:" + bobDID
+	put := func(id string) { e.do("PUT", "/v1/share-users/"+subject+"?telegram_id="+id, e.adminKey, nil) }
+	put("888")
+	e.ask(e.agent, "site", "test", subject)
+	put("999")
+	if r := e.ask(e.agent, "site", "test", subject); r.code != 202 || len(e.tg.messages()) != 2 || e.tg.messages()[1].To != "999" {
+		t.Fatal(r.raw, e.tg.messages())
+	}
+	e.tap(888, e.tg.messages()[0].Buttons[1][0].Data)
+	if e.live("test." + bobDID) {
+		t.Fatal("the old approver published")
 	}
 }
 

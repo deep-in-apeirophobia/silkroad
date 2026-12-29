@@ -34,8 +34,9 @@ const (
 	// Every new host is a new certificate. Let's Encrypt puts at most 100
 	// names on one and issues 50 a week for the whole registered domain,
 	// which the owner's own sites need too.
-	maxCertNames      = 100
-	maxCertAddsWeekly = 20
+	maxCertNames          = 100
+	maxCertAddsWeekly     = 20
+	maxUserCertAddsWeekly = 5
 )
 
 // shareSubject is a user as the owner and agents write them.
@@ -293,16 +294,17 @@ func (s *Server) createUserShare(ctx context.Context, label, app, page, generati
 	if others >= maxUserShares {
 		return store.Share{}, shareRefusal(fmt.Sprintf("a user can have %d apps; remove one first", maxUserShares))
 	}
-	if err := s.ensureCertName(ctx, slug+"."+s.cfg.ShareWildcardDomain); err != nil {
+	if err := s.ensureCertName(ctx, slug); err != nil {
 		return store.Share{}, err
 	}
-	return s.createShare(ctx, shareRequest{Page: page, Slug: slug, Permanent: true, Subdomain: true, Generation: generation})
+	return s.createShare(ctx, shareRequest{Page: page, Slug: slug, Permanent: true, Subdomain: true, Generation: generation, NoWait: true})
 }
 
-// ensureCertName puts host on the users' certificate. Names of apps that are
-// gone are dropped only now, so that a removal costs no certificate. The
-// caller holds shareUserMu.
-func (s *Server) ensureCertName(ctx context.Context, host string) error {
+// ensureCertName puts slug's host on the users' certificate. Names of apps
+// that are gone stay until the room is needed: a browser must still reach the
+// host over TLS to learn that an installed app was removed. The caller holds
+// shareUserMu.
+func (s *Server) ensureCertName(ctx context.Context, slug string) error {
 	cert := s.cfg.ShareCertificate
 	if cert == nil {
 		return nil
@@ -312,44 +314,57 @@ func (s *Server) ensureCertName(ctx context.Context, host string) error {
 		s.mKubeErrors.Inc("get_certificate")
 		return fmt.Errorf("read the users' certificate: %w", err)
 	}
+	host := slug + "." + s.cfg.ShareWildcardDomain
 	if slices.Contains(names, host) {
 		return nil
 	}
 	now := s.now()
-	added, err := s.st.CertAdds(ctx, now.AddDate(0, 0, -7))
+	_, label, _ := strings.Cut(slug, ".")
+	byUser, added, err := s.st.CertAdds(ctx, label, now.AddDate(0, 0, -7))
 	if err != nil {
 		return err
 	}
+	if byUser >= maxUserCertAddsWeekly {
+		return shareRefusal(fmt.Sprintf("a user can add %d new addresses a week; use one you had before, or try again in a few days", maxUserCertAddsWeekly))
+	}
 	if added >= maxCertAddsWeekly {
-		return shareRefusal(fmt.Sprintf("all users together can add %d new addresses a week, and that is used up; try again in a few days, or update an app you have", maxCertAddsWeekly))
+		return shareRefusal(fmt.Sprintf("all users together can add %d new addresses a week, and that is used up; use one you had before, or try again in a few days", maxCertAddsWeekly))
 	}
 	live, err := s.st.Shares(ctx, "", now, true)
 	if err != nil {
 		return err
 	}
-	// Rebuilt from the live apps, which also repairs a certificate that was
-	// created anew. Names that are not users' hosts stay.
-	names = slices.DeleteFunc(names, func(n string) bool {
-		slug, ok := strings.CutSuffix(n, "."+s.cfg.ShareWildcardDomain)
-		return ok && isUserSlug(slug)
-	})
+	needed := []string{host}
 	for _, v := range live {
-		if isUserSlug(v.Slug) {
-			names = append(names, v.Slug+"."+s.cfg.ShareWildcardDomain)
+		if isUserSlug(v.Slug) && v.Slug != slug {
+			needed = append(needed, v.Slug+"."+s.cfg.ShareWildcardDomain)
 		}
 	}
-	if len(names) >= maxCertNames {
+	// Every live name, so that this also repairs a certificate that was
+	// created anew.
+	add := func(names []string) []string {
+		for _, n := range needed {
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
+		return names
+	}
+	want := add(slices.Clone(names))
+	if len(want) > maxCertNames {
+		want = add(slices.DeleteFunc(names, func(n string) bool {
+			slug, ok := strings.CutSuffix(n, "."+s.cfg.ShareWildcardDomain)
+			return ok && isUserSlug(slug)
+		}))
+	}
+	if len(want) > maxCertNames {
 		return shareRefusal("there is no room for more apps; ask the owner")
 	}
-	// Counted first: a crash in between must not let the limit be passed.
-	if err := s.st.NoteCertAdd(ctx, host, now); err != nil {
-		return err
-	}
-	if err := cert.SetNames(ctx, append(names, host), version); err != nil {
+	if err := cert.SetNames(ctx, want, version); err != nil {
 		s.mKubeErrors.Inc("patch_certificate")
 		return fmt.Errorf("add %s to the users' certificate: %w", host, err)
 	}
-	return nil
+	return s.st.NoteCertAdd(ctx, label, now)
 }
 
 // ---- the user's side of the bot ----
@@ -403,6 +418,9 @@ func (s *Server) userApps(ctx context.Context, users []store.ShareUser) provider
 		for _, v := range shares {
 			r.Text += "\n\n" + s.shareJSON(v).URL + "\nPage: " + v.Page
 			app, _, _ := strings.Cut(v.Slug, ".")
+			if len(users) > 1 { // the same app name may be there twice
+				app = v.Slug
+			}
 			r.Buttons = append(r.Buttons, []provider.Button{{Text: "Remove " + app, Data: string(btnRevokeApp) + v.ID}})
 		}
 	}
@@ -475,7 +493,8 @@ func (s *Server) userAnswer(ctx context.Context, from int64, id string, approve 
 		return "Not published: the page is gone.", "invalid"
 	case err != nil:
 		s.log.Error("publish a user's app", "slug", q.Slug, "err", err)
-		return "Not published: something went wrong. Ask your agent to request it again later.", "error"
+		// If undoing a half-made share failed too, the sweep completes it.
+		return "Something went wrong. Check /apps to see whether it was published, or ask your agent to request it again later.", "error"
 	}
 	s.log.Info("share request approved", "user", q.Label, "page", q.Page, "identity", q.Identity, "share", v.ID)
 	return fmt.Sprintf("Published: %s\n\nA new address can take a few minutes until browsers accept it. Remove it with /apps.", s.shareJSON(v).URL), "ok"

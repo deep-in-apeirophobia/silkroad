@@ -181,7 +181,7 @@ var migrations = []string{
 		open       INTEGER NOT NULL
 	);
 	CREATE TABLE share_cert_adds (
-		host     TEXT NOT NULL,
+		label    TEXT NOT NULL,
 		added_at INTEGER NOT NULL
 	);`,
 }

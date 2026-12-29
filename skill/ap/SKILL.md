@@ -105,9 +105,11 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   the bot has asked that person in Telegram. Tell them to open the page, press
   Approve there, and that the address contains their user id. Do not publish the
   page again before they answer, or the approval is refused. Run it again to
-  update the app after a republish.
+  update the app after a republish. Such an app does not expire and keeps the
+  approved version. A Bluesky user without Telegram gives `grant_required`: the
+  owner decides.
 - Anyone with a public link can read every file in that publish.
-  Links last 7 days by default, at most 30, and end sooner if the page expires,
+  Other links last 7 days by default, at most 30, and end sooner if the page expires,
   is deleted or is republished. The owner can list links and their URLs with
   `ap share list [<page>]` and revoke one with `ap share revoke <id>`.
 - Cookies, `localStorage`, `sessionStorage` and IndexedDB work on a shared

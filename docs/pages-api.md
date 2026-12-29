@@ -81,16 +81,17 @@ does not depend on the sweep running.
 
 ## Public shares (step 5)
 
-Only `admin` can create or revoke links. An agent requesting creation
+Only `admin` can create or revoke links, except that a registered user can
+approve and remove their own apps ("Users' shares"). An agent requesting creation
 or revocation gets `403 grant_required` with `owner_command` and
 `owner_notified` as in `docs/gateway-api.md`.
 
-- `POST /v1/pages/{name}/shares?ttl_days=N&slug=S&permanent=true&subdomain=true` (no body): `200` with
+- `POST /v1/pages/{name}/shares?ttl_days=N&slug=S&permanent=true&subdomain=true&user=U` (no body): `200` with
   `{"id", "page", "generation", "expires_at", "url"}`, plus `"slug"` for a
   slug share and `"subdomain": true` for a subdomain share. Missing or expired page: `404 not_found`. TTL is 1 to 30 days,
   default 7, capped at the page's expiry. Outside that range: `400
   invalid_request`. `slug` is optional; see "Slug shares" below. `subdomain`
-  is optional; see "Subdomain shares".
+  is optional; see "Subdomain shares". `user` is optional; see "Users' shares".
 - `GET /v1/shares?page=<name>`: `admin` and `viewer` only. `200` with
   `{"shares": [...]}` in the same format. Only `admin` gets `url` for token
   shares, recomputed from the key; `viewer` (the panel) gets those records
@@ -98,7 +99,7 @@ or revocation gets `403 grant_required` with `owner_command` and
   Omit `page` for all active shares.
 - `DELETE /v1/shares/{id}`: `204` after removing the bucket record, or
   `404 not_found` for an unknown ID.
-- CLI: `ap share <page> [--ttl-days N] [--slug S [--permanent [--subdomain]]]` prints the URL. `ap share list
+- CLI: `ap share <page> [--ttl-days N] [--slug S [--permanent [--subdomain [--user U]]]]` prints the URL. `ap share list
   [<page>]` lists active links with their URLs (owner key only), and
   `ap share revoke <id>` revokes one. Use `ap share -- list`
   or `ap share -- revoke` for pages named like subcommands.
@@ -160,7 +161,8 @@ republished, expires or is deleted.
   its row.
 
 The public server tells the two forms apart by shape: a token always contains
-dots and a slug never does. A slug lookup reads `slugs/<slug>.json` without a
+dots and a path slug never does. (The slug of a user's share has one, but it is
+never served as a path.) A slug lookup reads `slugs/<slug>.json` without a
 signature check, so unknown slugs cost one S3 request each (cached as missing
 for up to five seconds).
 
@@ -173,8 +175,8 @@ a path on the share host. The page is then the root of an origin of its own,
 so it may register service workers, work offline and be installed as an app
 (PWA). Everything under "Slug shares" applies too, with these differences:
 
-- The slug must be usable as a host name: no `-` at the end, no `xn--` at the
-  start (`400 invalid_request`). Path and subdomain shares use the same set of
+- The slug must be usable as a host name: no `-` at the end, no `--` as its third
+  and fourth characters, which Let's Encrypt refuses (`400 invalid_request`). Path and subdomain shares use the same set of
   slugs: one slug is one or the other, and sharing the page again with or
   without `subdomain` moves the link.
 - The bucket record `slugs/<slug>.json` has `"subdomain": true`. The public
@@ -237,7 +239,7 @@ user. The user confirms it from their own Telegram account.
     with an `owner_command`, like every other share.
 - A request holds for one hour, for one answer, and only for the generation
   that was current when it was made. If the page is published again first,
-  Approve is refused.
+  Approve is refused. It is also refused while the page is being published.
 - The bot answers registered users in a private chat: `/apps` lists their apps
   with a Remove button each. The owner's commands stay the owner's.
 - The share is a subdomain share with the slug `<app>.<user id>`, the only
@@ -249,8 +251,9 @@ user. The user confirms it from their own Telegram account.
   page, or when the certificate limits below are reached.
 - With `AP_SHARE_USER_CERTIFICATE`, the gateway adds the host to that
   cert-manager Certificate's `dnsNames` before it creates the share, up to 100
-  names and 20 new ones in 7 days for all users together. A removed app's name
-  leaves the certificate when the next one is added.
+  names and, in 7 days, 5 new ones per user and 20 for all users together. A
+  removed app's name stays on the certificate until the room is needed, so that
+  browsers can still reach the host and retire an installed app.
 
 ### Sitemap
 

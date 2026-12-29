@@ -334,9 +334,13 @@ func (s *Server) telegramShare(ctx context.Context, name string, days int) (prov
 		s.mTelegramCommands.Inc("error")
 		return tgText("Public sharing is not configured on this gateway."), false
 	}
-	v, err := s.createShare(context.WithoutCancel(ctx), shareRequest{Page: name, Days: days})
+	v, err := s.createShare(context.WithoutCancel(ctx), shareRequest{Page: name, Days: days, NoWait: true})
 	var se storageFailure
+	var refused shareRefusal
 	switch {
+	case errors.As(err, &refused):
+		s.mTelegramCommands.Inc("invalid")
+		return tgText("Not shared: " + refused.Error() + "."), false
 	case errors.Is(err, store.ErrNotFound):
 		s.mTelegramCommands.Inc("invalid")
 		return tgText(fmt.Sprintf("No page %q: it may have expired.", name)), false
@@ -390,6 +394,10 @@ func (s *Server) telegramShares(ctx context.Context, edit int64) provider.Telegr
 		s.mTelegramCommands.Inc("error")
 		return tgText("Could not list the links (internal error).")
 	}
+	// Users' apps last, so they do not push out links with a button here.
+	slices.SortStableFunc(shares, func(a, b store.Share) int {
+		return strings.Count(a.Slug, ".") - strings.Count(b.Slug, ".")
+	})
 	if edit == 0 { // a redraw after a revoke is counted there
 		s.mTelegramCommands.Inc("help")
 	}

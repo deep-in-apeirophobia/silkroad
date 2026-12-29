@@ -287,6 +287,10 @@ patch_cert allow "add a Bluesky user's app" '.spec.dnsNames += ["test.ewvi7nxzyo
 patch_cert allow "remove an app" '.spec.dnsNames -= ["test.1234567.tinyapps.atrin.dev"]'
 patch_cert "$own" "a host of the owner's" '.spec.dnsNames += ["atrin.dev"]'
 patch_cert "$own" "one level below the domain" '.spec.dnsNames += ["hello.tinyapps.atrin.dev"]'
+patch_cert "$own" "a name Let's Encrypt refuses (my--app)" '.spec.dnsNames += ["my--app.1234567.tinyapps.atrin.dev"]'
+for m in '{"annotations":{"acme.cert-manager.io/http01-override-ingress-name":"x"}}' '{"labels":{"a":"b"}}' '{"finalizers":["a.example/b"]}'; do
+  expect "$own" "certificate: metadata $m" "${as_gateway[@]}" patch certificate pages-public-user-tls -n agent-platform --type merge -p "{\"metadata\":$m}"
+done
 patch_cert "$own" "a wildcard" '.spec.dnsNames += ["*.1234567.tinyapps.atrin.dev"]'
 patch_cert "$own" "no names" '.spec.dnsNames = []'
 patch_cert "$own" "write to another Secret" '.spec.secretName = "gateway-env"'

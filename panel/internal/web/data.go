@@ -761,6 +761,8 @@ func shareStatus(sh source.Share, pageGen map[string]string, pagesKnown bool) (s
 		return "held version", ""
 	case !ok:
 		return "page expired, still serving", "warn"
+	case gen != sh.Generation && strings.Contains(sh.Slug, "."):
+		return "approved version", "ok" // a user's app stays on it
 	case gen != sh.Generation:
 		return "old version (republished)", "warn"
 	default:
