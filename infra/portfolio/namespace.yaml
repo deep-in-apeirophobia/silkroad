@@ -1,0 +1,14 @@
+# Older than Flux: it also holds the site's certificate Secret (atrin.dev-tls),
+# so removing this file must not delete it.
+#
+# baseline: the chart comes from another repository. It may not ask for host
+# access, which would make anyone who can publish it root on the node.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: portfolio
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest

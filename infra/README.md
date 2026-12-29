@@ -27,6 +27,7 @@ infra/
     infrastructure.yaml              Kustomizations infra-controllers, infra-configs
     apps.yaml                        Kustomization apps (depends on infra-configs)
     agents.yaml                      Kustomization agents (depends on apps)
+    portfolio.yaml                   Kustomization portfolio (atrin.dev, depends on nothing)
     flux-system/                     created by `flux bootstrap`, not hand-written
   infrastructure/
     controllers/tailscale-operator/  namespace, HelmRepository, HelmRelease, secret template
@@ -44,6 +45,7 @@ infra/
   agents/cluster-untrusted/          namespace agents-untrusted, environment.yaml, secret template
   agents/untrusted-recycle/          weekly recreation: CronJob, minimal Role, recycle.sh
   agents/main-keepalive/             hourly CronJob, exec Role, keepalive.sh (usage windows)
+  portfolio/                         atrin.dev: OCIRepository, HelmRelease, failed-deploy alert
   examples/gateway-client-pod.yaml   projected-token pod spec for gateway callers
   scripts/validate.sh                offline render + schema checks
   scripts/garage-credentials.sh      prints fresh Garage credentials for sops
@@ -962,6 +964,31 @@ Once per **host**:
 3. Deploy the app with `public_host: <host>` in its `ap.yaml`.
 
 To take one down: `ap unexpose <service>`, then delete the DNS record.
+
+### The portfolio
+
+`portfolio/` deploys the owner's website, atrin.dev, from the repository
+`deep-in-apeirophobia/portfolio`. A push to its `production` branch builds the
+image and publishes the Helm chart `ghcr.io/deep-in-apeirophobia/charts/portfolio`
+as version `0.2.<run number>`, with the image tag built in. Flux checks for a
+newer version every minute and upgrades the release `portfolio/atrin-portfolio`.
+Nothing outside the cluster holds a credential for it, and nothing is committed
+here per deploy.
+
+- **Failed rollout:** Flux waits up to 10 minutes for the new pod, then rolls
+  back to the last version it deployed itself. (The first deploy by Flux has
+  no such version. The old pod keeps serving, because the new one never
+  becomes ready.) It does not retry that version.
+- **Alert:** `deploy-alerter` reads the status of the two Flux objects once a
+  minute and messages the owner through the gateway
+  (`sa:portfolio:deploy-alerter`) when either has failed for 5 minutes: once
+  per version, and again each day until it is fixed.
+- **Retry the same version:** `flux -n portfolio reconcile helmrelease atrin-portfolio --force`.
+- **Go back:** revert on `production`, or pin `tag: 0.2.<n>` in
+  `portfolio/release.yaml`.
+- **Rights:** the chart comes from another repository, so helm-controller
+  installs it as `portfolio-installer`, which manages only the chart's kinds in
+  this namespace, and the namespace enforces Pod Security `baseline`.
 
 ### Other france01 settings
 

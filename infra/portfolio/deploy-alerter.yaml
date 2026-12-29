@@ -1,0 +1,88 @@
+# The failed-deploy alert (deploy-alerter.sh), built like
+# observability/crashloop-alerter. Flux's own notifications cannot reach the
+# gateway: it needs a projected ServiceAccount token and its own message format.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deploy-alerter
+  labels:
+    app.kubernetes.io/name: deploy-alerter
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: deploy-alerter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: deploy-alerter
+    spec:
+      serviceAccountName: deploy-alerter
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        # curl_user in curlimages/curl.
+        runAsUser: 100
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: alerter
+          # Same pinned image as crashloop-alerter.
+          image: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/scripts/deploy-alerter.sh"]
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: state
+              mountPath: /state
+            - name: kubernetes-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            - name: agent-platform-token
+              mountPath: /var/run/secrets/agent-platform
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: deploy-alerter-script
+        - name: state
+          emptyDir:
+            sizeLimit: 1Mi
+        # Two tokens, one per audience, so neither server can use the other's.
+        - name: kubernetes-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+        - name: agent-platform-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: agent-platform-gateway
+                  expirationSeconds: 3600
+                  path: token
