@@ -486,9 +486,13 @@ up to exactly 400Mi; `scripts/validate.sh` fails above that.
 | `crashloop-alerter` (curl `8.23.0` + sh) | One query and one POST a minute need no rule engine | 8Mi | 16Mi | 6 MiB peak |
 | **Total** | | **184Mi** | **400Mi** | **about 100 MiB** |
 
-VictoriaMetrics sizes buffers by CPU count: the same container used 92 MiB on
-a 16-CPU machine and 33 MiB pinned to 8 CPUs (the node's). If it ever nears
-its limit, set `GOMAXPROCS=2` on it (27 MiB in the same test).
+VictoriaMetrics sizes buffers by CPU count, and `GOMAXPROCS=2` keeps that
+independent of the node. Without it the store averaged 108 MiB on the node's 8
+CPUs, far above the 33 MiB of the first short test, and kept being OOM-killed
+at its 128Mi limit (16 restarts by 2026-12-29; every one whose cause was
+checked was an OOM kill). In a Docker test with 2600 series scraped every
+second and dashboard-like queries, its anonymous memory peaked at 93 MiB with
+8 and 55 MiB with 2.
 
 Not used, and why:
 - **vlagent** (VictoriaLogs' own collector, lighter still): its Kubernetes mode

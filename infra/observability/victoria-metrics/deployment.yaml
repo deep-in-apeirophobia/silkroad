@@ -49,6 +49,11 @@ spec:
             # concurrency (and so peak query memory) small.
             - -search.maxConcurrentRequests=4
           env:
+            # VictoriaMetrics sizes its buffers by CPU count. With the node's
+            # 8 it kept running into the 128Mi limit and being OOM-killed
+            # (infra/README.md). It uses about a tenth of one CPU at most.
+            - name: GOMAXPROCS
+              value: "2"
             # Used as %{NODE_IP} in scrape.yaml: the kubelet's address.
             - name: NODE_IP
               valueFrom:
@@ -72,9 +77,9 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 2
             failureThreshold: 3
-          # Observability budget (infra/README.md, "Memory budget"). Measured
-          # with this scrape config on 8 CPUs: about 33 MiB resident. Caches
-          # size themselves to 60% of the limit (-memory.allowedPercent).
+          # Observability budget (infra/README.md, "Components and memory").
+          # Caches size themselves to 60% of the limit
+          # (-memory.allowedPercent).
           resources:
             requests:
               cpu: 20m
