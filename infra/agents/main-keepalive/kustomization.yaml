@@ -1,4 +1,4 @@
-# Hourly keepalive of cluster-main's Claude and Codex 5-hour usage windows
+# Keepalive of cluster-main's Claude and Codex 5-hour usage windows
 # (cronjob.yaml). No `namespace:` here on purpose: the CronJob and its
 # ServiceAccount live in agent-platform, the Role and RoleBinding in
 # agents-main, and a namespace transformer would move them all.

@@ -2,13 +2,13 @@
 # started: sends "respond with one word" to Claude (haiku) and Codex
 # (gpt-6-luna) from inside agents-main/t3-0 (keepalive.sh).
 #
-# Fires hourly; keepalive.sh pings each provider only when its last successful
-# ping is 5 hours old, and retries the next hour after a failure. (A plain
-# "0 */5 * * *" would leave a 4-hour gap at midnight.) The pod is not
+# Fires every 10 minutes; keepalive.sh pings a provider only once the reset
+# time that provider reported has passed, so a new window starts at most about
+# 10 minutes after the old one ends. Other runs send nothing. The pod is not
 # restarted and running agent tasks are not touched.
 #
-# Run it now (the 5-hour gate still applies; delete the stamps under
-# /data/home/.local/state/keepalive in t3-0 to force a ping):
+# Run it now (open windows are still skipped; delete the files under
+# /data/home/.local/state/keepalive in t3-0 to check again):
 #   kubectl -n agent-platform create job --from=cronjob/main-keepalive main-keepalive-manual
 #   kubectl -n agent-platform logs -f job/main-keepalive-manual
 #   kubectl -n agent-platform delete job main-keepalive-manual
@@ -22,7 +22,7 @@ metadata:
 spec:
   # Set to true to stop the pings.
   suspend: false
-  schedule: "0 * * * *"
+  schedule: "*/10 * * * *"
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 1800
@@ -30,7 +30,7 @@ spec:
   failedJobsHistoryLimit: 3
   jobTemplate:
     spec:
-      # The next hourly run is the retry.
+      # The next run is the retry.
       backoffLimit: 0
       activeDeadlineSeconds: 600
       ttlSecondsAfterFinished: 86400

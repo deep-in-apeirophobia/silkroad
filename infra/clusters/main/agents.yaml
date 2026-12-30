@@ -1,5 +1,5 @@
 # Flux entry point for step 3: the two T3 Code environments (agents/), the
-# weekly recreation of cluster-untrusted and the hourly keepalive of
+# weekly recreation of cluster-untrusted and the keepalive of
 # cluster-main's usage windows. After apps, so the gateway and its
 # NetworkPolicies exist first. Separate from apps so that a problem here (an
 # unset node IP, an image tag placeholder, a T3 Code upgrade that breaks the
