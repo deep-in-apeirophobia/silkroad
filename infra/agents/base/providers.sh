@@ -69,16 +69,23 @@ if [[ -n ${CLAUDE_CODE_OAUTH_TOKEN:-} ]]; then
   fi
 fi
 
+# Empty means unset: a Secret can blank a value that another one had set.
+if [[ -z ${CLAUDE_CODE_OAUTH_TOKEN:-} ]]; then unset CLAUDE_CODE_OAUTH_TOKEN; fi
+if [[ -z ${ANTHROPIC_API_KEY:-} ]]; then unset ANTHROPIC_API_KEY; fi
+claude=false
+if [[ -n ${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-} ]]; then claude=true; fi
+
 # Add missing instances and seed defaults. Keep unrelated user settings.
 settings=$T3CODE_HOME/userdata/settings.json
 source_file=$settings
 if [[ ! -e $settings ]]; then source_file=/opt/agent-env/settings.json; fi
-jq --argjson subscription "$subscription" --argjson fallback "$fallback" '
+jq --argjson claude "$claude" --argjson subscription "$subscription" --argjson fallback "$fallback" '
   (reduce ["claudeAgent", "codex", "opencode"][] as $driver (.;
     .providerInstances[$driver] //= {driver: $driver, enabled: true, config: {}}))
-  | if $subscription then
-      .providerInstances.claudeAgent.displayName //= "Claude Max"
-      | .defaultModelSelection //= {instanceId:"claudeAgent", model:"claude-sonnet-5-5"}
+  # Threads that nobody picks a model for need a default.
+  | if $claude then .defaultModelSelection //= {instanceId:"claudeAgent", model:"claude-sonnet-5-5"} else . end
+  | if $subscription then .providerInstances.claudeAgent.displayName //= "Claude Max"
+    elif .providerInstances.claudeAgent.displayName == "Claude Max" then del(.providerInstances.claudeAgent.displayName)
     else . end
   | if $fallback then
       .providerInstances.claudeAgent.usageAccess //= "allowed"

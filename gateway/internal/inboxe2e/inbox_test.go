@@ -91,7 +91,7 @@ func (p *platform) startGateway() {
 // environment ID the runner reports.
 func (p *platform) startEnvironment() string {
 	before := strings.Count(p.log("environment"), "ap inbox: started")
-	p.env = p.start("environment", []string{"AP_INBOX=1", "AP_GATEWAY_URL=" + gatewayURL, "ANTHROPIC_API_KEY=none",
+	p.env = p.start("environment", []string{"AP_INBOX=1", "AP_INBOX_CONCURRENCY=2", "AP_GATEWAY_URL=" + gatewayURL, "ANTHROPIC_API_KEY=none",
 		"T3_HOST=127.0.0.1"}, "/bin/bash", "/opt/agent-env/entrypoint.sh")
 	eventually(p.t, 90*time.Second, "the runner starts", func() bool {
 		return strings.Count(p.log("environment"), "ap inbox: started") > before
@@ -274,9 +274,10 @@ func TestInbox(t *testing.T) {
 		"KUBERNETES_SERVICE_HOST=127.0.0.1", "KUBERNETES_SERVICE_PORT=6443",
 		"AP_S3_ENDPOINT=" + s3.URL, "AP_S3_REGION=" + s3test.Region, "AP_S3_ACCESS_KEY=" + s3test.AccessKey, "AP_S3_SECRET_KEY=" + s3test.SecretKey,
 		"AP_PAGES_BASE_URL=http://pages.test", "AP_SHARE_BASE_URL=https://share.test", "AP_SHARE_KEY=" + shareKey,
+		"AP_SHARE_WILDCARD_DOMAIN=apps.test",
 	}
 	p.startGateway()
-	p.start("pages", []string{"PAGES_MODE=public", "PAGES_SHARE_KEY=" + shareKey, "PAGES_S3_ENDPOINT=" + s3.URL,
+	p.start("pages", []string{"PAGES_MODE=public", "PAGES_SHARE_KEY=" + shareKey, "PAGES_SHARE_WILDCARD_DOMAINS=apps.test", "PAGES_S3_ENDPOINT=" + s3.URL,
 		"PAGES_S3_ACCESS_KEY=" + s3test.AccessKey, "PAGES_S3_SECRET_KEY=" + s3test.SecretKey}, "/e2e/pages")
 	firstEnv := p.startEnvironment()
 
@@ -340,7 +341,7 @@ func TestInbox(t *testing.T) {
 		}
 		owner.press(ask, ask.button(t, "Allow"))
 		sara.expect(t, since, 20*time.Second, "AI agent", "owner can read")
-		p.admin("inbox", "allow", "3003", "--name", "Omid")
+		p.admin("user", "add", "telegram:3003", "--name", "Omid")
 		omid.expect(t, since, 20*time.Second, "AI agent", "owner can read")
 		if n := len(p.calls("agent")); n != 0 {
 			t.Fatalf("%d turns before anyone was allowed", n)
@@ -409,16 +410,37 @@ func TestInbox(t *testing.T) {
 			t.Fatal("/new continued an old conversation")
 		}
 		since = sara.mark()
-		sara.say("/topics")
-		sara.expect(t, since, 20*time.Second, "#sara1 about:garden", "about:travel")
+
+		// She stays in the thread she asked for, until she leaves it.
+		routed := len(p.calls("router"))
+		sara.say("#sara22 about:garden") // sorting would take her elsewhere
+		if _, conv := answer(t, sara, since, "#sara22", "#sara22", "#sara7"); conv != b {
+			t.Fatalf("went to %s, want the pinned %s", conv, b)
+		}
+		sara.say("/threads")
+		list := sara.expect(t, since, 20*time.Second, "You are in", "#sara7 about:travel")
+		sara.press(list, list.button(t, "#sara1 about:garden"))
+		sara.expect(t, since, 20*time.Second, "now in “#sara1 about:garden")
+		sara.say("#sara23 about:travel")
+		if _, conv := answer(t, sara, since, "#sara23", "#sara1", "#sara3", "#sara4", "#sara5", "#sara23"); conv != garden {
+			t.Fatalf("went to %s, want %s", conv, garden)
+		}
+		if n := len(p.calls("router")); n != routed {
+			t.Error("a pinned message was given to the classifier")
+		}
+		since = sara.mark()
+		sara.say("/threads")
+		list = sara.expect(t, since, 20*time.Second, "You are in", "#sara1 about:garden")
+		sara.press(list, list.button(t, "Sort by topic"))
+		sara.expect(t, since, 20*time.Second, "sorted by topic again")
 	})
 
 	step("the classifier names another person's conversation", func(t *testing.T) {
 		os.WriteFile(filepath.Join(stateDir, "foreign-conversation"), []byte(omidConv), 0o600)
 		since := sara.mark()
 		sara.say("#sara8 !badroute")
-		// The most recent of her own: #sara7's.
-		if _, conv := answer(t, sara, since, "#sara8", "#sara7", "#sara8"); conv == omidConv {
+		// The most recent of her own: the garden.
+		if _, conv := answer(t, sara, since, "#sara8", "#sara1", "#sara3", "#sara4", "#sara5", "#sara23", "#sara8"); conv == omidConv {
 			t.Fatal("a message went into another person's conversation")
 		}
 	})
@@ -510,7 +532,7 @@ func TestInbox(t *testing.T) {
 		}{
 			{"Sara's page for Omid", runnerToken, omidConv, garden + "-plan", 403},
 			{"a page of the owner", runnerToken, garden, "report", 403},
-			{"an unknown conversation", runnerToken, "caaaaaaaaaa", "caaaaaaaaaa-x", 404},
+			{"an unknown conversation", runnerToken, "caaaaaaaaaa", "caaaaaaaaaa-x", 403},
 			{"another agent", "main-token", garden, garden + "-plan", 403},
 			{"the admin", p.adminKey, garden, garden + "-plan", 403},
 		} {
@@ -523,6 +545,40 @@ func TestInbox(t *testing.T) {
 				t.Errorf("claim by %s: HTTP %d", token, code)
 			}
 		}
+	})
+
+	step("an app at the person's own address, without approval", func(t *testing.T) {
+		app := func(name string) (int, string) {
+			req, _ := http.NewRequest("GET", "http://127.0.0.1:8081/", nil)
+			req.Host = name + ".apps.test"
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			b, _ := io.ReadAll(resp.Body)
+			return resp.StatusCode, string(b)
+		}
+		since := sara.mark()
+		sara.say("/new #sara24 !app notes")
+		told := sara.expect(t, since, turn, "Published: https://notes.2002.apps.test/")
+		sara.expect(t, since, turn, "#sara24 knows")
+		if n := len(owner.inbox(since)); n != 0 {
+			t.Errorf("the owner was asked about it: %+v", owner.inbox(since))
+		}
+		if code, body := app("notes.2002"); code != 200 || !strings.Contains(body, "page notes") {
+			t.Fatalf("the app gives %d %q", code, body)
+		}
+		// Not once the answer has gone out, and never for someone else.
+		if code, body := p.api(runnerToken, "POST", "/v1/inbox/conversations/"+garden+"/shares", map[string]any{"page": garden + "-plan", "app": "late"}); code != 403 {
+			t.Errorf("published while nobody was being answered: HTTP %d %s", code, body)
+		}
+		omid.press(told, told.button(t, "Remove"))
+		since = sara.mark()
+		sara.say("/apps")
+		sara.expect(t, since, 20*time.Second, "https://notes.2002.apps.test/")
+		sara.press(told, told.button(t, "Remove"))
+		eventually(t, 20*time.Second, "the removed app stops", func() bool { code, _ := app("notes.2002"); return code == 404 })
 	})
 
 	step("pause and resume", func(t *testing.T) {
@@ -548,7 +604,7 @@ func TestInbox(t *testing.T) {
 		omid.say("/new #omid3 !hold denied")
 		p.awaitTurn("#omid3")
 		omid.say("/new #omid4 waits")
-		p.admin("inbox", "deny", "3003")
+		p.admin("user", "rm", "telegram:3003")
 		release("denied")
 		eventually(t, 20*time.Second, "Omid's link stops", func() bool { code, _ := linkStatus(omidLink); return code == 404 })
 		omid.say("#omid5 hello?")
@@ -608,7 +664,7 @@ func TestInbox(t *testing.T) {
 		}
 		release("recreated")
 		// The new thread knows the conversation from the gateway's history.
-		known := []string{"#sara1", "#sara3", "#sara4", "#sara5", "#sara12", "#sara13", "#sara14", "#sara17", "#sara18"}
+		known := []string{"#sara1", "#sara3", "#sara4", "#sara5", "#sara23", "#sara8", "#sara12", "#sara13", "#sara14", "#sara17", "#sara18"}
 		m, conv := answer(t, sara, since, "#sara18", known...)
 		if conv != garden {
 			t.Fatalf("went to %s, want %s", conv, garden)

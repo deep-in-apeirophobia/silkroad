@@ -235,7 +235,7 @@ func standinTurn(dir, session, prompt string) string {
 			for n := range 200 {
 				fmt.Fprintf(&extra, "\nline %03d of a long answer <&> é", n)
 			}
-		case "!share":
+		case "!share", "!app":
 			page := conv + "-" + arg
 			out := filepath.Join(dir, conv, "out")
 			os.MkdirAll(out, 0o700)
@@ -243,7 +243,11 @@ func standinTurn(dir, session, prompt string) string {
 			if b, err := exec.Command("ap", "publish", out, "--name", page).CombinedOutput(); err != nil {
 				return "publish failed: " + string(b)
 			}
-			b, err := exec.Command("ap", "share", page, "--conversation", conv).Output()
+			args := []string{"share", page, "--conversation", conv}
+			if w == "!app" {
+				args = append(args, "--app", arg)
+			}
+			b, err := exec.Command("ap", args...).Output()
 			if err != nil {
 				return "share failed: " + err.Error()
 			}

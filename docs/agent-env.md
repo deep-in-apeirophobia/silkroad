@@ -51,11 +51,11 @@ For `infra/` to reconcile against:
 | | `cluster-main` | `cluster-untrusted` |
 |---|---|---|
 | Namespace | `agents-main` | `agents-untrusted` |
-| Purpose | the owner's GitHub repos | inbound email, heavy browsing, the Telegram inbox when it is on |
+| Purpose | the owner's GitHub repos | inbound email, heavy browsing, the Telegram inbox |
 | Memory limit | 3.5 GiB | 1.5 GiB |
 | GitHub credential | GitHub App tokens through the gateway: listed repos, one hour each ([github-app.md](github-app.md)). SSH key (`agent-github-ssh`): every repo the owner can push to | none |
 | Gateway identity | `sa:agents-main:agent` | `sa:agents-untrusted:agent` |
-| Comms | owner only, unless granted | owner only; with the inbox on, also replies to its conversations |
+| Comms | owner only, unless granted | owner only, plus replies to inbox conversations |
 | Lifetime | long-lived | pod and volume recreated on a schedule |
 | Pairing | once; lasts while used at least every 30 days | again after every recreate |
 
@@ -189,7 +189,9 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   explicit selection overrides it. Select Claude API manually in an
   existing thread or if the token supplies no quota data. API billing
   follows the Console organization's credit balance and spending controls.
-- For API-only Claude, set just `ANTHROPIC_API_KEY` for Claude.
+- For API-only Claude, set `ANTHROPIC_API_KEY` and no `CLAUDE_CODE_OAUTH_TOKEN`
+  (empty counts as unset); a token wins over the key. `cluster-untrusted` uses a
+  key of its own. New environments default to Sonnet 5.5 with either.
 - `AGENT_GITHUB_APP=1`: `cluster-main` only. `git` over HTTPS and `gh` get
   GitHub App tokens from the gateway (`docs/github-app.md`).
 - `AGENT_GITHUB_OWNER`: `cluster-main` only, with `AGENT_GITHUB_APP=1`. The
@@ -199,7 +201,7 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   for git with `git@github.com:` remotes; the client configuration and
   GitHub's host key are in `infra/agents/cluster-main/`. It acts as the
   owner's account, so only rules on GitHub keep it off default branches.
-- `AP_INBOX=1`: `cluster-untrusted` only, off by default. The entrypoint also
+- `AP_INBOX=1`: `cluster-untrusted` only. The entrypoint also
   runs `ap inbox run`, which moves Telegram messages into T3 threads
   ([inbox.md](inbox.md)), and starts it again 15 seconds after it exits. It is a
   background process: T3 starts and serves whatever happens to it. Settings:

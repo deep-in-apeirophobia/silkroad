@@ -1,6 +1,6 @@
 ---
 name: ap
-description: Use the `ap` CLI to message the owner (blocked, finished, need a decision), to publish an HTML report or static site (`ap publish`), to request a public page link or share a page with a Telegram inbox conversation (`ap share`), to keep files between tasks (`ap artifact`), to deploy and debug a small Go or Rust service on the cluster (`ap deploy`, `ap status`, `ap logs`, `ap db create`), to check delivery of a sent message, to see your identity and grants, and to handle an `ap` permission error (exit 4, `grant_required`, `owner_command`).
+description: Use the `ap` CLI to message the owner (blocked, finished, need a decision), to publish an HTML report or static site (`ap publish`), to request a public page link or publish a page or app for the person of a Telegram inbox conversation (`ap share`), to keep files between tasks (`ap artifact`), to deploy and debug a small Go or Rust service on the cluster (`ap deploy`, `ap status`, `ap logs`, `ap db create`), to check delivery of a sent message, to see your identity and grants, and to handle an `ap` permission error (exit 4, `grant_required`, `owner_command`).
 ---
 
 # ap
@@ -91,8 +91,9 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   a zip. On a public link that works only if it was made with `--download`.
 - If `ap publish` warns about hidden files or source maps you did not mean to
   publish, remove them and publish again.
-- If you are answering a Telegram inbox conversation, make the public link
-  yourself: see "Share with a Telegram inbox conversation" below.
+- If you are answering a Telegram inbox conversation, make the public link or
+  app yourself: see "Share with a Telegram inbox conversation" below. The next
+  two points are for other work.
 - For a public link in any other case, ask the owner to run `ap share <page> [--ttl-days N]`
   and send back the URL. `--slug <name>` gives a readable URL
   (`share.<domain>/<name>/`) that anyone can guess and search engines may
@@ -152,19 +153,24 @@ after the conversation and make the link yourself:
 
 ```sh
 ap publish ./out --name <conversation-id>-<slug>
-ap share <conversation-id>-<slug> --conversation <conversation-id>   # prints the public link
+ap share <conversation-id>-<slug> --conversation <conversation-id>   # a link for 7 days
+ap share <conversation-id>-<app> --conversation <conversation-id> --app <app>   # their own address, stays
 ```
 
-- Put the printed `https://share...` link in your final reply. It works for 7
-  days (`--ttl-days 1-30`) for anyone who has it, so publish only what this person
-  may see.
+- Put the printed address in your final reply. A link works for 7
+  days (`--ttl-days 1-7`) for anyone who has it, so publish only what this person
+  may see. An app is public to everyone, and only for something they asked for.
 - Use the conversation ID of the current prompt, never another one. A page whose
   name does not start with it is refused (exit 2).
 - Publishing the page again ends the link: run `ap share` again and send the new
-  one.
-- Exit 4 `forbidden`: the page is not yours, the person is no longer allowed or 20
-  links were made today. Do not retry; answer without the link and say so.
-- `--slug` and `--permanent` do not work here.
+  one. An app keeps its old version until you run its `ap share` again.
+- `conflict` for an app: the address shows another page of this person. Add
+  `--replace` only if yours is a new version of the same app; else pick another
+  name. It also says so when they have too many apps or new addresses.
+- Exit 4 `forbidden`: the page is not yours, the person is no longer allowed, 20
+  links were made today, or (for an app) they are not being answered right now.
+  Do not retry; answer without it and say so.
+- `--slug`, `--permanent`, `--user` and `--download` do not work here.
 
 ### Artifacts
 
@@ -335,7 +341,7 @@ logs again or ask.
 Every identity may message **the owner only**. Any other recipient or channel
 needs a grant that only the owner can create. `ap whoami --json` shows your
 name and grants. The `ap identity`, `ap grant`, `ap secret set|rm`, `ap protect`,
-`ap unprotect`, `ap inbox`, `ap expose`, `ap unexpose`, `ap service repo` and `ap service rm --purge` commands are owner
+`ap unprotect`, `ap inbox`, `ap user`, `ap expose`, `ap unexpose`, `ap service repo` and `ap service rm --purge` commands are owner
 commands; running them with your credentials fails with exit 4.
 
 In cluster-main, `git` and `gh` call `ap github` for their GitHub tokens by

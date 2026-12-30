@@ -268,8 +268,10 @@ also match `ghcr.io.evil.example`), or a malformed URL or viewer name.
   after a denial only a send already in progress can still arrive.
 - A long reply is stored as up to 4 messages, each waiting for the one before to
   leave the queue.
-- Denying someone removes their links after the database change. If the bucket is
-  down, the page sweep keeps trying.
+- The people of the inbox and the owner's list (`share_users`) are one list, kept
+  in step in the same transaction: Allow adds to both, and `ap user rm` takes
+  apps and links down, then closes the inbox. If the bucket is down the person
+  stays; repeat the command.
 - The sweep also deletes conversations, with their messages, jobs and replies,
   30 days after the last activity. It runs without S3 too. People stay on
   record, since their status keeps a refused person from asking again.
@@ -283,7 +285,8 @@ entrypoint with `ap inbox run`, and the pinned T3 Code release in one container
 without a network. Telegram, S3, the Kubernetes TokenReview and `claude` are
 fakes; `claude` has no model and answers with the `#tags` it was ever shown,
 which is how the test sees what each person's agent knows. It covers people and
-topics side by side, replies, `/new`, access requests, shares, pause, deny,
+threads side by side, replies, `/new`, pinned threads, access requests, links,
+apps, pause, removal,
 killed processes and the weekly recreation, and takes about nine minutes because
 the 2-minute leases are real.
 

@@ -841,7 +841,7 @@ years old, with Traefik on public 80/443, cert-manager, `portfolio`
 | The `tailnet` Traefik entry point comes from `services/traefik-tailnet.yaml` | It is in the node's `traefik-config.yaml`; `services/traefik-node-config.yaml` is a copy for `validate.sh` | k3s already owns HelmChartConfig `kube-system/traefik` on this server (image pin, ports). Two owners would overwrite each other. |
 | Flux reads the services repository over HTTPS with a token | SSH with a read-only deploy key (`services-repo-auth`: `identity`, `identity.pub`, `known_hosts`) | A deploy key is limited to one repository and can be created with `gh`. Fine-grained tokens can only be created in the browser. |
 | The panel waits for owner values | `panel-env` sets `PANEL_PUBLIC_ADDR: ""`, so only the tailnet listener runs | Without the Secret the panel pod cannot start, `apps` (`wait: true`) never becomes Ready, and `agents` and `observability` wait on `apps` |
-| Step 13, agent Secrets exist before the environments start | `agent-model` and `agent-github-ssh` are referenced with `optional: true`; `agent-model` is created by hand and not in Git | The environments start and can be paired without them. Add the Secrets later, or sign the provider in from T3 on `cluster-main` |
+| Step 13, agent Secrets exist before the environments start | `agent-model` and `agent-github-ssh` are referenced with `optional: true`; `cluster-main`'s `agent-model` is created by hand and not in Git | The environments start and can be paired without them. Add the Secrets later, or sign the provider in from T3 on `cluster-main` |
 | Email through Postmark | Proton SMTP: `AP_EMAIL_PROVIDER: smtp`, `smtp.protonmail.ch:587`, token in `gateway-env` | The owner's mail for `atrin.dev` is on Proton. `hello-world-nginx` was removed on 2026-12-10 at the owner's request |
 
 **User namespace.** Without `hostUsers: false`, uid 1000 in the
@@ -944,25 +944,25 @@ route, as in `apps/pages/public-ingress.yaml`.
 
 ### Users' apps
 
-People you register can publish through `cluster-untrusted`: each app at its own
+People on your list can write to agents through the Telegram bot ("Telegram
+inbox" below) and publish through `cluster-untrusted`: each app at its own
 host `https://<app>.<user id>.tinyapps.atrin.dev/`, and links on
 `share.atrin.dev` for at most 7 days (`docs/pages-api.md`, "Users' shares").
 They only need Telegram, not the tailnet or T3. To let someone in:
 
-1. **OWNER** `ap user add telegram:<numeric user id>`, or `ap user add
-   bluesky:did:plc:<id> --telegram <numeric user id>`. Without `--telegram` you
-   approve that Bluesky user's apps yourself.
-2. They open the bot in Telegram and press Start.
+- They send `/start` to the bot, and you press Allow. Or
+- **OWNER** `ap user add telegram:<numeric user id> --name <name>`, or `ap user add
+  bluesky:did:plc:<id> --telegram <numeric user id>`. The Telegram account must be
+  that person's own: it writes, approves and publishes for them. Without
+  `--telegram` they cannot write to the bot, and you approve their apps yourself.
+  They have to open the bot once and press Start.
 
-Their agents then run `ap share <page> --slug <app> --permanent --subdomain
+The agent that answers them publishes without asking. Other agents there can run
+`ap share <page> --slug <app> --permanent --subdomain
 --user telegram:<id>`, or `ap share <page> --user telegram:<id>` for a link, and
-the bot asks them. They see the page once it is public. `ap share list` shows the result,
+the bot asks that person first. `ap share list` shows the result,
 `ap share revoke <id>` takes one app down, and `ap user rm <user>` takes down
-all of a user's apps and links.
-
-Nothing passes a user's Telegram messages on to an agent yet: `DESIGN.md` defers
-a Telegram dispatcher. Until there is one, someone with access to T3 starts the
-agent for them.
+all of a person's apps and links and closes the bot to them.
 
 The route is `apps/pages/public-user-ingress.yaml`. The certificate,
 `apps/pages/public-user-cert.yaml`, is the one object of this repository that
@@ -980,7 +980,9 @@ What this leaves open:
 - They can set cookies for `atrin.dev` and are same-site with everything on it.
 - Users of `cluster-untrusted` share one identity, so one user's agent can use up
   another's five questions an hour, or republish their page so that the approval
-  is refused. It cannot publish for them or change an approved app.
+  is refused. An agent that goes looking for another person's conversation ID
+  could publish under their subdomain while they are being answered; they would
+  see the bot's message.
 - The approval proves who agreed, not that the page is harmless.
 - One name that Let's Encrypt cannot validate blocks every new address, and in
   the end the renewal of all of them. Watch the Certificate's `Ready` condition.
@@ -1521,52 +1523,45 @@ in place it stays not Ready, and nothing else is affected.
 `kubectl -n agents-untrusted delete pod t3-0`; the StatefulSet recreates it
 on a new volume.
 
-### Telegram inbox (off by default)
+### Telegram inbox
 
-People you allow message your Telegram bot and an agent in `cluster-untrusted`
-answers. Read "What this does not protect" in
-[../docs/inbox.md](../docs/inbox.md) first: allowed people are separated by
-context, not by a security boundary, and an agent can leak the pod's model
-credential. The inbox stays off until steps 3 and 4.
+People on the owner's list write to the Telegram bot, an agent in
+`cluster-untrusted` answers, and it can publish apps under their own subdomain
+("Users' apps" above). Read "What this does not protect" in
+[../docs/inbox.md](../docs/inbox.md) first: people are separated by context, not
+by a security boundary, and an agent can leak the pod's model credential.
 
-1. **OWNER** Images with the inbox: merge to `main`, wait for the
-   `image-gateway.yml` and `image-agent-env.yml` runs, and set `newTag` to those
-   commits in `apps/gateway/kustomization.yaml` and
-   `agents/base/kustomization.yaml`. The second one restarts both environments.
-2. **OWNER** The model credential of `cluster-untrusted` (step 13, item 4): an
-   API key with a spend limit that is used for nothing else, not a
-   `CLAUDE_CODE_OAUTH_TOKEN`, which shares your subscription. With both in the
-   Secret the subscription token wins, so remove it.
-3. **OWNER** The gateway: uncomment `AP_INBOX_IDENTITY` in
-   `apps/gateway/deployment.yaml`. It refuses to start if `AP_TELEGRAM_COMMANDS`
-   is `off` in `gateway-env`.
-4. **OWNER** The runner: uncomment `AP_INBOX` in
-   `agents/cluster-untrusted/environment.yaml`. Run `infra/scripts/validate.sh`,
-   commit and push, and check that the runner has started:
+The settings are in place: `AP_INBOX_IDENTITY` in `apps/gateway/deployment.yaml`,
+`AP_INBOX` in `agents/cluster-untrusted/environment.yaml` and the API key in
+`agents/cluster-untrusted/agent-model.enc.yaml`. They do nothing until the images
+have the inbox:
+
+1. **OWNER** Give that API key a spend limit in the Anthropic console, and use it
+   for nothing else.
+2. **OWNER** Wait for the image builds of the merge commit and set `newTag` to it
+   in `apps/pages/kustomization.yaml`, `apps/gateway/kustomization.yaml`,
+   `apps/panel/kustomization.yaml` and `agents/base/kustomization.yaml`. The last
+   one restarts both T3 servers, which interrupts running threads.
+3. Check that the runner has started:
 
    ```sh
    kubectl -n agents-untrusted logs t3-0 | grep 'ap inbox'
    # ap inbox: waiting for T3 in /data/t3
-   # ap inbox: started, runner <T3 environment ID>, 2 jobs at once
+   # ap inbox: started, runner <T3 environment ID>, 1 jobs at once
    ```
 
-   `claim failed ... inbox_unavailable` means step 3 is missing;
-   `forbidden` means that `AP_INBOX_IDENTITY` is another identity.
-5. **OWNER** Allow the first person, with the admin key on the laptop. The ID is
-   the numeric Telegram user ID, which you get when they send `/start` to the bot:
-
-   ```sh
-   ap inbox allow <telegram-user-id> --name <name>
-   ap inbox users
-   ```
-
-   Have them send a message. The turn appears in T3 on `cluster-untrusted`, in a
-   project with their name.
+   `claim failed ... inbox_unavailable` means that the gateway has no
+   `AP_INBOX_IDENTITY`; `forbidden` means that it is another identity.
+4. **OWNER** Let yourself in first and try it: `ap user add telegram:<your id>
+   --name <name>`, then write to the bot. The turn appears in T3 on
+   `cluster-untrusted`, in a project with that name. No real model or real
+   Telegram was part of the tests.
+5. Others send `/start` to the bot, and you press Allow.
 
 **Pause:** `ap inbox pause` keeps messages queued, `ap inbox resume` goes on.
-**Stop one person:** `ap inbox deny <telegram-user-id>`. **Turn it off:** comment
-both settings out again and push. After the weekly recreation nothing has to be
-done: conversations go on in new threads.
+**Stop one person:** `ap user rm telegram:<id>`, which also takes their apps and
+links down. **Turn it off:** remove both settings and push. After the weekly
+recreation nothing has to be done: threads go on with their recent history.
 
 ### Step 5 (first half): observability
 

@@ -235,23 +235,27 @@ parameter is ignored and the page is served as usual.
 
 ### Users' shares
 
-People the owner registers can have apps of their own, each at its own host
+People the owner registers can write to agents through the bot (`docs/inbox.md`)
+and have apps of their own, each at its own host
 `https://<app>.<user id>.<AP_SHARE_WILDCARD_DOMAIN>/`, and token links on the
 share host for at most 7 days. They get no slug and no permanent link there. The
 user id is a
 Telegram user id, or the last part of a Bluesky account's `did:plc:` (not the
 handle, which can pass to someone else). Agents of several people may run under
 one identity, as in `cluster-untrusted`, so an agent only claims to act for a
-user. The user confirms it from their own Telegram account.
+user, who confirms it from their own Telegram account. The agent that is
+answering them in the inbox needs no approval: "Sharing" in `docs/inbox.md`.
 
-- `PUT /v1/share-users/{subject}?telegram_id=N` (`admin`): `200` with
+- `PUT /v1/share-users/{subject}?telegram_id=N&name=S` (`admin`): `200` with
   `{"label", "subject", "telegram_id", "created_at"}`. The subject is
-  `telegram:<id>` or `bluesky:did:plc:<id>`. `telegram_id` says who approves for
-  a Bluesky user; a Telegram user approves for themselves. Repeating the call
-  changes the approver.
+  `telegram:<id>` or `bluesky:did:plc:<id>`. `telegram_id` is a Bluesky user's
+  own Telegram account, which approves for them; without one the owner does.
+  Repeating the call changes it, and the old account can no longer write to the
+  bot. `name` is what the owner calls them in the inbox.
 - `GET /v1/share-users` (`admin`, `viewer`): `{"users": [...]}`.
 - `DELETE /v1/share-users/{subject}` (`admin`): `204` after revoking all the
-  user's shares. If storage fails the user stays; repeat the call.
+  user's shares and closing the inbox to them. If storage fails the user stays;
+  repeat the call.
 - `POST /v1/pages/{name}/shares?slug=<app>&permanent=true&subdomain=true&user=<subject>`
   for an app, or `?ttl_days=1..7&user=<subject>` for a link (default 7). Any
   other mix is `400 invalid_request`, also for `admin`.

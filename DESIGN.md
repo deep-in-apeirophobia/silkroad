@@ -31,7 +31,8 @@ records decisions already made. Do not reopen them; raise a question instead.
   recipients or channels are grants that only the owner's admin key can make.
 - Inbox: people the owner allows can message the bot, and an agent in
   `cluster-untrusted` answers, one T3 thread per person and topic
-  ([docs/inbox.md](docs/inbox.md)).
+  ([docs/inbox.md](docs/inbox.md)). It can publish apps under their own
+  subdomain without approval.
 - Other inbound: for deployed services only. Each service gets
   `<service>@agents.<domain>` and optionally its own Telegram bot. The gateway
   holds provider credentials and forwards events to the service in-cluster.
@@ -103,7 +104,7 @@ records decisions already made. Do not reopen them; raise a question instead.
 5. Public exposure, share links, previews with Sablier, service inbound, panel,
    observability, then Slack.
 
-Deferred: Tangled, a Telegram dispatcher, scale-to-zero for public services,
+Deferred: Tangled, scale-to-zero for public services,
 standing staging, offsite DB backup, a second node.
 
 ## Repo layout

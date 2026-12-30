@@ -83,7 +83,7 @@ Then pair with it as below, using `http://127.0.0.1:3773` as the address.
 | `AGENT_GITHUB_APP` | unset | `1` makes `git` (over HTTPS) and `gh` use GitHub App tokens from the gateway ([docs/github-app.md](../docs/github-app.md)). `cluster-main` only. |
 | `AGENT_GITHUB_OWNER` | unset | With `AGENT_GITHUB_APP=1`: `gh auth token` and `gh auth status` get a token for every repository of this owner, so that T3 Code's own GitHub features work for them. Needs an `owner/*` entry on the gateway. |
 | `AP_INBOX` | unset | `1` also runs `ap inbox run`, the runner of the Telegram inbox ([docs/inbox.md](../docs/inbox.md)). `cluster-untrusted` only. |
-| `AP_INBOX_CONCURRENCY` | `2` | Inbox jobs at once. Each needs a Claude Code process of over 200 MB. |
+| `AP_INBOX_CONCURRENCY` | `1` | Inbox jobs at once. Each needs a Claude Code process of over 200 MB and a waiting `t3` of about 150 MB. |
 | `AP_INBOX_PROVIDER`, `AP_INBOX_MODEL` | `claudeAgent`, `claude-sonnet-5-5` | T3 provider instance and model of new inbox threads. |
 | `AP_INBOX_ROUTER_MODEL` | `haiku` | Claude model that sorts a message into a conversation. |
 | `AP_GATEWAY_URL` | `http://gateway.agent-platform.svc.cluster.local:8080` | Gateway for `ap`. Leave unset in the cluster. |
