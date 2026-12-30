@@ -188,7 +188,9 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   explicit selection overrides it. Select Claude API manually in an
   existing thread or if the token supplies no quota data. API billing
   follows the Console organization's credit balance and spending controls.
-- For API-only Claude, set just `ANTHROPIC_API_KEY` for Claude.
+- For API-only Claude, set `ANTHROPIC_API_KEY` and no `CLAUDE_CODE_OAUTH_TOKEN`
+  (empty counts as unset); a token wins over the key. `cluster-untrusted` uses a
+  key of its own. New environments default to Sonnet 5.5 with either.
 - `AGENT_GITHUB_APP=1`: `cluster-main` only. `git` over HTTPS and `gh` get
   GitHub App tokens from the gateway (`docs/github-app.md`).
 - `AGENT_GITHUB_OWNER`: `cluster-main` only, with `AGENT_GITHUB_APP=1`. The
@@ -218,7 +220,7 @@ gateway (`docs/gateway-api.md`, "Chat") and answers with the `t3` CLI:
   --json`, which prints the run's status and reply when it has ended. The bridge
   does not poll: one `t3` call against the server took about 17 seconds of CPU on
   france01, so each answer also starts that much later. New threads need a default model in T3's settings, which
-  `providers.sh` sets with a Claude subscription.
+  `providers.sh` sets when there is a Claude credential.
 - After the weekly recreation T3 knows none of the threads. The next message
   starts a new one, and the person is told that the agent's memory was cleared.
 - Nothing connects into the pod: the bridge only calls the gateway and T3 on
