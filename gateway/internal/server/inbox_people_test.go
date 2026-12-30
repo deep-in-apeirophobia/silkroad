@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -322,6 +323,14 @@ func TestInboxRemoveWithoutStorage(t *testing.T) {
 	}
 	if got := e.tap(sara, approve); !strings.Contains(got, "expired or was already answered") {
 		t.Fatal(got)
+	}
+	// Nor can anyone ask for a new one, or an answer under way still publish.
+	if r := e.do("POST", "/v1/pages/"+conv+"-notes/shares?permanent=true&subdomain=true&slug=y&user=telegram:1001", runnerTok, nil); r.code != 403 {
+		t.Fatal(r.raw)
+	}
+	var refused shareRefusal
+	if _, err := e.srv.createUserShare(t.Context(), store.ShareRequest{Label: "1001", Slug: "y.1001", Page: conv + "-notes"}, shareRequest{}); !errors.As(err, &refused) {
+		t.Fatal(err)
 	}
 	// The sweep would take the link down too.
 	if s, err := e.st.InboxSharesToRevoke(t.Context()); err != nil || len(s) != 1 {

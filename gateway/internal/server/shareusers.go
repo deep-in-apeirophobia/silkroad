@@ -237,6 +237,20 @@ func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// beingRemoved reports whether the inbox is closed to a user who is still
+// listed: `ap user rm` could not finish and has to be repeated. Until then
+// nothing new may be published for them.
+func (s *Server) beingRemoved(ctx context.Context, u store.ShareUser) (bool, error) {
+	if u.TelegramID == 0 {
+		return false, nil
+	}
+	p, err := s.st.InboxPersonByTelegram(ctx, u.TelegramID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return p.Status == store.PersonDenied, err
+}
+
 // ---- requests ----
 
 // handleUserShareRequest answers a share request for a user, unless the owner
@@ -265,6 +279,13 @@ func (s *Server) handleUserShareRequest(w http.ResponseWriter, r *http.Request, 
 	}
 	if id.IsAdmin() {
 		return false
+	}
+	if removed, err := s.beingRemoved(ctx, user); err != nil {
+		s.internalError(w, "get inbox person", err)
+		return true
+	} else if removed {
+		writeError(w, 403, "forbidden", fmt.Sprintf("the owner is removing %s", u.subject), "")
+		return true
 	}
 	// Only the caller's own pages: the user must not be used to publish
 	// something of another identity, which only the owner may share.
@@ -359,8 +380,14 @@ func (s *Server) hostURL(slug string) string {
 func (s *Server) createUserShare(ctx context.Context, q store.ShareRequest, inbox shareRequest) (store.Share, error) {
 	s.shareUserMu.Lock()
 	defer s.shareUserMu.Unlock()
-	if _, err := s.st.GetShareUser(ctx, q.Label); err != nil {
+	user, err := s.st.GetShareUser(ctx, q.Label)
+	if err != nil {
 		return store.Share{}, err
+	}
+	if removed, err := s.beingRemoved(ctx, user); err != nil {
+		return store.Share{}, err
+	} else if removed { // also for an Approve pressed just before
+		return store.Share{}, shareRefusal("the owner removed this person's access")
 	}
 	p, err := s.st.GetPage(ctx, q.Page)
 	if err == nil && p.Expired(s.now()) {
