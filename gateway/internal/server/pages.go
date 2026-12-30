@@ -383,9 +383,13 @@ func (s *Server) handleDeletePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sctx := context.WithoutCancel(ctx)
-	err = s.removeHoldingShares(sctx, name)
+	err = s.removeHoldingShares(sctx, name, id.IsAdmin())
+	var held []string
 	if err == nil {
-		err = s.removePage(sctx, name, nil)
+		held, err = s.st.HeldGenerations(sctx, name, s.now())
+	}
+	if err == nil {
+		err = s.removePage(sctx, name, held)
 	}
 	if err != nil {
 		var se storageFailure

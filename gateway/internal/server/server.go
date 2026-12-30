@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"agent-platform/gateway/internal/auth"
+	"agent-platform/gateway/internal/kube"
 	"agent-platform/gateway/internal/metrics"
 	"agent-platform/gateway/internal/provider"
 	"agent-platform/gateway/internal/storage"
@@ -46,6 +47,12 @@ type Config struct {
 	// ShareWildcardDomain is the parent of subdomain shares,
 	// https://<slug>.<ShareWildcardDomain>/. Empty: they cannot be created.
 	ShareWildcardDomain string
+	// ShareRequesters are the identities whose agents may ask a user to
+	// approve a share at <app>.<user>.<ShareWildcardDomain>.
+	ShareRequesters []string
+	// ShareCertificate holds the names of users' hosts. Nil: something else
+	// provides their certificates.
+	ShareCertificate kube.CertificateNames
 	// TelegramOwner is the owner's Telegram user id when the bot answers
 	// the owner's commands and buttons (RunTelegramCommands), else 0.
 	TelegramOwner int64
@@ -97,6 +104,7 @@ type Server struct {
 	tgAnswered map[int64]time.Time
 	tgAsked    map[int64]time.Time // lists turned into questions, by message id
 
+	shareUserMu sync.Mutex // users' shares: quotas and the certificate
 	sitemapMu   sync.Mutex
 	sitemapLast []byte // last sitemap written, to skip identical rewrites
 
@@ -261,6 +269,10 @@ func (s *Server) routes() {
 	s.handle("POST", "/v1/pages/{name}/shares", authenticated, s.handleCreateShare)
 	s.handle("GET", "/v1/shares", readers, s.handleListShares)
 	s.handle("DELETE", "/v1/shares/{id}", authenticated, s.handleRevokeShare)
+
+	s.handle("GET", "/v1/share-users", readers, s.handleListShareUsers)
+	s.handle("PUT", "/v1/share-users/{subject}", adminOnly, s.handlePutShareUser)
+	s.handle("DELETE", "/v1/share-users/{subject}", adminOnly, s.handleDeleteShareUser)
 
 	s.handle("GET", "/v1/artifacts", authenticated, s.handleListArtifacts)
 	s.handle("PUT", "/v1/artifacts/{key...}", authenticated, s.handlePutArtifact)

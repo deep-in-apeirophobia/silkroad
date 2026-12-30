@@ -942,6 +942,49 @@ cannot move to another domain. If the new hosts are proxied, also restore the
 `cloudflare-origin-pull` TLS option and the `CF-Connecting-IP` limit in the
 route, as in `apps/pages/public-ingress.yaml`.
 
+### Users' apps
+
+People you register can publish through `cluster-untrusted`: each app at its own
+host `https://<app>.<user id>.tinyapps.atrin.dev/`, and links on
+`share.atrin.dev` for at most 7 days (`docs/pages-api.md`, "Users' shares").
+They only need Telegram, not the tailnet or T3. To let someone in:
+
+1. **OWNER** `ap user add telegram:<numeric user id>`, or `ap user add
+   bluesky:did:plc:<id> --telegram <numeric user id>`. Without `--telegram` you
+   approve that Bluesky user's apps yourself.
+2. They open the bot in Telegram and press Start.
+
+Their agents then run `ap share <page> --slug <app> --permanent --subdomain
+--user telegram:<id>`, or `ap share <page> --user telegram:<id>` for a link, and
+the bot asks them. They see the page once it is public. `ap share list` shows the result,
+`ap share revoke <id>` takes one app down, and `ap user rm <user>` takes down
+all of a user's apps and links.
+
+Nothing passes a user's Telegram messages on to an agent yet: `DESIGN.md` defers
+a Telegram dispatcher. Until there is one, someone with access to T3 starts the
+agent for them.
+
+The route is `apps/pages/public-user-ingress.yaml`. The certificate,
+`apps/pages/public-user-cert.yaml`, is the one object of this repository that
+the gateway edits; a Role and an admission policy limit it to adding and
+removing such hosts. If the object is ever deleted, Flux creates it with no
+users' hosts, and the next approval puts them all back.
+
+What this leaves open:
+
+- These are other people's pages under `atrin.dev`, accepted because the owner
+  trusts them. A page that browsers flag as phishing can get the whole domain
+  flagged, the portfolio included. Moving to a domain used for nothing else
+  means the places listed under "Subdomain shares", the two `public-user-*`
+  files and the pattern in the admission policy.
+- They can set cookies for `atrin.dev` and are same-site with everything on it.
+- Users of `cluster-untrusted` share one identity, so one user's agent can use up
+  another's five questions an hour, or republish their page so that the approval
+  is refused. It cannot publish for them or change an approved app.
+- The approval proves who agreed, not that the page is harmless.
+- One name that Let's Encrypt cannot validate blocks every new address, and in
+  the end the renewal of all of them. Watch the Certificate's `Ready` condition.
+
 ### Public services
 
 Agent services are on the tailnet only unless one has its own public hostname

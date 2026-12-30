@@ -102,10 +102,23 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   for an app that should be installable or work offline (PWA). Such a host needs
   a certificate first: add it to `infra/apps/pages/public-subdomain-cert.yaml`
   in the platform repository by pull request, or ask the owner to.
-  Anyone with a public link can read every file in that publish. Adding
+- In the shared environment (`cluster-untrusted`), a person the owner registered
+  can have the page as their own app. Ask which `telegram:<numeric id>` or
+  `bluesky:did:plc:<id>` is theirs, never guess, then run `ap share <page> --slug
+  <app> --permanent --subdomain --user <user>`. For a link that ends after at most
+  7 days, run `ap share <page> --user <user>`; users get no other link on the share
+  host. Either exits 4 `approval_required`:
+  the bot has asked that person in Telegram. Tell them to press Approve
+  there. They cannot open the tailnet page, so describe what you made. An app's
+  address contains their user id. Do not publish the
+  page again before they answer, or the approval is refused. Run it again to
+  update the app after a republish. Such an app does not expire and keeps the
+  approved version. A Bluesky user without Telegram gives `grant_required`: the
+  owner decides.
+- Anyone with a public link can read every file in that publish. Adding
   `--download` also lets them fetch all of it as a zip, unlinked files
   included: suggest it only for a page people should keep a copy of.
-  Links last 7 days by default, at most 30, and end sooner if the page expires,
+  Other links last 7 days by default, at most 30, and end sooner if the page expires,
   is deleted or is republished. The owner can list links and their URLs with
   `ap share list [<page>]` and revoke one with `ap share revoke <id>`.
 - Cookies, `localStorage`, `sessionStorage` and IndexedDB work on a shared

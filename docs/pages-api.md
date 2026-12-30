@@ -81,17 +81,19 @@ does not depend on the sweep running.
 
 ## Public shares (step 5)
 
-Only `admin` can create or revoke links. An agent requesting creation
+Only `admin` can create or revoke links, except that a registered user can
+approve and remove their own apps ("Users' shares"). An agent requesting creation
 or revocation gets `403 grant_required` with `owner_command` and
 `owner_notified` as in `docs/gateway-api.md`.
 
-- `POST /v1/pages/{name}/shares?ttl_days=N&slug=S&permanent=true&subdomain=true&download=true` (no body): `200` with
+- `POST /v1/pages/{name}/shares?ttl_days=N&slug=S&permanent=true&subdomain=true&download=true&user=U` (no body): `200` with
   `{"id", "page", "generation", "expires_at", "url"}`, plus `"slug"` for a
   slug share and `"subdomain": true` for a subdomain share and `"download": true` when downloads are allowed. Missing or expired page: `404 not_found`. TTL is 1 to 30 days,
   default 7, capped at the page's expiry. Outside that range: `400
   invalid_request`. While the page is being published: `409 conflict` after
   two seconds, and no link is made. `slug` is optional; see "Slug shares" below. `subdomain`
-  is optional; see "Subdomain shares". `download` is optional; see "Downloads".
+  is optional; see "Subdomain shares". `download` is optional; see "Downloads". `user` is
+  optional; see "Users' shares".
 - `GET /v1/shares?page=<name>`: `admin` and `viewer` only. `200` with
   `{"shares": [...]}` in the same format. Only `admin` gets `url` for token
   shares, recomputed from the key; `viewer` (the panel) gets those records
@@ -99,7 +101,7 @@ or revocation gets `403 grant_required` with `owner_command` and
   Omit `page` for all active shares.
 - `DELETE /v1/shares/{id}`: `204` after removing the bucket record, or
   `404 not_found` for an unknown ID.
-- CLI: `ap share <page> [--ttl-days N] [--slug S [--permanent [--subdomain]]] [--download]` prints the URL. `ap share list
+- CLI: `ap share <page> [--ttl-days N] [--slug S [--permanent [--subdomain [--user U]]]] [--download]` (not both of the last two) prints the URL. `ap share list
   [<page>]` lists active links with their URLs (owner key only), and
   `ap share revoke <id>` revokes one. Use `ap share -- list`
   or `ap share -- revoke` for pages named like subcommands.
@@ -161,7 +163,8 @@ republished, expires or is deleted.
   its row.
 
 The public server tells the two forms apart by shape: a token always contains
-dots and a slug never does. A slug lookup reads `slugs/<slug>.json` without a
+dots and a path slug never does. (The slug of a user's share has one, but it is
+never served as a path.) A slug lookup reads `slugs/<slug>.json` without a
 signature check, so unknown slugs cost one S3 request each (cached as missing
 for up to five seconds).
 
@@ -174,8 +177,8 @@ a path on the share host. The page is then the root of an origin of its own,
 so it may register service workers, work offline and be installed as an app
 (PWA). Everything under "Slug shares" applies too, with these differences:
 
-- The slug must be usable as a host name: no `-` at the end, no `xn--` at the
-  start (`400 invalid_request`). Path and subdomain shares use the same set of
+- The slug must be usable as a host name: no `-` at the end, no `--` as its third
+  and fourth characters, which Let's Encrypt refuses (`400 invalid_request`). Path and subdomain shares use the same set of
   slugs: one slug is one or the other, and sharing the page again with or
   without `subdomain` moves the link.
 - The bucket record `slugs/<slug>.json` has `"subdomain": true`. The public
@@ -209,7 +212,7 @@ keep old links working; the gateway prints only the new one.
 
 ### Downloads
 
-With `download=true` (any kind of share), `?__zip_download` on any path of the
+With `download=true` (any share but a user's), `?__zip_download` on any path of the
 link answers with the whole page as a zip. It is opt-in because the zip holds
 every file of the publish, including ones nothing links to. Without it the
 parameter is ignored and the page is served as usual.
@@ -224,6 +227,60 @@ parameter is ignored and the page is served as usual.
   failure that is not a `404`.
 - The service worker of an installed subdomain app may answer the request
   itself, with the page instead of the zip.
+
+### Users' shares
+
+People the owner registers can have apps of their own, each at its own host
+`https://<app>.<user id>.<AP_SHARE_WILDCARD_DOMAIN>/`, and token links on the
+share host for at most 7 days. They get no slug and no permanent link there. The
+user id is a
+Telegram user id, or the last part of a Bluesky account's `did:plc:` (not the
+handle, which can pass to someone else). Agents of several people may run under
+one identity, as in `cluster-untrusted`, so an agent only claims to act for a
+user. The user confirms it from their own Telegram account.
+
+- `PUT /v1/share-users/{subject}?telegram_id=N` (`admin`): `200` with
+  `{"label", "subject", "telegram_id", "created_at"}`. The subject is
+  `telegram:<id>` or `bluesky:did:plc:<id>`. `telegram_id` says who approves for
+  a Bluesky user; a Telegram user approves for themselves. Repeating the call
+  changes the approver.
+- `GET /v1/share-users` (`admin`, `viewer`): `{"users": [...]}`.
+- `DELETE /v1/share-users/{subject}` (`admin`): `204` after revoking all the
+  user's shares. If storage fails the user stays; repeat the call.
+- `POST /v1/pages/{name}/shares?slug=<app>&permanent=true&subdomain=true&user=<subject>`
+  for an app, or `?ttl_days=1..7&user=<subject>` for a link (default 7). Any
+  other mix is `400 invalid_request`, also for `admin`.
+  - `admin`: creates the share at once.
+  - An identity in `AP_SHARE_USER_IDENTITIES`, for its own page (any other is
+    `404`): the gateway asks the user in Telegram and answers `202`
+    `{"status": "approval_required", "user", "url", "expires_at"}` (no `url` for
+    a link, which the bot gives the user afterwards). The address
+    does not work until the user presses Approve. Asking again for the same
+    page version sends no second message. `403 forbidden` for someone who is
+    not registered, without telling the owner. `429 rate_limited` after five
+    requests to a user in an hour. `502 delivery_failed` if the bot cannot
+    write to them: they have to press Start in it once.
+  - Anyone else, or a Bluesky user without `telegram_id`: `403 grant_required`
+    with an `owner_command`, like every other share.
+- A request holds for one hour, for one answer, and only for the generation
+  that was current when it was made. If the page is published again first,
+  Approve is refused. It is also refused while the page is being published.
+- The bot answers registered users in a private chat: `/apps` lists their apps
+  and links with a Remove button each. The owner's commands stay the owner's.
+- A link is an ordinary token share with `"user": "<user id>"`: it ends after its
+  days, or when the page is republished, expires or is deleted.
+- An app is a subdomain share with the slug `<app>.<user id>`, the only
+  slugs with a dot. The public server accepts exactly that shape. Unlike other
+  permanent shares it does not end after a republish, and it survives `ap page
+  rm` by an agent, because another user's agent could do either. Request it
+  again to update it. The owner deleting the page still takes it down.
+- `409 conflict` for a sixth app or an eleventh link of one user, for an address that shows another
+  page, or when the certificate limits below are reached.
+- With `AP_SHARE_USER_CERTIFICATE`, the gateway adds the host to that
+  cert-manager Certificate's `dnsNames` before it creates the share, up to 100
+  names and, in 7 days, 5 new ones per user and 20 for all users together. A
+  removed app's name stays on the certificate until the room is needed, so that
+  browsers can still reach the host and retire an installed app.
 
 ### Sitemap
 

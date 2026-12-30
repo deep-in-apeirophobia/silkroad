@@ -58,12 +58,18 @@ const (
 	btnCancel     = 'x' // x: drop the question
 	btnRevoke     = 'r' // r<share id>: revoke, under that share's link
 	btnRevokeList = 'R' // R<share id>: revoke, then redraw /shares
+
+	// For registered users (shareusers.go), not only the owner.
+	btnApprove   = 'a' // a<request id>: publish the app
+	btnDecline   = 'n' // n<request id>: do not
+	btnRevokeApp = 'v' // v<share id>: take one of their apps down
 )
 
 // RunTelegramCommands long-polls the bot and answers the owner's commands
 // and button presses until ctx ends. Only private messages from
-// cfg.TelegramOwner are acted on; anyone can message the bot, so everything
-// else is ignored without a reply.
+// cfg.TelegramOwner are acted on, and the few things registered users may do
+// (shareusers.go); anyone can message the bot, so everything else is ignored
+// without a reply.
 func (s *Server) RunTelegramCommands(ctx context.Context, bot TelegramBot) {
 	owner := s.cfg.TelegramOwner
 	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
@@ -117,6 +123,9 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u pr
 	if m == nil || m.From == nil || m.Text == "" {
 		return
 	}
+	if s.handleUserMessage(ctx, bot, m) {
+		return
+	}
 	if !s.fromTelegramOwner(m.From.ID, m.Chat) {
 		s.mTelegramCommands.Inc("refused")
 		s.log.Info("telegram: ignored a message from someone other than the owner", "from", m.From.ID, "chat", m.Chat.ID)
@@ -132,6 +141,9 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u pr
 }
 
 func (s *Server) handleTelegramButton(ctx context.Context, bot TelegramBot, q *provider.TelegramCallback) {
+	if s.handleUserButton(ctx, bot, q) {
+		return
+	}
 	if q.Message == nil || !s.fromTelegramOwner(q.From.ID, q.Message.Chat) {
 		s.mTelegramCommands.Inc("refused")
 		s.log.Info("telegram: ignored a button press from someone other than the owner", "from", q.From.ID)
@@ -148,7 +160,9 @@ func (s *Server) handleTelegramButton(ctx context.Context, bot TelegramBot, q *p
 }
 
 func (s *Server) telegramReply(ctx context.Context, bot TelegramBot, r provider.TelegramReply) {
-	r.ChatID = s.cfg.TelegramOwner
+	if r.ChatID == 0 {
+		r.ChatID = s.cfg.TelegramOwner
+	}
 	try := func() error {
 		sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
 		defer cancel()
@@ -185,7 +199,7 @@ func (s *Server) telegramReply(ctx context.Context, bot TelegramBot, r provider.
 		dropButtons()
 	}
 	if err != nil {
-		s.log.Error("telegram: reply to the owner", "err", err)
+		s.log.Error("telegram: reply", "err", err)
 	}
 }
 
@@ -322,10 +336,14 @@ func (s *Server) telegramShare(ctx context.Context, name string, days int) (prov
 	}
 	v, err := s.createShare(context.WithoutCancel(ctx), shareRequest{Page: name, Days: days})
 	var se storageFailure
+	var refused shareRefusal
 	switch {
 	case errors.Is(err, errPageBusy):
 		s.mTelegramCommands.Inc("error")
 		return tgText(fmt.Sprintf("Page %q is busy, probably being published. Try again when it is done.", name)), false
+	case errors.As(err, &refused):
+		s.mTelegramCommands.Inc("invalid")
+		return tgText("Not shared: " + refused.Error() + "."), false
 	case errors.Is(err, store.ErrNotFound):
 		s.mTelegramCommands.Inc("invalid")
 		return tgText(fmt.Sprintf("No page %q: it may have expired.", name)), false
@@ -379,6 +397,10 @@ func (s *Server) telegramShares(ctx context.Context, edit int64) provider.Telegr
 		s.mTelegramCommands.Inc("error")
 		return tgText("Could not list the links (internal error).")
 	}
+	// Users' apps last, so they do not push out links with a button here.
+	slices.SortStableFunc(shares, func(a, b store.Share) int {
+		return strings.Count(a.Slug, ".") - strings.Count(b.Slug, ".")
+	})
 	if edit == 0 { // a redraw after a revoke is counted there
 		s.mTelegramCommands.Inc("help")
 	}

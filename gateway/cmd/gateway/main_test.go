@@ -138,13 +138,13 @@ func TestGitHubAppConfig(t *testing.T) {
 }
 
 func TestParseViewers(t *testing.T) {
-	got, err := parseViewers(" sa:agent-platform:panel, dashboard ,")
+	got, err := parseIdentities(" sa:agent-platform:panel, dashboard ,")
 	if err != nil || strings.Join(got, ",") != "sa:agent-platform:panel,dashboard" {
 		t.Fatal(got, err)
 	}
 	for _, v := range []string{"admin", "sa:x", "Panel", "a b"} {
-		if _, err := parseViewers(v); err == nil {
-			t.Errorf("parseViewers(%q) accepted", v)
+		if _, err := parseIdentities(v); err == nil {
+			t.Errorf("parseIdentities(%q) accepted", v)
 		}
 	}
 }

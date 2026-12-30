@@ -105,3 +105,33 @@ func TestParseDomains(t *testing.T) {
 		}
 	}
 }
+
+func TestUserShare(t *testing.T) {
+	h := subdomainHarness(t)
+	const did = "ewvi7nxzyoun6zhxrhs64oiz"
+	h.store.put("slugs/test.123456.json", appRecord)
+	h.store.put("slugs/test."+did+".json", appRecord)
+	// Never served even if such a record existed.
+	h.store.put("slugs/test.alice.json", appRecord)
+	h.store.put("slugs/a.b.123456.json", appRecord)
+	for _, label := range []string{"123456", did} {
+		h.expectBody("https://test."+label+".shares.example.com/", 200, "report")
+		// A user's app is never a path, and the user's own level is empty.
+		h.expectBody("https://share.example.com/test."+label+"/", 404, "404 not found\n")
+		h.expectBody("https://"+label+".shares.example.com/", 404, "404 not found\n")
+	}
+	for _, host := range []string{"test.alice", "a.b.123456", "test.0123", ".123456", "test..123456"} {
+		h.expectBody("https://"+host+".shares.example.com/", 404, "404 not found\n")
+	}
+	for _, k := range h.store.requested() {
+		if strings.Contains(k, "alice") || strings.Contains(k, "a.b") {
+			t.Fatal("looked up", k)
+		}
+	}
+	// Revoked: an installed app is retired like any other.
+	h.store.del("slugs/test.123456")
+	h.clock.advance(5 * time.Second)
+	if w := h.workerRequest("https://test.123456.shares.example.com/sw.js"); w.Body.String() != retiredWorker {
+		t.Fatal(w.Code, w.Body)
+	}
+}

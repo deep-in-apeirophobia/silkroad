@@ -164,6 +164,31 @@ var migrations = []string{
 	`ALTER TABLE page_shares ADD COLUMN subdomain INTEGER NOT NULL DEFAULT 0;`,
 	// Whether visitors may download the whole page as a zip.
 	`ALTER TABLE page_shares ADD COLUMN download INTEGER NOT NULL DEFAULT 0;`,
+	// People with apps of their own, <app>.<label>.<domain>; what agents asked
+	// them to approve; and names added to their certificate, for its limit.
+	`CREATE TABLE share_users (
+		label       TEXT PRIMARY KEY,
+		subject     TEXT NOT NULL UNIQUE,
+		telegram_id INTEGER NOT NULL,
+		created_at  INTEGER NOT NULL
+	);
+	CREATE TABLE share_requests (
+		id         TEXT PRIMARY KEY,
+		label      TEXT NOT NULL,
+		slug       TEXT NOT NULL,
+		page       TEXT NOT NULL,
+		generation TEXT NOT NULL,
+		days       INTEGER NOT NULL,
+		identity   TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		open       INTEGER NOT NULL
+	);
+	CREATE TABLE share_cert_adds (
+		label    TEXT NOT NULL,
+		added_at INTEGER NOT NULL
+	);
+	-- Whose token link it is; an app names its user in the slug.
+	ALTER TABLE page_shares ADD COLUMN user_label TEXT NOT NULL DEFAULT '';`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -14,6 +15,7 @@ type Share struct {
 	// ExpiresAt is nil for a permanent share (slug shares only).
 	ExpiresAt *time.Time `json:"expires_at"`
 	// Slug is set for a share reached by name rather than by signed token.
+	// A user's share is <app>.<user label>, the only slugs with a dot.
 	Slug string `json:"slug,omitempty"`
 	// HoldsGeneration is set on permanent slug shares, and stays set once a
 	// republish gives them an expiry: the share serves its own generation,
@@ -25,9 +27,16 @@ type Share struct {
 	// Download lets visitors fetch the whole page as a zip, which includes
 	// files that nothing links to.
 	Download bool `json:"download,omitempty"`
+	// User is the label of the ShareUser a token link was made for.
+	User string `json:"user,omitempty"`
 }
 
-const shareCols = `s.id,s.page,s.generation,s.expires_at,COALESCE(s.slug,''),s.holds_generation,s.subdomain,s.download`
+// OwnedBy reports whether v is an app or a link of the user label.
+func (v Share) OwnedBy(label string) bool {
+	return label != "" && (v.User == label || strings.HasSuffix(v.Slug, "."+label))
+}
+
+const shareCols = `s.id,s.page,s.generation,s.expires_at,COALESCE(s.slug,''),s.holds_generation,s.subdomain,s.download,s.user_label`
 
 // shareLive is the SQL for "share s still serves", with p LEFT JOINed on the
 // share's page and generation and ? bound to now twice. A share that holds
@@ -51,8 +60,8 @@ func optionalMS(t *time.Time) any {
 
 // AddShare returns ErrExists when another row already holds v.Slug.
 func (s *Store) AddShare(ctx context.Context, v Share) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO page_shares (id,page,generation,expires_at,slug,holds_generation,subdomain,download) VALUES (?,?,?,?,?,?,?,?)`,
-		v.ID, v.Page, v.Generation, optionalMS(v.ExpiresAt), nullable(v.Slug), v.HoldsGeneration, v.Subdomain, v.Download)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO page_shares (id,page,generation,expires_at,slug,holds_generation,subdomain,download,user_label) VALUES (?,?,?,?,?,?,?,?,?)`,
+		v.ID, v.Page, v.Generation, optionalMS(v.ExpiresAt), nullable(v.Slug), v.HoldsGeneration, v.Subdomain, v.Download, v.User)
 	if isUnique(err) {
 		return ErrExists
 	}
@@ -95,7 +104,7 @@ type rowScanner interface{ Scan(...any) error }
 func scanShare(r rowScanner) (Share, error) {
 	var v Share
 	var expires sql.NullInt64
-	err := r.Scan(&v.ID, &v.Page, &v.Generation, &expires, &v.Slug, &v.HoldsGeneration, &v.Subdomain, &v.Download)
+	err := r.Scan(&v.ID, &v.Page, &v.Generation, &expires, &v.Slug, &v.HoldsGeneration, &v.Subdomain, &v.Download, &v.User)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, ErrNotFound
 	}
@@ -221,8 +230,8 @@ func (s *Store) ReplaceShare(ctx context.Context, oldID string, v Share) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM page_shares WHERE id=?`, oldID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO page_shares (id,page,generation,expires_at,slug,holds_generation,subdomain,download) VALUES (?,?,?,?,?,?,?,?)`,
-		v.ID, v.Page, v.Generation, optionalMS(v.ExpiresAt), nullable(v.Slug), v.HoldsGeneration, v.Subdomain, v.Download); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO page_shares (id,page,generation,expires_at,slug,holds_generation,subdomain,download,user_label) VALUES (?,?,?,?,?,?,?,?,?)`,
+		v.ID, v.Page, v.Generation, optionalMS(v.ExpiresAt), nullable(v.Slug), v.HoldsGeneration, v.Subdomain, v.Download, v.User); err != nil {
 		if isUnique(err) {
 			return ErrExists
 		}
@@ -233,10 +242,11 @@ func (s *Store) ReplaceShare(ctx context.Context, oldID string, v Share) error {
 
 // PagesWithHeldPermanentShares lists pages whose current generation is not
 // the one a permanent share holds: a republish whose expiry hand-off did
-// not complete.
+// not complete. Users' shares (a dot in the slug) have no hand-off.
 func (s *Store) PagesWithHeldPermanentShares(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT s.page FROM page_shares s JOIN pages p ON p.name=s.page
- WHERE s.holds_generation=1 AND s.expires_at IS NULL AND p.generation<>s.generation ORDER BY s.page`)
+ WHERE s.holds_generation=1 AND s.expires_at IS NULL AND p.generation<>s.generation
+	 AND COALESCE(s.slug,'') NOT LIKE '%.%' ORDER BY s.page`)
 	if err != nil {
 		return nil, err
 	}
