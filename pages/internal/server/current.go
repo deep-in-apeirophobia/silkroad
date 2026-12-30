@@ -24,6 +24,10 @@ type current struct {
 	// Subdomain (slug share records only): served at the root of
 	// <slug>.<wildcard domain>, and not as a path on the share host.
 	Subdomain bool `json:"subdomain"`
+	// Download (share records only): visitors may fetch the page as a zip.
+	Download bool `json:"download"`
+
+	key string // the object this was read from
 }
 
 func (c *current) expired(now time.Time) bool {
@@ -167,5 +171,6 @@ func (c *currentCache) fetch(ctx context.Context, name string) (*current, error)
 	if !validGeneration(cur.Generation) {
 		return nil, fmt.Errorf("%w: %s: unusable generation %q", errBadCurrent, key, cur.Generation)
 	}
+	cur.key = key
 	return &cur, nil
 }

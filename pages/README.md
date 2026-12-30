@@ -71,6 +71,11 @@ share links on that host. See
 - `current.json` is cached per name for 5 seconds, including "no such
   page". Concurrent lookups for one name share a single S3 request. The cache
   holds at most 4096 names; stale entries are swept when it fills.
+- `?__zip_download` on any path of a page downloads the whole page as
+  `<name>.zip`, with the files in a folder `<name>/`. It is built while it is
+  sent, never held in memory or on disk. If a file cannot be read the
+  connection is cut, so a zip that downloads completely has every file. At
+  most 2 downloads run at once; more get `503`. Public mode ignores the parameter unless the share record has `download`.
 - Expiry is checked on every request against the cached `expires_at`, so a
   page stops being served at its expiry even if the gateway's sweep has not
   run.
@@ -110,10 +115,10 @@ and as raw request lines over TCP.
 
 ## S3 client
 
-`internal/s3` is a small read-only client (GetObject and HeadObject with
-SigV4, about 300 lines of standard library). An SDK such as aws-sdk-go-v2 or
-minio-go would add several MB to the binary and a few MB of heap for two
-calls; this server needs neither multipart, listing nor writes. The signer
+`internal/s3` is a small read-only client (GetObject, HeadObject and
+ListObjectsV2 with SigV4, about 350 lines of standard library). An SDK such as aws-sdk-go-v2 or
+minio-go would add several MB to the binary and a few MB of heap for three
+calls; this server needs neither multipart nor writes. The signer
 is tested against the GET Object example in the AWS SigV4 documentation.
 
 ## In the cluster
@@ -134,7 +139,7 @@ is tested against the GET Object example in the AWS SigV4 documentation.
 |---|---|---|
 | `ap_pages_http_requests_total` | `route` (`page`, `healthz`, `metrics`), `code` | requests |
 | `ap_pages_response_bytes_total` | | page body bytes sent |
-| `ap_pages_s3_requests_total` | `op` (`get`, `head`), `result` (`ok`, `not_found`, `not_modified`, `canceled`, `error`) | S3 calls |
+| `ap_pages_s3_requests_total` | `op` (`get`, `head`, `list`), `result` (`ok`, `not_found`, `not_modified`, `canceled`, `error`) | S3 calls |
 | `ap_pages_current_lookups_total` | `result` (`hit`, `miss`, `wait`) | `current.json` cache |
 | `ap_pages_go_memory_bytes`, `ap_pages_go_heap_objects_bytes`, `ap_pages_go_goroutines` | | Go runtime |
 

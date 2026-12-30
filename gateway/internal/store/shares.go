@@ -22,9 +22,12 @@ type Share struct {
 	// Subdomain (permanent slug shares only): the share is the host
 	// <slug>.<AP_SHARE_WILDCARD_DOMAIN> instead of a path on the share host.
 	Subdomain bool `json:"subdomain,omitempty"`
+	// Download lets visitors fetch the whole page as a zip, which includes
+	// files that nothing links to.
+	Download bool `json:"download,omitempty"`
 }
 
-const shareCols = `s.id,s.page,s.generation,s.expires_at,COALESCE(s.slug,''),s.holds_generation,s.subdomain`
+const shareCols = `s.id,s.page,s.generation,s.expires_at,COALESCE(s.slug,''),s.holds_generation,s.subdomain,s.download`
 
 // shareLive is the SQL for "share s still serves", with p LEFT JOINed on the
 // share's page and generation and ? bound to now twice. A share that holds
@@ -48,8 +51,8 @@ func optionalMS(t *time.Time) any {
 
 // AddShare returns ErrExists when another row already holds v.Slug.
 func (s *Store) AddShare(ctx context.Context, v Share) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO page_shares (id,page,generation,expires_at,slug,holds_generation,subdomain) VALUES (?,?,?,?,?,?,?)`,
-		v.ID, v.Page, v.Generation, optionalMS(v.ExpiresAt), nullable(v.Slug), v.HoldsGeneration, v.Subdomain)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO page_shares (id,page,generation,expires_at,slug,holds_generation,subdomain,download) VALUES (?,?,?,?,?,?,?,?)`,
+		v.ID, v.Page, v.Generation, optionalMS(v.ExpiresAt), nullable(v.Slug), v.HoldsGeneration, v.Subdomain, v.Download)
 	if isUnique(err) {
 		return ErrExists
 	}
@@ -92,7 +95,7 @@ type rowScanner interface{ Scan(...any) error }
 func scanShare(r rowScanner) (Share, error) {
 	var v Share
 	var expires sql.NullInt64
-	err := r.Scan(&v.ID, &v.Page, &v.Generation, &expires, &v.Slug, &v.HoldsGeneration, &v.Subdomain)
+	err := r.Scan(&v.ID, &v.Page, &v.Generation, &expires, &v.Slug, &v.HoldsGeneration, &v.Subdomain, &v.Download)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, ErrNotFound
 	}
@@ -218,8 +221,8 @@ func (s *Store) ReplaceShare(ctx context.Context, oldID string, v Share) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM page_shares WHERE id=?`, oldID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO page_shares (id,page,generation,expires_at,slug,holds_generation,subdomain) VALUES (?,?,?,?,?,?,?)`,
-		v.ID, v.Page, v.Generation, optionalMS(v.ExpiresAt), nullable(v.Slug), v.HoldsGeneration, v.Subdomain); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO page_shares (id,page,generation,expires_at,slug,holds_generation,subdomain,download) VALUES (?,?,?,?,?,?,?,?)`,
+		v.ID, v.Page, v.Generation, optionalMS(v.ExpiresAt), nullable(v.Slug), v.HoldsGeneration, v.Subdomain, v.Download); err != nil {
 		if isUnique(err) {
 			return ErrExists
 		}

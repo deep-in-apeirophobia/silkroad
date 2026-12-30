@@ -30,6 +30,7 @@ type fakeStore struct {
 	keys    []string // every key requested, in order
 	fail    error    // returned for every call when set
 	block   chan struct{}
+	onList  func(prefix string) // called after each listing is taken
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{objects: map[string][]byte{}} }
@@ -103,6 +104,23 @@ func (f *fakeStore) Head(ctx context.Context, key string) (*s3.Object, error) {
 		return nil, err
 	}
 	return &s3.Object{Size: int64(len(b)), ETag: etagOf(b)}, nil
+}
+
+func (f *fakeStore) List(ctx context.Context, prefix string) ([]s3.ListedObject, error) {
+	f.mu.Lock()
+	var out []s3.ListedObject
+	for k, b := range f.objects {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, s3.ListedObject{Key: k, Size: int64(len(b)), LastModified: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)})
+		}
+	}
+	err := f.fail
+	f.mu.Unlock()
+	slices.SortFunc(out, func(a, b s3.ListedObject) int { return strings.Compare(a.Key, b.Key) })
+	if f.onList != nil {
+		f.onList(prefix)
+	}
+	return out, err
 }
 
 func (f *fakeStore) requested() []string {

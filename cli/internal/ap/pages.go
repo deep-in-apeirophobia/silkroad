@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 )
 
@@ -71,6 +72,17 @@ func (c *cmd) publish(args []string) error {
 	path := "/v1/pages/" + *name
 	if *ttl != 0 {
 		path += "?" + url.Values{"ttl_days": {strconv.Itoa(*ttl)}}.Encode()
+	}
+
+	if names := s.unintended(); len(names) > 0 {
+		more := ""
+		if len(names) > 10 {
+			more = fmt.Sprintf(" and %d more", len(names)-10)
+			names = names[:10]
+		}
+		fmt.Fprintf(c.stderr, "warning: publishing hidden files or source maps: %s%s\n"+
+			"Anyone who can open the page can read them. If that is not intended, remove them and publish again.\n",
+			strings.Join(names, ", "), more)
 	}
 
 	// Stream the archive: it is never held in memory or written to disk.

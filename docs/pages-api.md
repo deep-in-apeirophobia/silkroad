@@ -85,13 +85,13 @@ Only `admin` can create or revoke links. An agent requesting creation
 or revocation gets `403 grant_required` with `owner_command` and
 `owner_notified` as in `docs/gateway-api.md`.
 
-- `POST /v1/pages/{name}/shares?ttl_days=N&slug=S&permanent=true&subdomain=true` (no body): `200` with
+- `POST /v1/pages/{name}/shares?ttl_days=N&slug=S&permanent=true&subdomain=true&download=true` (no body): `200` with
   `{"id", "page", "generation", "expires_at", "url"}`, plus `"slug"` for a
-  slug share and `"subdomain": true` for a subdomain share. Missing or expired page: `404 not_found`. TTL is 1 to 30 days,
+  slug share and `"subdomain": true` for a subdomain share and `"download": true` when downloads are allowed. Missing or expired page: `404 not_found`. TTL is 1 to 30 days,
   default 7, capped at the page's expiry. Outside that range: `400
   invalid_request`. While the page is being published: `409 conflict` after
   two seconds, and no link is made. `slug` is optional; see "Slug shares" below. `subdomain`
-  is optional; see "Subdomain shares".
+  is optional; see "Subdomain shares". `download` is optional; see "Downloads".
 - `GET /v1/shares?page=<name>`: `admin` and `viewer` only. `200` with
   `{"shares": [...]}` in the same format. Only `admin` gets `url` for token
   shares, recomputed from the key; `viewer` (the panel) gets those records
@@ -99,7 +99,7 @@ or revocation gets `403 grant_required` with `owner_command` and
   Omit `page` for all active shares.
 - `DELETE /v1/shares/{id}`: `204` after removing the bucket record, or
   `404 not_found` for an unknown ID.
-- CLI: `ap share <page> [--ttl-days N] [--slug S [--permanent [--subdomain]]]` prints the URL. `ap share list
+- CLI: `ap share <page> [--ttl-days N] [--slug S [--permanent [--subdomain]]] [--download]` prints the URL. `ap share list
   [<page>]` lists active links with their URLs (owner key only), and
   `ap share revoke <id>` revokes one. Use `ap share -- list`
   or `ap share -- revoke` for pages named like subcommands.
@@ -207,6 +207,24 @@ the same flags within them, or installed apps are retired.
 move. List both domains in `PAGES_SHARE_WILDCARD_DOMAINS` and route both to
 keep old links working; the gateway prints only the new one.
 
+### Downloads
+
+With `download=true` (any kind of share), `?__zip_download` on any path of the
+link answers with the whole page as a zip. It is opt-in because the zip holds
+every file of the publish, including ones nothing links to. Without it the
+parameter is ignored and the page is served as usual.
+
+- The bucket record has `"download": true`. Sharing a slug again without
+  `download` turns it off.
+- The zip and its top folder are named after the slug. A token link uses
+  `page`, so that it does not give away the page's name.
+- The share is checked again past the cache, so a revoked link stops giving
+  zips at once. One already being sent may finish.
+- Two run at a time; beyond that `503` with `Retry-After`, the one public
+  failure that is not a `404`.
+- The service worker of an installed subdomain app may answer the request
+  itself, with the page instead of the zip.
+
 ### Sitemap
 
 The gateway renders the live path slug shares into `sitemap.xml` at the root of
@@ -271,7 +289,8 @@ Telegram allows one poller per bot and none while a webhook is set.
 ### Serving
 
 Public routes are GET/HEAD `/robots.txt`, `/sitemap.xml`, `/<token>/<path>` or `/<slug>/<path>` with the same relative path
-rules as below, and `/healthz`. All failures return plain `404`. Responses
+rules as below, and `/healthz`. All failures return plain `404`, except
+`503` for a download over the limit. Responses
 set `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex` (except a
 slug share's own responses),
 `Cache-Control: no-store` and `Content-Security-Policy: worker-src 'none'`
@@ -351,6 +370,11 @@ page and artifact calls return `storage_unavailable`.
   `/<name>/`. A path ending in `/` serves `index.html` under it. No directory
   listings. A path without a trailing `/` that names a directory with an
   `index.html` redirects to the same path plus `/`, so relative links work.
+- `?__zip_download` (any value or none) on any path of a page answers with the
+  whole page as a zip attachment, `<name>.zip`, including files nothing links
+  to. Any path rule failure other than the page name is ignored. Two at a
+  time; beyond that `503` with `Retry-After`. For public links see
+  "Downloads" above.
 - Missing or expired page, or missing file: `404`. So is any request path
   with an empty, `.` or `..` segment, a `\`, a control character or invalid
   UTF-8 (after percent-decoding), which means a file whose path contains `\`
@@ -375,7 +399,8 @@ relative asset paths. The skill has to say this.
 
 - `ap publish <dir|file> [--name <name>] [--ttl-days <n>]`. The name defaults
   to the directory or file base name, lowercased and sanitised. Prints the
-  URL.
+  URL. Warns on stderr about hidden files (except `.well-known`) and source
+  maps, and publishes them.
 - `ap page list`, `ap page show <name>`, `ap page rm <name>`.
 - Owner only: `ap page pin <name>`, `ap page unpin <name>`.
 - `ap artifact put <file> [<key>]`, `ap artifact get <key> [-o <file>]`,

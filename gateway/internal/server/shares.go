@@ -144,6 +144,15 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		}
 		subdomain = b
 	}
+	download := false
+	if q.Has("download") {
+		b, err := strconv.ParseBool(q.Get("download"))
+		if err != nil {
+			writeError(w, 400, "invalid_request", "download must be true or false", "")
+			return
+		}
+		download = b
+	}
 	subcommand := name == "list" || name == "revoke"
 	flags := ""
 	if q.Has("ttl_days") || (subcommand && !permanent) {
@@ -158,6 +167,9 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if subdomain {
 		flags += " --subdomain"
 	}
+	if download {
+		flags += " --download"
+	}
 	cmd := "ap share " + name + flags
 	if subcommand {
 		cmd = "ap share" + flags + " -- " + name
@@ -169,7 +181,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "storage_unavailable", "subdomain shares are not configured on this gateway (AP_SHARE_WILDCARD_DOMAIN)", "")
 		return
 	}
-	v, err := s.createShare(context.WithoutCancel(r.Context()), shareRequest{Page: name, Days: days, Slug: slug, Permanent: permanent, Subdomain: subdomain})
+	v, err := s.createShare(context.WithoutCancel(r.Context()), shareRequest{Page: name, Days: days, Slug: slug, Permanent: permanent, Subdomain: subdomain, Download: download})
 	var se storageFailure
 	var taken slugInUse
 	switch {
@@ -203,6 +215,8 @@ type shareRequest struct {
 	Permanent bool
 	// Subdomain (permanent shares only) makes the slug a host of its own.
 	Subdomain bool
+	// Download lets visitors fetch the whole page as a zip.
+	Download bool
 }
 
 // errPageBusy means something else, most likely a publish, still held the
@@ -243,7 +257,7 @@ func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share
 	var id [16]byte
 	rand.Read(id[:])
 	v := store.Share{ID: hex.EncodeToString(id[:]), Page: req.Page, Generation: p.Generation, ExpiresAt: expires,
-		Slug: req.Slug, HoldsGeneration: req.Permanent, Subdomain: req.Subdomain}
+		Slug: req.Slug, HoldsGeneration: req.Permanent, Subdomain: req.Subdomain, Download: req.Download}
 	data, _ := json.Marshal(v)
 	if req.Slug != "" {
 		return v, s.putSlugShare(ctx, v, data)

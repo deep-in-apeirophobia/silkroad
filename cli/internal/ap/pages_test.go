@@ -708,3 +708,26 @@ func TestArtifactGetStdoutClosedIsNotRetryable(t *testing.T) {
 		t.Errorf("exit %d, json %v", code, e)
 	}
 }
+
+func TestPublishWarnsAboutUnintendedFiles(t *testing.T) {
+	g := newPagesGateway(t)
+	root := t.TempDir()
+	mkfiles(t, root, map[string]string{
+		"index.html": "x", "site.map": "x", ".well-known/a": "x",
+		".git/config": "x", ".git/HEAD": "x", "api/.env": "x", "js/app.js.map": "x",
+	})
+	r := g.run(t, nil, "publish", root, "--name", "warned", "--json")
+	if r.code != ExitOK || len(g.published["warned"]) != 7 {
+		t.Fatalf("exit %d, published %v: %s", r.code, g.published["warned"], r.stderr)
+	}
+	if !strings.Contains(r.stderr, `source maps: ".git/", "api/.env", "js/app.js.map"`+"\n") {
+		t.Errorf("stderr = %q", r.stderr)
+	}
+	decodeJSON(t, r.stdout) // the warning stays out of stdout
+
+	clean := t.TempDir()
+	mkfiles(t, clean, map[string]string{"index.html": "x", ".well-known/a": "x"})
+	if r := g.run(t, nil, "publish", clean, "--name", "clean"); strings.Contains(r.stderr, "warning") {
+		t.Errorf("stderr = %q", r.stderr)
+	}
+}
