@@ -127,7 +127,7 @@ type inboxRunClaim struct {
 	Person       inboxPersonRef        `json:"person"`
 	Conversation inboxConversationView `json:"conversation"`
 	Messages     []inboxMessageView    `json:"messages"`
-	History      *[]inboxEntryView     `json:"history,omitempty"` // only without a thread
+	History      []inboxEntryView      `json:"history"`
 }
 
 func excerpt(text string, runes int) string {
@@ -160,13 +160,11 @@ func inboxClaimJSON(c *store.InboxClaim) any {
 		Conversation: inboxConversationView{ID: c.Conversation.ID, Title: c.Conversation.Title}}
 	if c.Conversation.ThreadID != "" {
 		out.Conversation.ThreadID = &c.Conversation.ThreadID
-		return out
 	}
-	hist := make([]inboxEntryView, 0, len(c.History))
+	out.History = make([]inboxEntryView, 0, len(c.History))
 	for _, e := range c.History {
-		hist = append(hist, inboxEntryView{e.Role, e.Text, rfc3339(e.At)})
+		out.History = append(out.History, inboxEntryView{e.Role, e.Text, rfc3339(e.At)})
 	}
-	out.History = &hist
 	return out
 }
 
@@ -600,18 +598,9 @@ func (s *Server) handleInboxShare(w http.ResponseWriter, r *http.Request) {
 		person, notAllowed = s.st.InboxConversationPerson, "no such conversation, or its person may not use the inbox"
 	}
 	p, err := person(ctx, conv)
-	var user store.ShareUser
-	if err == nil {
-		user, err = s.inboxUser(ctx, p)
-	}
 	var v store.Share
 	if err == nil {
-		share := shareRequest{Page: req.Page, Days: days, User: user.Label, Conversation: conv, Owner: s.cfg.InboxIdentity, Replace: req.Replace}
-		if req.App == "" {
-			v, err = s.createShare(ctx, share)
-		} else {
-			v, err = s.createUserShare(ctx, store.ShareRequest{Label: user.Label, Slug: req.App + "." + user.Label, Page: req.Page}, share)
-		}
+		v, err = s.createInboxShare(ctx, p, req.App, shareRequest{Page: req.Page, Days: days, Conversation: conv, Owner: s.cfg.InboxIdentity, Replace: req.Replace})
 	}
 	var se storageFailure
 	var refused shareRefusal
@@ -643,6 +632,26 @@ func (s *Server) handleInboxShare(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, s.shareJSON(v))
 	}
+}
+
+// createInboxShare makes a link, or with app publishes at p's own address.
+func (s *Server) createInboxShare(ctx context.Context, p store.InboxPerson, app string, req shareRequest) (store.Share, error) {
+	if app != "" {
+		user, err := s.inboxUser(ctx, p)
+		if err != nil {
+			return store.Share{}, err
+		}
+		v, err := s.createUserShare(ctx, store.ShareRequest{Label: user.Label, Slug: app + "." + user.Label, Page: req.Page}, req)
+		return v, err
+	}
+	s.shareUserMu.Lock() // so that removing p either sees the link or stops it
+	defer s.shareUserMu.Unlock()
+	user, err := s.inboxUser(ctx, p)
+	if err != nil {
+		return store.Share{}, err
+	}
+	req.User = user.Label
+	return s.createShare(ctx, req)
 }
 
 // inboxUser is the entry on the owner's list that a person publishes as: their

@@ -292,3 +292,75 @@ func TestInboxUsageLimitNotice(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Removing someone closes the inbox to them even while their pages cannot be
+// taken down, and can be repeated until they are.
+func TestInboxRemoveWithoutStorage(t *testing.T) {
+	e := newInboxEnv(t)
+	e.allow(sara, "Sara")
+	e.write(sara, "/new Notes", 0)
+	job := e.claim("run")
+	conv := job.Conversation.ID
+	e.must(200, e.publish(runnerTok, conv+"-notes", makeTarGz(t, file("index.html", "x")), ""))
+	e.must(200, e.do("POST", "/v1/inbox/conversations/"+conv+"/shares", runnerTok, map[string]any{"page": conv + "-notes"}))
+	e.fake.Close()
+	remove := func() resp { return e.do("DELETE", "/v1/share-users/telegram:1001", e.adminKey, nil) }
+	if r := remove(); r.code < 500 {
+		t.Fatal(r.raw)
+	}
+	if r := e.call(job, "complete", map[string]any{"reply": "x"}); r.code != 409 {
+		t.Fatal(r.raw)
+	}
+	if _, err := e.st.GetShareUser(t.Context(), "1001"); err != nil {
+		t.Fatal("forgotten with a link still up", err)
+	}
+	// The sweep would take the link down too.
+	if s, err := e.st.InboxSharesToRevoke(t.Context()); err != nil || len(s) != 1 {
+		t.Fatal(s, err)
+	}
+}
+
+// A Bluesky user who changes Telegram accounts keeps their apps.
+func TestInboxAppsSurviveNewAccount(t *testing.T) {
+	e := newInboxEnv(t)
+	put := func(query string) {
+		e.must(200, e.do("PUT", "/v1/share-users/bluesky:did:plc:"+bobDID+query, e.adminKey, nil))
+	}
+	put("?telegram_id=1001&name=Bob")
+	put("?name=Bobby") // a new name changes nothing else
+	if p, _ := e.st.InboxPersonByTelegram(t.Context(), sara); p.Status != store.PersonAllowed || p.Name != "Bobby" {
+		t.Fatal(p)
+	}
+	e.write(sara, "/new Notes", 0)
+	conv := e.claim("run").Conversation.ID
+	e.must(200, e.publish(runnerTok, conv+"-notes", makeTarGz(t, file("index.html", "x")), ""))
+	e.must(200, e.do("POST", "/v1/inbox/conversations/"+conv+"/shares", runnerTok, map[string]any{"page": conv + "-notes", "app": "notes"}))
+	put("?telegram_id=1002&name=Bob")
+	if s, err := e.st.InboxSharesToRevoke(t.Context()); err != nil || len(s) != 0 {
+		t.Fatal(s, err)
+	}
+	// Whose it is stays known after the conversation is gone.
+	e.clock = e.clock.Add(31 * 24 * time.Hour)
+	e.srv.SweepInbox(t.Context())
+	if s := e.shares(); len(s) != 1 || s[0]["person"] != "Bob" {
+		t.Fatal(s)
+	}
+}
+
+func TestInboxPinnedBeyondTheList(t *testing.T) {
+	e := newInboxEnv(t)
+	e.allow(sara, "Sara")
+	old, _ := e.write(sara, "Old", 0)
+	for range 11 {
+		e.clock = e.clock.Add(time.Hour)
+		e.write(sara, "/new x", 0)
+	}
+	p, _ := e.st.InboxPersonByTelegram(t.Context(), sara)
+	convs, _ := e.st.OpenInboxConversations(t.Context(), p.ID, e.clock, 100)
+	if _, err := e.st.PinInboxConversation(t.Context(), p.ID, convs[len(convs)-1].ID, e.clock.Add(-24*time.Hour)); err != nil {
+		t.Fatal(old, err)
+	}
+	if got := e.threads(sara); !strings.Contains(got, "• Old|+ New thread|Sort by topic") || strings.Count(got, "|") != 11 {
+		t.Fatal(got)
+	}
+}

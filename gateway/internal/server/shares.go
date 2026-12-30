@@ -53,7 +53,7 @@ func validSubdomain(slug string) bool {
 type shareView struct {
 	store.Share
 	URL string `json:"url,omitempty"`
-	// Conversation and Person say for whom an inbox agent made the link.
+	// Conversation is the inbox conversation it was made in, Person whose it is.
 	Conversation string `json:"conversation,omitempty"`
 	Person       string `json:"person,omitempty"`
 }
@@ -436,7 +436,7 @@ func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 	admin := identityFrom(r.Context()).IsAdmin()
 	names := map[string]string{}
 	if admin {
-		if names, err = s.st.InboxShareNames(r.Context()); err != nil {
+		if names, err = s.st.ShareNames(r.Context()); err != nil {
 			s.internalError(w, "list share owners", err)
 			return
 		}
@@ -448,7 +448,7 @@ func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 			views[i] = s.shareJSON(v)
 		}
 		if admin {
-			views[i].Conversation, views[i].Person = v.ConversationID, names[v.ConversationID]
+			views[i].Conversation, views[i].Person = v.ConversationID, names[v.ID]
 		}
 	}
 	writeJSON(w, 200, map[string]any{"shares": views})

@@ -246,9 +246,17 @@ func (s *Server) inboxDelay(ctx context.Context, personID string) string {
 }
 
 func (s *Server) inboxThreads(ctx context.Context, p store.InboxPerson) (provider.TelegramReply, error) {
-	convs, err := s.st.OpenInboxConversations(ctx, p.ID, s.now(), inboxMaxThreads)
+	convs, err := s.st.OpenInboxConversations(ctx, p.ID, s.now(), 1000)
 	if err != nil {
 		return provider.TelegramReply{}, err
+	}
+	if len(convs) > inboxMaxThreads {
+		// The latest, and the pinned one wherever it is.
+		pin := slices.IndexFunc(convs, func(c store.InboxConversation) bool { return c.ID == p.Pinned })
+		if pin >= inboxMaxThreads {
+			convs[inboxMaxThreads-1] = convs[pin]
+		}
+		convs = convs[:inboxMaxThreads]
 	}
 	if len(convs) == 0 {
 		return tgText("You have no open threads. Write something to start one."), nil

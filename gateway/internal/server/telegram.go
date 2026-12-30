@@ -453,7 +453,7 @@ func (s *Server) telegramShares(ctx context.Context, edit int64) provider.Telegr
 	slices.SortStableFunc(shares, func(a, b store.Share) int {
 		return strings.Count(a.Slug, ".") - strings.Count(b.Slug, ".")
 	})
-	names, err := s.st.InboxShareNames(ctx)
+	names, err := s.st.ShareNames(ctx)
 	if err != nil {
 		s.log.Error("telegram: list share owners", "err", err) // the list works without
 	}
@@ -477,7 +477,9 @@ func (s *Server) telegramShares(ctx context.Context, edit int64) provider.Telegr
 			until = "until " + v.ExpiresAt.UTC().Format("2006-01-02 15:04 MST")
 		}
 		if v.ConversationID != "" {
-			until += ", inbox link for " + cmp.Or(names[v.ConversationID], "someone")
+			until += ", from the inbox, for " + cmp.Or(names[v.ID], "someone")
+		} else if names[v.ID] != "" {
+			until += ", for " + names[v.ID]
 		}
 		fmt.Fprintf(&b, "\n\n%s, %s\n%s", v.Page, until, s.shareJSON(v).URL)
 		if v.Slug != "" {

@@ -187,10 +187,9 @@ func inboxMarker(jobID string) string { return "[inbox " + jobID + "]" }
 
 const (
 	// T3 refuses messages over 120000 UTF-16 units.
-	maxPrompt        = 119000
-	maxThreadHistory = 32 << 10
-	messagesBegin    = "--- messages "
-	messagesEnd      = "--- end "
+	maxPrompt     = 119000
+	messagesBegin = "--- messages "
+	messagesEnd   = "--- end "
 )
 
 // inboxPrompt is the prompt of one turn. The fences around outside text carry
@@ -245,45 +244,4 @@ func stamp(at string) string {
 		return ""
 	}
 	return " " + oneLine(at, 40)
-}
-
-// personText is the person's part of a prompt made by inboxPrompt, or all of
-// a message that is not one.
-func personText(s string) string {
-	if !strings.HasPrefix(s, "[inbox ") {
-		return s
-	}
-	// The history block comes first and may quote anything, so take the fence
-	// from the first block of either kind.
-	_, rest, ok := strings.Cut(s, "\n--- ")
-	if !ok {
-		return s
-	}
-	line, _, _ := strings.Cut(rest, "\n")
-	_, fence, _ := strings.Cut(line, " ")
-	_, rest, ok = strings.Cut(s, "\n"+messagesBegin+fence+"\n")
-	if !ok {
-		return s
-	}
-	text, _, _ := strings.Cut(rest, "\n"+messagesEnd+fence)
-	return text
-}
-
-// threadHistory turns the end of a T3 thread into history for a new one, when
-// the gateway sends none because it still knows the old thread.
-func threadHistory(s *t3Thread) []inboxHistory {
-	var out []inboxHistory
-	size := 0
-	for i := len(s.Messages) - 1; i >= 0 && len(out) < 20; i-- {
-		m := s.Messages[i]
-		if m.Role != "user" && m.Role != "assistant" {
-			continue
-		}
-		text := cutText(personText(m.Text), 4000)
-		if size += len(text); size > maxThreadHistory {
-			break
-		}
-		out = append([]inboxHistory{{Role: m.Role, Text: text}}, out...)
-	}
-	return out
 }

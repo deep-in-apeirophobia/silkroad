@@ -186,7 +186,7 @@ when there is nothing. Otherwise `200` with one job, leased for 2 minutes:
 ```
 
 `thread_id` is `null` when there is none yet or when the stored one belongs to
-another `runner`. `history` is present only then: up to 20 earlier entries and
+another `runner`. `history` is for a new thread: up to 20 earlier entries and
 32 KiB, oldest first. `person.id` is random; the runner never sees the Telegram
 ID.
 
@@ -234,8 +234,7 @@ For a `run` job:
    rewritten before every run (below), and make it a T3 project if it is new.
 2. With `thread_id`: `t3 thread send --wait`. Without one, or if T3 does not know
    it, `t3 thread start --wait`, titled `<name>: <title>`, with the history first.
-   The same if the thread is archived or waits for an answer; the runner then
-   takes the history from that thread. Record a new thread when the command
+   The same if the thread is archived or waits for an answer. Record a new thread when the command
    ends, also after a failed turn.
 3. The prompt begins with `[inbox <job id>]` and the conversation ID, then the
    messages in a block marked as text from the person.
@@ -249,8 +248,8 @@ that much later, and the waiting process holds about 150 MB. If the agent leaves
 background task behind, what it says after that task is not sent.
 
 If the job was claimed before (`attempt` over 1), the runner first looks for
-`[inbox <job id>]` in `t3 thread show`, without `thread_id` in the 5 newest
-threads of the person's project. If the message is there, it waits for that turn
+`[inbox <job id>]` in `t3 thread show`, and in the 5 newest threads of the
+person's project if there is no `thread_id` or that thread cannot be used. If the message is there, it waits for that turn
 instead of sending it again, looking every 15 to 60 seconds, since no `t3` command
 waits for a turn that is already running. Background tasks may then hold a
 finished reply back for up to 10 minutes. If that turn failed, it sends the

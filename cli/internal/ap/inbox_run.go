@@ -372,18 +372,16 @@ func (r *inboxRunner) run(ctx, jobCtx context.Context, j *inboxJob) error {
 	if err := writePersonFolder(dir, j.Person.ID, j.Person.Name); err != nil {
 		return err
 	}
-	thread, history := j.Conversation.ThreadID, j.History
+	thread := j.Conversation.ThreadID
 	if j.Job.Attempt > 1 {
-		reply, next, h, err := r.resume(ctx, jobCtx, j, dir)
+		reply, next, err := r.resume(ctx, jobCtx, j, dir)
 		if err != nil {
 			return err
 		}
 		if reply != "" {
 			return r.complete(jobCtx, j, reply)
 		}
-		if thread = next; h != nil {
-			history = h
-		}
+		thread = next
 	}
 
 	if thread != "" {
@@ -398,7 +396,7 @@ func (r *inboxRunner) run(ctx, jobCtx context.Context, j *inboxJob) error {
 			state, serr := r.t3.show(ctx, thread, 20)
 			if serr == nil && state.unusable() {
 				r.logf("job %s: thread cannot take messages, starting another", j.Job.ID)
-				err, history = errNoThread, threadHistory(state)
+				err = errNoThread
 			}
 		}
 		if !errors.Is(err, errNoThread) {
@@ -413,12 +411,12 @@ func (r *inboxRunner) run(ctx, jobCtx context.Context, j *inboxJob) error {
 			return err
 		}
 	}
-	turn, err := r.t3.start(ctx, dir, title, inboxPrompt(j, history))
+	turn, err := r.t3.start(ctx, dir, title, inboxPrompt(j, j.History))
 	if errors.Is(err, errNoProject) {
 		if err := r.t3.addProject(ctx, dir, name); err != nil {
 			return err
 		}
-		turn, err = r.t3.start(ctx, dir, title, inboxPrompt(j, history))
+		turn, err = r.t3.start(ctx, dir, title, inboxPrompt(j, j.History))
 	}
 	if turn.ThreadID != "" { // also after a failed turn, so that a retry goes on there
 		if err := r.recordThread(jobCtx, j, turn.ThreadID); err != nil {
@@ -433,46 +431,51 @@ func (r *inboxRunner) run(ctx, jobCtx context.Context, j *inboxJob) error {
 
 // resume looks for what an earlier attempt left, so that the agent does not get
 // a message twice. It returns the reply if that attempt's turn gave one.
-// Otherwise the message has to be sent (again): to thread, or with history to a
-// new one if thread is "".
-func (r *inboxRunner) resume(ctx, jobCtx context.Context, j *inboxJob, dir string) (reply, thread string, history []inboxHistory, err error) {
-	mine := byMarker(inboxMarker(j.Job.ID))
-	if thread = j.Conversation.ThreadID; thread == "" {
-		// It may have started a thread and died before the gateway heard of it.
-		if thread, err = r.t3.findThread(ctx, dir, inboxMarker(j.Job.ID)); err != nil || thread == "" {
-			return "", "", nil, err
-		}
-		if err = r.recordThread(jobCtx, j, thread); err != nil {
-			return "", "", nil, err
+// Otherwise the message has to be sent (again): to thread, or to a new one if
+// thread is "".
+func (r *inboxRunner) resume(ctx, jobCtx context.Context, j *inboxJob, dir string) (reply, thread string, err error) {
+	marker := inboxMarker(j.Job.ID)
+	mine := byMarker(marker)
+	var state *t3Thread
+	if thread = j.Conversation.ThreadID; thread != "" {
+		state, err = r.t3.show(ctx, thread, allMessages)
+		if errors.Is(err, errNoThread) {
+			thread, state = "", nil
+		} else if err != nil {
+			return "", "", err
 		}
 	}
-	state, err := r.t3.show(ctx, thread, allMessages)
-	if errors.Is(err, errNoThread) {
-		return "", "", nil, nil
-	}
-	if err != nil {
-		return "", "", nil, err
+	if state == nil || (state.unusable() && state.find(mine) < 0) {
+		// The earlier attempt may have started another thread and died before
+		// the gateway heard of it.
+		found, err := r.t3.findThread(ctx, dir, marker)
+		if err != nil || found == "" {
+			return "", "", err
+		}
+		thread = found
+		if err := r.recordThread(jobCtx, j, thread); err != nil {
+			return "", "", err
+		}
+		if state, err = r.t3.show(ctx, thread, allMessages); err != nil {
+			return "", "", err
+		}
 	}
 	if !state.unusable() && (state.find(mine) >= 0 || state.busy()) {
 		reply, err = r.t3.wait(ctx, thread, mine, r.time)
 		var te *threadError
 		if err == nil || !errors.As(err, &te) {
-			return reply, thread, nil, err
+			return reply, thread, err
 		}
 		// The message never arrived, or its turn failed and T3 has given it up.
 		r.logf("job %s: sending again: %s", j.Job.ID, logText(err))
 		if te.outcome != outcomeWaiting {
-			return "", thread, nil, nil
+			return "", thread, nil
 		}
-		if state, err = r.t3.show(ctx, thread, 20); err != nil {
-			return "", "", nil, err
-		}
+	} else if !state.unusable() {
+		return "", thread, nil
 	}
-	if state.unusable() {
-		r.logf("job %s: thread cannot take messages, starting another", j.Job.ID)
-		return "", "", threadHistory(state), nil
-	}
-	return "", thread, nil, nil
+	r.logf("job %s: thread cannot take messages, starting another", j.Job.ID)
+	return "", "", nil
 }
 
 func (r *inboxRunner) recordThread(ctx context.Context, j *inboxJob, thread string) error {

@@ -270,8 +270,8 @@ also match `ghcr.io.evil.example`), or a malformed URL or viewer name.
   leave the queue.
 - The people of the inbox and the owner's list (`share_users`) are one list, kept
   in step in the same transaction: Allow adds to both, and `ap user rm` takes
-  apps and links down, then closes the inbox. If the bucket is down the person
-  stays; repeat the command.
+  apps and links down, after closing the inbox. If the bucket is down the
+  person stays listed; repeat the command.
 - The sweep also deletes conversations, with their messages, jobs and replies,
   30 days after the last activity. It runs without S3 too. People stay on
   record, since their status keeps a refused person from asking again.
@@ -306,7 +306,7 @@ A `viewer` (an API key created with `kind: viewer`, or a name in
 `AP_VIEWER_IDENTITIES`) may call every `GET` and `HEAD` endpoint and sees
 what admin sees, including other identities' artifacts and service logs,
 and secret names but never values. The exceptions are the inbox: who uses it
-(`GET /v1/inbox/people`) and the text of its messages are the owner's only. Every other method is refused in the
+(`GET /v1/inbox/people` and `/v1/share-users`) and the text of its messages are the owner's only. Every other method is refused in the
 authentication middleware before any handler runs. Routes declare their
 access level in `server.routes()`; `viewer_test.go` fails when a route is
 added without a viewer test sample.

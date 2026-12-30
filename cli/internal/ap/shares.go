@@ -21,6 +21,7 @@ type share struct {
 	Download  bool   `json:"download"`
 	User      string `json:"user"`
 	Status    string `json:"status"` // approval_required: a user was asked
+	Person    string `json:"person"` // whose app or link it is; only the owner's key gets it
 }
 
 func (c *cmd) share(args []string) error {
@@ -211,7 +212,7 @@ func (c *cmd) shareList(args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tPAGE\tEXPIRES\tDOWNLOAD\tURL")
+	fmt.Fprintln(tw, "ID\tPAGE\tEXPIRES\tDOWNLOAD\tFOR\tURL")
 	for _, v := range links {
 		link := v.URL
 		if link == "" {
@@ -225,7 +226,8 @@ func (c *cmd) shareList(args []string) error {
 		if v.Download {
 			download = "yes"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", v.ID, v.Page, expires, download, link)
+		// People may have chosen their own name.
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", v.ID, v.Page, expires, download, orDefault(oneLine(v.Person, 64), "-"), link)
 	}
 	return tw.Flush()
 }

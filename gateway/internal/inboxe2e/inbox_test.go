@@ -523,7 +523,7 @@ func TestInbox(t *testing.T) {
 		}
 		since = owner.mark()
 		owner.say("/shares")
-		owner.expect(t, since, 20*time.Second, "inbox link for Sara", "inbox link for Omid")
+		owner.expect(t, since, 20*time.Second, "from the inbox, for Sara", "from the inbox, for Omid")
 
 		// The rules, straight at the API.
 		for _, c := range []struct {
@@ -562,7 +562,7 @@ func TestInbox(t *testing.T) {
 		since := sara.mark()
 		sara.say("/new #sara24 !app notes")
 		told := sara.expect(t, since, turn, "Published: https://notes.2002.apps.test/")
-		sara.expect(t, since, turn, "#sara24 knows")
+		sara.expect(t, since, turn, "knows #sara24", "https://notes.2002.apps.test/")
 		if n := len(owner.inbox(since)); n != 0 {
 			t.Errorf("the owner was asked about it: %+v", owner.inbox(since))
 		}

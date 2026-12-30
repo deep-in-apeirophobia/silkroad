@@ -82,7 +82,7 @@ var routeSamples = map[string][]string{
 
 // ownerOnlyReads are the GET routes a viewer may not see (docs/inbox.md):
 // who uses the inbox is not the panel's business.
-var ownerOnlyReads = map[string]bool{"GET /v1/inbox/people": true}
+var ownerOnlyReads = map[string]bool{"GET /v1/inbox/people": true, "GET /v1/share-users": true}
 
 // Bodies that admin would get accepted, so a refusal is about the caller.
 var writeBodies = map[string]string{

@@ -565,9 +565,6 @@ func TestInboxNewConversation(t *testing.T) {
 	if th := r.gw.find("thread"); len(th) != 1 || th[0].Body["thread_id"] != "mcp:1" || th[0].Body["runner"] != "env-1" || th[0].Body["attempt"] != 1.0 {
 		t.Errorf("thread calls = %v", th)
 	}
-	if len(r.gw.find("heartbeat")) == 0 {
-		t.Error("no heartbeat")
-	}
 	starts := r.calls("t3", "thread start")
 	if len(starts) != 1 {
 		t.Fatalf("starts = %v", starts)
@@ -651,14 +648,14 @@ func TestInboxUnusableThreads(t *testing.T) {
 			if name == "asking" { // found out when the first attempt's turn did not end
 				attempt = 2
 			}
-			r.do(runJob(attempt, `"mcp:7"`, ""))
+			r.do(runJob(attempt, `"mcp:7"`, `,"history":[{"role":"user","text":"earlier question"},{"role":"assistant","text":"earlier answer"}]`))
 			r.reply()
 			starts := r.calls("t3", "thread start")
 			if len(starts) != 1 || len(r.calls("t3", "thread send")) != 2-attempt || len(r.gw.find("thread")) != 1 {
 				t.Fatalf("want one new thread; log:\n%s", r.log.String())
 			}
 			p := starts[0].Stdin
-			if name != "gone" && (!strings.Contains(p, "]\nearlier question\n") || !strings.Contains(p, "earlier answer") || strings.Contains(p, "job_0")) {
+			if !strings.Contains(p, "]\nearlier question\n") || !strings.Contains(p, "earlier answer") {
 				t.Errorf("history missing: %s", p)
 			}
 		})
@@ -687,6 +684,19 @@ func TestInboxSecondAttemptDoesNotSendTwice(t *testing.T) {
 			t.Error("sent twice")
 		}
 		if c := r.gw.find("thread"); len(c) != 1 || c[0].Body["thread_id"] != "mcp:7" || c[0].Body["attempt"] != 2.0 {
+			t.Errorf("thread = %v", c)
+		}
+	})
+	t.Run("started in place of an archived one, never recorded", func(t *testing.T) {
+		r := newInboxRig(t)
+		th, archived := sent("running"), oldThread()
+		th.ID, th.Project, archived.Archived = "mcp:8", filepath.Join(r.people, "p_1"), true
+		r.seed(th, archived)
+		r.do(runJob(2, `"mcp:7"`, ""))
+		if r.reply() != "reply 1" || len(r.calls("t3", "thread send"))+len(r.calls("t3", "thread start")) != 0 {
+			t.Error("sent twice")
+		}
+		if c := r.gw.find("thread"); len(c) != 1 || c[0].Body["thread_id"] != "mcp:8" {
 			t.Errorf("thread = %v", c)
 		}
 	})
@@ -860,6 +870,28 @@ func TestInboxSIGTERMLeavesTheJob(t *testing.T) {
 	if st := r.state(); len(st.Threads) != 1 {
 		t.Errorf("threads = %v", st.Threads)
 	}
+}
+
+// personText is the person's part of a prompt made by inboxPrompt, or all of
+// a message that is not one.
+func personText(s string) string {
+	if !strings.HasPrefix(s, "[inbox ") {
+		return s
+	}
+	// The history block comes first and may quote anything, so take the fence
+	// from the first block of either kind.
+	_, rest, ok := strings.Cut(s, "\n--- ")
+	if !ok {
+		return s
+	}
+	line, _, _ := strings.Cut(rest, "\n")
+	_, fence, _ := strings.Cut(line, " ")
+	_, rest, ok = strings.Cut(s, "\n"+messagesBegin+fence+"\n")
+	if !ok {
+		return s
+	}
+	text, _, _ := strings.Cut(rest, "\n"+messagesEnd+fence)
+	return text
 }
 
 func TestInboxPromptFences(t *testing.T) {

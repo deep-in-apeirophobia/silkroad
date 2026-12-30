@@ -121,6 +121,9 @@ func (s *Server) handlePutShareUser(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "get share user", err)
 		return
 	}
+	if approver == 0 {
+		approver = old.TelegramID // a new name only
+	}
 	if old.TelegramID != approver { // before the change, so that a failure can be repeated
 		if err := s.dropInboxPerson(ctx, old); err != nil {
 			s.internalError(w, "deny the old Telegram account", err)
@@ -172,15 +175,16 @@ func (s *Server) dropInboxPerson(ctx context.Context, u store.ShareUser) error {
 	return nil
 }
 
-// handleDeleteShareUser takes the user's apps and links down, then forgets the
-// user and closes the inbox to them.
+// handleDeleteShareUser closes the inbox to the user, takes their apps and links
+// down, and then forgets them. The first comes first because it needs no
+// storage. After a failure the user is still listed: repeat the call.
 func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.pathSubject(w, r)
-	if !ok || !s.storageReady(w) {
+	if !ok {
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
-	s.shareUserMu.Lock() // no approval in between
+	s.shareUserMu.Lock() // no new app or link in between
 	defer s.shareUserMu.Unlock()
 	user, err := s.st.GetShareUser(ctx, u.label)
 	if errors.Is(err, store.ErrNotFound) {
@@ -191,20 +195,23 @@ func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "get share user", err)
 		return
 	}
+	if err := s.dropInboxPerson(ctx, user); err != nil {
+		s.internalError(w, "deny inbox person", err)
+		return
+	}
 	shares, err := s.st.UserShares(ctx, u.label)
 	if err != nil {
 		s.internalError(w, "list user shares", err)
 		return
 	}
+	if len(shares) > 0 && !s.storageReady(w) {
+		return
+	}
 	for _, v := range shares {
 		if err := s.removeShare(ctx, v); err != nil && !errors.Is(err, store.ErrNotFound) {
-			s.storageError(w, "share_delete", err) // the user stays: run it again
+			s.storageError(w, "share_delete", err)
 			return
 		}
-	}
-	if err := s.dropInboxPerson(ctx, user); err != nil { // the user stays: run it again
-		s.internalError(w, "deny inbox person", err)
-		return
 	}
 	if err := s.st.DeleteShareUser(ctx, u.label); err != nil {
 		s.internalError(w, "delete share user", err)

@@ -304,7 +304,7 @@ func (s *Server) routes() {
 	s.handle("GET", "/v1/shares", readers, s.handleListShares)
 	s.handle("DELETE", "/v1/shares/{id}", authenticated, s.handleRevokeShare)
 
-	s.handle("GET", "/v1/share-users", readers, s.handleListShareUsers)
+	s.handle("GET", "/v1/share-users", adminOnly, s.handleListShareUsers)
 	s.handle("PUT", "/v1/share-users/{subject}", adminOnly, s.handlePutShareUser)
 	s.handle("DELETE", "/v1/share-users/{subject}", adminOnly, s.handleDeleteShareUser)
 

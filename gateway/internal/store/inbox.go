@@ -732,8 +732,8 @@ type InboxClaim struct {
 	Person       InboxPerson
 	Messages     []InboxMessage // one for a route job
 	Conversation InboxConversation
-	// History is set only when the runner has no thread for the
-	// conversation, and then never nil.
+	// History is what a run job's conversation held before it, never nil. The
+	// runner needs it when it has to start another thread.
 	History    []InboxEntry
 	Candidates []InboxCandidate
 	// Reclaimed is set when an earlier attempt's lease ran out.
@@ -865,9 +865,7 @@ func fillClaim(ctx context.Context, tx *sql.Tx, c *InboxClaim, runner string, no
 	if c.Conversation.Runner != runner {
 		c.Conversation.ThreadID = "" // its T3 database is gone
 	}
-	if c.Conversation.ThreadID == "" {
-		c.History, err = jobHistory(ctx, tx, c.Job)
-	}
+	c.History, err = jobHistory(ctx, tx, c.Job)
 	return err
 }
 
@@ -1155,11 +1153,16 @@ func inboxShareAllowed(ctx context.Context, q queryer, conversation string, now 
 	return nil
 }
 
-// InboxShareNames maps the conversations that have links to their person's
-// name.
-func (s *Store) InboxShareNames(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT c.id, p.name FROM page_shares s
-		JOIN inbox_conversations c ON c.id = s.conversation_id JOIN inbox_people p ON p.id = c.person_id`)
+// ShareNames maps the ids of people's apps and links to whose they are: the name
+// the owner knows them by, or else their entry on the list. An app outlives the
+// conversation it was made in, so its address counts first.
+func (s *Store) ShareNames(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT s.id, COALESCE(q.name, p.name, u.subject, '') FROM page_shares s
+		LEFT JOIN share_users u ON u.label = s.user_label OR s.slug LIKE '%.' || u.label
+		LEFT JOIN inbox_people q ON q.telegram_id = u.telegram_id
+		LEFT JOIN inbox_conversations c ON c.id = s.conversation_id
+		LEFT JOIN inbox_people p ON p.id = c.person_id
+		WHERE s.conversation_id <> '' OR s.user_label <> '' OR s.slug LIKE '%.%'`)
 	if err != nil {
 		return nil, err
 	}
@@ -1175,10 +1178,15 @@ func (s *Store) InboxShareNames(ctx context.Context) (map[string]string, error) 
 	return out, rows.Err()
 }
 
-// InboxSharesToRevoke lists the links of people who were denied.
+// InboxSharesToRevoke lists the shares made for people who were denied. One at
+// the address of somebody still on the owner's list stays: their Telegram
+// account has only changed.
 func (s *Store) InboxSharesToRevoke(ctx context.Context) ([]Share, error) {
 	return s.queryShares(ctx, `SELECT `+shareCols+` FROM page_shares s JOIN inbox_conversations c ON c.id = s.conversation_id
-		JOIN inbox_people p ON p.id = c.person_id WHERE p.status = 'denied' ORDER BY s.id`)
+		JOIN inbox_people p ON p.id = c.person_id WHERE p.status = 'denied' AND NOT EXISTS (
+			SELECT 1 FROM share_users u LEFT JOIN inbox_people q ON q.telegram_id = u.telegram_id
+			WHERE (u.label = s.user_label OR s.slug LIKE '%.' || u.label) AND COALESCE(q.status, '') <> 'denied')
+		ORDER BY s.id`)
 }
 
 // ---- retention ----

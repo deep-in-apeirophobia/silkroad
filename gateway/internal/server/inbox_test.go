@@ -251,9 +251,9 @@ func TestInboxConversation(t *testing.T) {
 		}
 	}
 
-	// The waiting message continues in the thread, without history.
+	// The waiting message continues in the thread.
 	c2 := e.claim("run")
-	if c2.texts() != "And onions?" || c2.Conversation.ThreadID == nil || *c2.Conversation.ThreadID != "mcp:1" || strings.Contains(c2.raw, `"history"`) {
+	if c2.texts() != "And onions?" || c2.Conversation.ThreadID == nil || *c2.Conversation.ThreadID != "mcp:1" || len(c2.History) != 2 {
 		t.Fatal(c2.raw)
 	}
 	e.must(202, e.call(c2, "complete", map[string]any{"reply": "Spring."}))
@@ -533,7 +533,7 @@ func TestInboxShares(t *testing.T) {
 		t.Fatal(v.raw)
 	}
 	list := e.say("/shares")
-	if !strings.Contains(list.Text, "inbox link for Sara") || !slices.Equal(buttonData(list), []string{"R" + id}) {
+	if !strings.Contains(list.Text, "from the inbox, for Sara") || !slices.Equal(buttonData(list), []string{"R" + id}) {
 		t.Fatal(list)
 	}
 	e.press("R"+id, list.Text)
