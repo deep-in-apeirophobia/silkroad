@@ -113,6 +113,15 @@ func (s *Server) handlePutShareUser(w http.ResponseWriter, r *http.Request) {
 		}
 		approver = a.telegramID
 	}
+	if old, err := s.st.GetShareUser(r.Context(), u.label); err == nil {
+		if err := s.forgetChats(r.Context(), old, approver); err != nil {
+			s.internalError(w, "delete chats", err)
+			return
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		s.internalError(w, "get share user", err)
+		return
+	}
 	v := store.ShareUser{Label: u.label, Subject: u.subject, TelegramID: approver, CreatedAt: s.now()}
 	if err := s.st.PutShareUser(r.Context(), v); err != nil {
 		s.internalError(w, "save share user", err)
@@ -120,6 +129,19 @@ func (s *Server) handlePutShareUser(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("share user saved", "user", u.subject, "telegram_id", approver)
 	writeJSON(w, 200, v)
+}
+
+// forgetChats deletes the chats of a user who is leaving, or whose Telegram
+// account becomes next, unless they are also registered in another way.
+func (s *Server) forgetChats(ctx context.Context, u store.ShareUser, next int64) error {
+	if u.TelegramID == 0 || u.TelegramID == next {
+		return nil
+	}
+	same, err := s.st.ShareUsers(ctx, u.TelegramID)
+	if err != nil || len(same) > 1 {
+		return err
+	}
+	return s.st.DeleteChats(ctx, u.TelegramID)
 }
 
 // handleDeleteShareUser takes the user's apps down, then forgets the user.
@@ -151,16 +173,13 @@ func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := s.forgetChats(ctx, user, 0); err != nil { // the user stays: run it again
+		s.internalError(w, "delete chats", err)
+		return
+	}
 	if err := s.st.DeleteShareUser(ctx, u.label); err != nil {
 		s.internalError(w, "delete share user", err)
 		return
-	}
-	// Their chats too, unless the same person is registered in another way.
-	if left, err := s.st.ShareUsers(ctx, user.TelegramID); err == nil && user.TelegramID != 0 && len(left) == 0 {
-		if err := s.st.DeleteChats(ctx, user.TelegramID); err != nil {
-			s.internalError(w, "delete chats", err)
-			return
-		}
 	}
 	s.log.Info("share user removed", "user", u.subject, "shares_revoked", len(shares))
 	w.WriteHeader(http.StatusNoContent)
@@ -169,42 +188,43 @@ func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 // ---- requests ----
 
 // handleUserShareRequest answers a share request for a user, unless the owner
-// has to decide or is asking: then done is false and the caller goes on. With
-// publish it goes on without the owner: the agent is answering that user right
-// now and wants an app at the user's own address (chatMayPublish).
-func (s *Server) handleUserShareRequest(w http.ResponseWriter, r *http.Request, page, app string, days int, u shareSubject) (done, publish bool) {
+// has to decide or is asking: then done is false and the caller goes on. If
+// publish is set, it goes on without the owner, with that generation only: the
+// agent is answering that user right now and wants an app at the user's own
+// address (chatMayPublish).
+func (s *Server) handleUserShareRequest(w http.ResponseWriter, r *http.Request, page, app string, days int, u shareSubject) (done bool, publish string) {
 	ctx := r.Context()
 	id := identityFrom(ctx)
 	if !id.IsAdmin() && !slices.Contains(s.cfg.ShareRequesters, id.Name) {
-		return false, false
+		return false, ""
 	}
 	if !s.sharingReady(w) {
-		return true, false
+		return true, ""
 	}
 	if app != "" && s.cfg.ShareWildcardDomain == "" {
 		writeError(w, 400, "storage_unavailable", "subdomain shares are not configured on this gateway (AP_SHARE_WILDCARD_DOMAIN)", "")
-		return true, false
+		return true, ""
 	}
 	user, err := s.st.GetShareUser(ctx, u.label)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, 403, "forbidden", fmt.Sprintf("%s is not a registered user; the owner adds one with `ap user add`", u.subject), "")
-		return true, false
+		return true, ""
 	}
 	if err != nil {
 		s.internalError(w, "get share user", err)
-		return true, false
+		return true, ""
 	}
 	if id.IsAdmin() {
-		return false, false
+		return false, ""
 	}
 	// Only the caller's own pages: the user must not be used to publish
 	// something of another identity, which only the owner may share.
 	p, ok := s.visiblePage(w, r, page)
 	if !ok {
-		return true, false
+		return true, ""
 	}
 	if user.TelegramID == 0 || s.cfg.TelegramOwner == 0 {
-		return false, false
+		return false, ""
 	}
 	now := s.now()
 	q := store.ShareRequest{Label: u.label, Page: page, Generation: p.Generation, Days: days, Identity: id.Name, CreatedAt: now}
@@ -213,27 +233,31 @@ func (s *Server) handleUserShareRequest(w http.ResponseWriter, r *http.Request, 
 	}
 	if old, err := s.st.ShareBySlug(ctx, q.Slug); app != "" && err == nil && old.Page != page {
 		writeError(w, 409, "conflict", fmt.Sprintf("%s already shows page %q; the user can remove it with /apps in the bot", s.shareJSON(old).URL, old.Page), "")
-		return true, false
+		return true, ""
 	}
-	if q.Slug != "" && s.chatMayPublish(ctx, user, r.URL.Query().Get("chat_key")) {
-		return false, true
+	if q.Slug != "" && s.chatMayPublish(ctx, user, r.Header.Get("X-AP-Chat-Key")) {
+		if prefix := chatPagePrefix(strconv.FormatInt(user.TelegramID, 10)); !strings.HasPrefix(page, prefix) {
+			writeError(w, 400, "invalid_request", fmt.Sprintf("publish the page under a name that starts with %s, because page names are shared with other people's agents", prefix), "")
+			return true, ""
+		}
+		return false, p.Generation
 	}
 	req, err := s.st.OpenShareRequest(ctx, q, now.Add(-shareRequestTTL))
 	if errors.Is(err, store.ErrNotFound) {
 		req, ok = s.askUser(w, r, q, user)
 		if !ok {
-			return true, false
+			return true, ""
 		}
 	} else if err != nil {
 		s.internalError(w, "get share request", err)
-		return true, false
+		return true, ""
 	}
 	out := map[string]any{"status": "approval_required", "user": u.subject, "expires_at": rfc3339(req.CreatedAt.Add(shareRequestTTL))}
 	if q.Slug != "" { // a link has no address before it exists
 		out["url"] = s.hostURL(q.Slug)
 	}
 	writeJSON(w, http.StatusAccepted, out)
-	return true, false
+	return true, ""
 }
 
 func (s *Server) askUser(w http.ResponseWriter, r *http.Request, q store.ShareRequest, user store.ShareUser) (store.ShareRequest, bool) {
@@ -417,8 +441,7 @@ func privateChat(user int64, chat provider.TelegramChat) bool {
 // owner who is one too keeps their own commands.
 func (s *Server) handleUserMessage(ctx context.Context, bot TelegramBot, m *provider.TelegramMessage) bool {
 	owner := s.fromTelegramOwner(m.From.ID, m.Chat)
-	cmd, _, _ := strings.Cut(strings.TrimSpace(m.Text), " ")
-	cmd, _, _ = strings.Cut(cmd, "@")
+	cmd, _ := botCommand(m.Text)
 	if !privateChat(m.From.ID, m.Chat) || (owner && (m.Text == "" ||
 		strings.HasPrefix(cmd, "/") && !slices.Contains([]string{"/apps", "/new", "/threads", "/rename"}, cmd))) {
 		return false
@@ -430,7 +453,9 @@ func (s *Server) handleUserMessage(ctx context.Context, bot TelegramBot, m *prov
 	if len(users) == 0 {
 		return false
 	}
-	if s.now().Sub(time.Unix(m.Date, 0)) > telegramMaxCommandAge {
+	// What someone wrote to an agent during an outage is still wanted.
+	chat := s.chatConfigured() && (cmd == "/new" || !strings.HasPrefix(cmd, "/"))
+	if !chat && s.now().Sub(time.Unix(m.Date, 0)) > telegramMaxCommandAge {
 		s.mTelegramCommands.Inc("stale")
 		return true
 	}
@@ -450,7 +475,7 @@ func (s *Server) handleUserMessage(ctx context.Context, bot TelegramBot, m *prov
 			}
 			cancel()
 		}
-		if r = s.chatMessage(ctx, m.From.ID, m.Text); r.Text == "" {
+		if r = s.chatMessage(ctx, m.From.ID, m.MessageID, m.Text); r.Text == "" {
 			return true
 		}
 	}

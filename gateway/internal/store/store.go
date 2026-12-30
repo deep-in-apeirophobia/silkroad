@@ -204,13 +204,16 @@ var migrations = []string{
 	CREATE TABLE chat_messages (
 		id          INTEGER PRIMARY KEY AUTOINCREMENT,
 		telegram_id INTEGER NOT NULL,
+		update_id   INTEGER NOT NULL,
 		thread      INTEGER NOT NULL,
+		sent_parts  INTEGER NOT NULL DEFAULT 0,
 		text        TEXT NOT NULL,
 		state       TEXT NOT NULL,
 		instance    TEXT NOT NULL,
 		started_at  INTEGER NOT NULL,
 		created_at  INTEGER NOT NULL
 	);
+	CREATE UNIQUE INDEX chat_messages_update ON chat_messages (telegram_id, update_id);
 	CREATE INDEX chat_messages_state ON chat_messages (state, id);`,
 }
 

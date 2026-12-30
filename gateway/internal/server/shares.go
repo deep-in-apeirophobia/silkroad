@@ -180,14 +180,14 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if subcommand {
 		cmd = "ap share" + flags + " -- " + name
 	}
-	mayPublish := false // an agent, without the owner or an approval
+	mayPublish := "" // the generation an agent may publish without the owner or an approval
 	if user.label != "" {
 		var done bool
 		if done, mayPublish = s.handleUserShareRequest(w, r, name, slug, days, user); done {
 			return
 		}
 	}
-	if (!mayPublish && !s.shareAdmin(w, r, cmd)) || !s.sharingReady(w) {
+	if (mayPublish == "" && !s.shareAdmin(w, r, cmd)) || !s.sharingReady(w) {
 		return
 	}
 	if subdomain && s.cfg.ShareWildcardDomain == "" {
@@ -198,7 +198,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	var v store.Share
 	var err error
 	if user.label != "" {
-		q := store.ShareRequest{Label: user.label, Page: name, Days: days}
+		q := store.ShareRequest{Label: user.label, Page: name, Generation: mayPublish, Days: days}
 		if subdomain {
 			q.Slug, q.Days = slug+"."+user.label, 0
 		}
@@ -221,7 +221,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.internalError(w, "create share", err)
 	default:
-		if mayPublish {
+		if mayPublish != "" {
 			if u, err := s.st.GetShareUser(r.Context(), user.label); err == nil {
 				s.chatPublished(context.WithoutCancel(r.Context()), u, v)
 			}

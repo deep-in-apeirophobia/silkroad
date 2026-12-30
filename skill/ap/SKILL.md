@@ -107,7 +107,8 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   the bot has asked that person in Telegram. Tell them to press Approve
   there. They cannot open the tailnet page, so describe what you made. An app's
   address contains their user id. If you are answering that person's
-  Telegram message, run it in their project folder: an app is then public at once
+  Telegram message, run it in their project folder, with a page name
+  that starts with `telegram-<their id>-`: an app is then public at once
   and it exits 0; the bot tells them. Do not publish the
   page again before they answer, or the approval is refused. Run it again to
   update the app after a republish. Such an app does not expire and keeps the

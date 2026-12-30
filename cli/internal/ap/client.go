@@ -32,6 +32,8 @@ func (e *APIError) Error() string {
 type Client struct {
 	cfg  *Config
 	http *http.Client
+	// chatKey goes in a header: errors quote the URL.
+	chatKey string
 	// stream is used for uploads and downloads, which may take longer than
 	// any fixed overall timeout. It still bounds the wait for response headers.
 	stream *http.Client
@@ -95,6 +97,9 @@ func (c *Client) Do(method, path string, in any) ([]byte, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
 	req.Header.Set("Accept", "application/json")
+	if c.chatKey != "" {
+		req.Header.Set("X-AP-Chat-Key", c.chatKey)
+	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

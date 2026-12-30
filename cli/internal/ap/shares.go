@@ -78,11 +78,6 @@ func (c *cmd) share(args []string) error {
 			return usagef("invalid user %q: %s", *user, shareUserUsage)
 		}
 		path += "&user=" + *user
-		// In the project of a person who is being answered in the Telegram
-		// chat, their app needs no approval.
-		if key := chatKeyHere(c.getenv); key != "" {
-			path += "&chat_key=" + key
-		}
 		if *slug != "" {
 			wantSlug += "." + m[1] + m[2]
 		}
@@ -90,6 +85,11 @@ func (c *cmd) share(args []string) error {
 	cl, err := c.client()
 	if err != nil {
 		return err
+	}
+	if *user != "" {
+		// In the project of a person who is being answered in the Telegram
+		// chat, their app needs no approval.
+		cl.chatKey = chatKeyHere(c.getenv)
 	}
 	var v share
 	data, err := cl.DoJSON(http.MethodPost, path, nil, &v)

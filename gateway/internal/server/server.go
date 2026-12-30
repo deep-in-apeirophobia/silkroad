@@ -108,6 +108,7 @@ type Server struct {
 	tgAsked    map[int64]time.Time // lists turned into questions, by message id
 
 	shareUserMu  sync.Mutex // users' shares: quotas and the certificate
+	chatLocks    keyedLocks // answers being delivered, by message id
 	chatMu       sync.Mutex
 	chatLastPoll time.Time
 	chatNew      chan struct{} // a message may be waiting

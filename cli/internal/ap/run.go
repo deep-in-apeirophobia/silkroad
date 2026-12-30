@@ -102,7 +102,7 @@ Owner commands (admin key required):
                                    environment may run it: the user is asked in Telegram
   ap user add <user> [--telegram ID]
                                    let telegram:<id> or bluesky:did:plc:<id> have apps;
-                                   --telegram: who approves for a Bluesky user
+                                   --telegram: the same person's Telegram account
   ap user list
   ap user rm <user>                remove a user and take their apps down
   ap share list [<page>]           list active links and IDs

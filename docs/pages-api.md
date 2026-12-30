@@ -221,9 +221,9 @@ user. The user confirms it from their own Telegram account.
 
 - `PUT /v1/share-users/{subject}?telegram_id=N` (`admin`): `200` with
   `{"label", "subject", "telegram_id", "created_at"}`. The subject is
-  `telegram:<id>` or `bluesky:did:plc:<id>`. `telegram_id` says who approves for
-  a Bluesky user; a Telegram user approves for themselves. Repeating the call
-  changes the approver.
+  `telegram:<id>` or `bluesky:did:plc:<id>`. `telegram_id` is the same
+  person's Telegram account, for a Bluesky user. Repeating the call changes it, and
+  the old account's chats are deleted.
 - `GET /v1/share-users` (`admin`, `viewer`): `{"users": [...]}`.
 - `DELETE /v1/share-users/{subject}` (`admin`): `204` after revoking all the
   user's shares. If storage fails the user stays; repeat the call.
@@ -241,7 +241,7 @@ user. The user confirms it from their own Telegram account.
     requests to a user in an hour. `502 delivery_failed` if the bot cannot
     write to them: they have to press Start in it once.
   - The same, for an app of a person who is being answered in the chat, with
-    their key (`&chat_key=...`, which `ap` adds in their project): `200`, without
+    their key (header `X-AP-Chat-Key`, which `ap` adds in their project): `200`, without
     asking (`docs/gateway-api.md`, "Chat").
   - Anyone else, or a Bluesky user without `telegram_id`: `403 grant_required`
     with an `owner_command`, like every other share.

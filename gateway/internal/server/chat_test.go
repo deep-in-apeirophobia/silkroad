@@ -1,8 +1,11 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -10,12 +13,15 @@ import (
 	"agent-platform/gateway/internal/provider"
 )
 
-type chatEnv struct{ *userEnv }
+type chatEnv struct {
+	*userEnv
+	sent int64
+}
 
 const chatInstance = "00000000000000000000000000000001"
 
 func newChatEnv(t *testing.T) *chatEnv {
-	e := &chatEnv{newUserEnv(t)}
+	e := &chatEnv{userEnv: newUserEnv(t)}
 	e.srv.cfg.ChatIdentity = "sa:agents-untrusted:agent"
 	e.srv.chatWait = time.Millisecond
 	e.poll(chatInstance) // the bridge is there
@@ -29,7 +35,10 @@ func (e *chatEnv) poll(instance string) resp {
 // write sends text as from and returns the bot's own reply, if any.
 func (e *chatEnv) write(from int64, text string) string {
 	before := len(e.bot.all())
-	e.srv.handleTelegramUpdate(e.t.Context(), e.bot, tgMessage(text, from, from, "private", e.clock))
+	u := tgMessage(text, from, from, "private", e.clock)
+	e.sent++
+	u.Message.MessageID = e.sent
+	e.srv.handleTelegramUpdate(e.t.Context(), e.bot, u)
 	if got := e.bot.all(); len(got) > before {
 		if got[before].ChatID != from {
 			e.t.Fatal(got[before])
@@ -37,6 +46,18 @@ func (e *chatEnv) write(from int64, text string) string {
 		return got[before].Text
 	}
 	return ""
+}
+
+// share posts as the agent with a chat key.
+func (e *chatEnv) share(path, key string) resp {
+	r := httptest.NewRequest("POST", path, nil)
+	r.Header.Set("Authorization", "Bearer "+e.agent)
+	r.Header.Set("X-AP-Chat-Key", key)
+	w := httptest.NewRecorder()
+	e.srv.ServeHTTP(w, r)
+	out := resp{code: w.Code, raw: w.Body.String()}
+	json.Unmarshal(w.Body.Bytes(), &out.body)
+	return out
 }
 
 func (e *chatEnv) job() (id, thread, text string) {
@@ -138,8 +159,9 @@ func TestChatPublish(t *testing.T) {
 	r := e.poll(chatInstance)
 	id, key := fmt.Sprint(r.body["id"]), r.str("key")
 	ask := func(key, user string) resp {
-		return e.do("POST", "/v1/pages/site/shares?permanent=true&subdomain=true&slug=test&user="+user+"&chat_key="+key, e.agent, nil)
+		return e.share("/v1/pages/telegram-1234567-notes/shares?permanent=true&subdomain=true&slug=test&user="+user, key)
 	}
+	e.publish(e.agent, "telegram-1234567-notes", e.site, "")
 	before := len(e.tg.messages())
 	// Not without the key, nor with another person's.
 	for _, k := range []string{"", e.srv.chatKey(888)} {
@@ -152,11 +174,15 @@ func TestChatPublish(t *testing.T) {
 		t.Fatal(r.raw)
 	}
 	// A link still needs approval.
-	if r := e.do("POST", "/v1/pages/site/shares?user=telegram:1234567&chat_key="+key, e.agent, nil); r.code != 202 {
+	if r := e.share("/v1/pages/telegram-1234567-notes/shares?user=telegram:1234567", key); r.code != 202 {
 		t.Fatal(r.raw)
 	}
 	if e.live(aliceApp) || len(e.tg.messages()) != before+3 {
 		t.Fatal(e.tg.messages()[before:])
+	}
+	// Not a page whose name another person's agent could use too.
+	if r := e.share("/v1/pages/site/shares?permanent=true&subdomain=true&slug=test&user=telegram:1234567", key); r.code != 400 || !strings.Contains(r.raw, "telegram-1234567-") {
+		t.Fatal(r.raw)
 	}
 	// Under their own: at once, and they are told, with a way back.
 	r = ask(key, "telegram:1234567")
@@ -175,12 +201,12 @@ func TestChatPublish(t *testing.T) {
 	// Only its own pages, still.
 	main := e.identity("builder", "agent")
 	e.publish(main, "private", e.site, "")
-	if r := e.do("POST", "/v1/pages/private/shares?permanent=true&subdomain=true&slug=x&user=telegram:1234567&chat_key="+key, e.agent, nil); r.code != 404 {
+	if r := e.share("/v1/pages/private/shares?permanent=true&subdomain=true&slug=x&user=telegram:1234567", key); r.code != 404 {
 		t.Fatal(r.raw)
 	}
 	// Once the answer is given the right is gone.
 	e.answer(id, "Done.")
-	e.publish(e.agent, "site", e.site, "")
+	e.publish(e.agent, "telegram-1234567-notes", e.site, "")
 	if r := ask(key, "telegram:1234567"); r.code != 202 || e.live(aliceApp) {
 		t.Fatal(r.raw)
 	}
@@ -298,5 +324,107 @@ func TestSplitMessage(t *testing.T) {
 	got = splitMessage(strings.Repeat("😀", 20000))
 	if len(got) != maxChatParts || !strings.HasSuffix(got[4], "(the rest was cut)") || strings.ContainsRune(got[0], '�') {
 		t.Fatal(len(got))
+	}
+}
+
+func TestChatDelivery(t *testing.T) {
+	e := newChatEnv(t)
+	e.write(alice, "write a lot")
+	id, _, _ := e.job()
+	long := strings.Repeat("a", 3900) + strings.Repeat("b", 3900) + "c"
+	done := func() resp {
+		return e.do("POST", "/v1/chat/"+id+"/done", e.agent, map[string]string{"text": long, "thread": "mcp:one"})
+	}
+	before := len(e.tg.messages())
+	// The second part fails: the next call goes on from there.
+	n := 0
+	e.tg.onSend = func(context.Context) {
+		if n++; n == 2 {
+			e.tg.mu.Lock()
+			e.tg.fail = []error{errors.New("HTTP 429")}
+			e.tg.mu.Unlock()
+		}
+	}
+	if r := done(); r.code != 502 {
+		t.Fatal(r.raw)
+	}
+	// Not two deliveries at once.
+	unlock := e.srv.chatLocks.lock(id)
+	if r := done(); r.code != 502 {
+		t.Fatal(r.raw)
+	}
+	unlock()
+	if r := done(); r.code != 204 {
+		t.Fatal(r.raw)
+	}
+	got := ""
+	for _, m := range e.tg.messages()[before:] {
+		got += m.Body[:1]
+	}
+	if got != "abc" {
+		t.Fatal(got)
+	}
+	// Lost memory is mentioned even if the first try failed.
+	e.write(alice, "more")
+	id, _, _ = e.job()
+	long = "fine"
+	e.tg.fail = []error{errors.New("timeout")}
+	again := func() resp {
+		return e.do("POST", "/v1/chat/"+id+"/done", e.agent, map[string]string{"text": long, "thread": "mcp:two"})
+	}
+	if r := again(); r.code != 502 {
+		t.Fatal(r.raw)
+	}
+	if r := again(); r.code != 204 {
+		t.Fatal(r.raw)
+	}
+	if msgs := e.tg.messages(); !strings.Contains(msgs[len(msgs)-1].Body, "was cleared") {
+		t.Fatal(msgs[len(msgs)-1])
+	}
+}
+
+func TestChatQueueing(t *testing.T) {
+	e := newChatEnv(t)
+	if got := e.write(alice, "/new\nBuild me an app"); !strings.Contains(got, "“Build me an app”") {
+		t.Fatal(got)
+	}
+	r := e.poll(chatInstance)
+	key := r.str("key")
+	// Telegram repeats an update the gateway did not confirm.
+	e.sent--
+	if got := e.write(alice, "/new\nBuild me an app"); got != "" {
+		t.Fatal(got)
+	}
+	if threads, _ := e.st.ChatThreads(t.Context(), alice, 9); len(threads) != 1 {
+		t.Fatal(threads)
+	}
+	// Busy is not offline.
+	e.clock = e.clock.Add(chatOffline + time.Second)
+	if got := e.write(alice, "/new another"); !strings.Contains(got, "busy") {
+		t.Fatal(got)
+	}
+	// An answer nobody finishes gives no lasting right to publish.
+	u, _ := e.st.GetShareUser(t.Context(), "1234567")
+	if !e.srv.chatMayPublish(t.Context(), u, key) {
+		t.Fatal("not while answering")
+	}
+	e.clock = e.clock.Add(chatRunLimit)
+	if e.srv.chatMayPublish(t.Context(), u, key) {
+		t.Fatal("still allowed")
+	}
+	// Written during an outage: still queued.
+	m := tgMessage("from yesterday", alice, alice, "private", e.clock.Add(-20*time.Hour))
+	m.Message.MessageID = 999
+	e.srv.handleTelegramUpdate(t.Context(), e.bot, m)
+	if known, _ := e.st.ChatMessageKnown(t.Context(), alice, 999); !known {
+		t.Fatal("dropped")
+	}
+	// Another Telegram account for a Bluesky user: the old one's chats go.
+	bob := "/v1/share-users/bluesky:did:plc:" + bobDID + "?telegram_id="
+	e.do("PUT", bob+"888", e.adminKey, nil)
+	e.write(888, "hi")
+	e.do("PUT", bob+"889", e.adminKey, nil)
+	if threads, _ := e.st.ChatThreads(t.Context(), 888, 9); len(threads) != 0 {
+		t.Fatal(threads)
 	}
 }

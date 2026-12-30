@@ -212,7 +212,7 @@ chat-bridge`. It fetches what registered users write to the Telegram bot from th
 gateway (`docs/gateway-api.md`, "Chat") and answers with the `t3` CLI:
 
 - Each person has a T3 project, `/data/repos/telegram-<id>`. Each of their chat
-  threads is a T3 thread in it, titled `Telegram: ...`, which the owner can open
+  threads is a T3 thread in it, titled `Telegram #<n>: ...`, which the owner can open
   in T3 like any other.
 - A message becomes one `t3 thread start` or `t3 thread send` with `--wait
   --json`, which prints the run's status and reply when it has ended. The bridge
@@ -223,8 +223,11 @@ gateway (`docs/gateway-api.md`, "Chat") and answers with the `t3` CLI:
   starts a new one, and the person is told that the agent's memory was cleared.
 - Nothing connects into the pod: the bridge only calls the gateway and T3 on
   loopback.
-- At most two answers run at once, and an answer may take 30 minutes. After that
-  the person is told so, and the agent goes on.
+- One message is answered at a time (`AGENT_CHAT_WORKERS`), for at most 30
+  minutes. After that the person is told so and the agent goes on, beside the next
+  answer; what it publishes then needs approval again.
+- The bridge takes messages only while T3 is up, and delivers an answer until the
+  gateway accepts it or has given up on the message.
 - The person's key, which lets their agents publish without approval, is in
   `$HOME/.local/state/ap-chat/telegram-<id>`. `ap share --user` sends it when it
   runs inside that person's project. It is not in the project, because agents

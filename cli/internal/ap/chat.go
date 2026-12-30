@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -26,8 +27,9 @@ import (
 // agent's last message. agent-env/entrypoint.sh starts it.
 
 type chatBridge struct {
-	cl       *Client
-	dir      string // each person gets the project <dir>/telegram-<id>
+	client   func() (*Client, error) // a new one each time: the ServiceAccount token rotates
+	ready    func() error            // whether T3 is up
+	dir      string                  // each person gets the project <dir>/telegram-<id>
 	home     string
 	instance string
 	logf     func(string, ...any)
@@ -39,6 +41,7 @@ type chatBridge struct {
 type chatJob struct {
 	ID         int64  `json:"id"`
 	TelegramID int64  `json:"telegram_id"`
+	Chat       int64  `json:"chat"`
 	Title      string `json:"title"`
 	Thread     string `json:"thread"`
 	Intro      string `json:"intro"`
@@ -47,9 +50,13 @@ type chatJob struct {
 }
 
 func (c *cmd) chatBridge(args []string) error {
+	port := c.getenv("T3_PORT")
+	if port == "" {
+		port = "3773"
+	}
 	fs := c.flags("chat-bridge")
 	dir := fs.String("dir", "/data/repos", "")
-	workers := fs.Int("workers", 2, "")
+	workers := fs.Int("workers", 1, "")
 	pos, err := c.parse(fs, args)
 	if err != nil {
 		return err
@@ -62,7 +69,7 @@ func (c *cmd) chatBridge(args []string) error {
 	}
 	var id [16]byte
 	rand.Read(id[:])
-	b := chatBridge{dir: *dir, home: c.getenv("HOME"), instance: hex.EncodeToString(id[:]), limit: 30 * time.Minute, pause: 10 * time.Second,
+	b := chatBridge{client: c.client, ready: func() error { return t3Ready(port) }, dir: *dir, home: c.getenv("HOME"), instance: hex.EncodeToString(id[:]), limit: 30 * time.Minute, pause: 10 * time.Second,
 		logf: func(f string, a ...any) { fmt.Fprintf(c.stderr, "chat-bridge: "+f+"\n", a...) }}
 	b.logf("started, %d at a time", *workers)
 	var wg sync.WaitGroup
@@ -71,7 +78,7 @@ func (c *cmd) chatBridge(args []string) error {
 		go func() {
 			defer wg.Done()
 			for {
-				if err := b.next(c); err != nil {
+				if err := b.step(); err != nil {
 					b.logf("%v", err)
 					time.Sleep(b.pause)
 				}
@@ -82,19 +89,34 @@ func (c *cmd) chatBridge(args []string) error {
 	return nil
 }
 
-func (b chatBridge) next(c *cmd) error {
-	// A new client each time, because the ServiceAccount token rotates.
-	cl, err := c.client()
+// t3Ready keeps the bridge from taking messages while T3 starts or stops.
+func t3Ready(port string) error {
+	cl := http.Client{Timeout: 3 * time.Second}
+	resp, err := cl.Get("http://127.0.0.1:" + port + "/.well-known/t3/environment")
 	if err != nil {
-		return err
+		return errors.New("T3 is not up")
 	}
-	b.cl = cl
-	return b.step()
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("T3 answers HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (b *chatBridge) call(path string, in any) ([]byte, error) {
+	cl, err := b.client()
+	if err != nil {
+		return nil, err
+	}
+	return cl.Do(http.MethodPost, path, in)
 }
 
 // step answers one message, or returns after a poll that found none.
 func (b *chatBridge) step() error {
-	data, err := b.cl.Do(http.MethodPost, "/v1/chat/next", map[string]string{"instance": b.instance})
+	if err := b.ready(); err != nil {
+		return err
+	}
+	data, err := b.call("/v1/chat/next", map[string]string{"instance": b.instance})
 	if err != nil {
 		return err
 	}
@@ -110,22 +132,31 @@ func (b *chatBridge) step() error {
 		// Details stay in this log: they can hold paths and settings.
 		b.logf("message %d: %v", j.ID, err)
 		var limit errChatLimit
-		if errors.As(err, &limit) {
-			answer = "This is taking longer than " + b.limit.String() + ". The agent goes on; ask in this thread later how it went."
-		} else {
+		switch {
+		case errors.As(err, &limit):
+			answer = fmt.Sprintf("This is taking longer than %d minutes. The agent goes on; ask in this thread later how it went.", int(b.limit.Minutes()))
+		case usageLimit.MatchString(err.Error()):
+			answer = "The agent has reached its usage limit. Try again later."
+		default:
 			answer = "The agent could not answer. Try again, or start a new thread with /new."
 		}
 	}
-	path := "/v1/chat/" + strconv.FormatInt(j.ID, 10)
-	for try := 0; ; try++ {
-		_, err = b.cl.Do(http.MethodPost, path+"/done", map[string]string{"text": answer, "thread": thread})
+	// Until it is delivered. The gateway answers 404 once it has given up on
+	// the message; anything else can pass: a deploy, a rotated token, Telegram.
+	path := "/v1/chat/" + strconv.FormatInt(j.ID, 10) + "/done"
+	for {
+		_, err = b.call(path, map[string]string{"text": answer, "thread": thread})
 		var ae *APIError
-		if err == nil || try == 5 || (errors.As(err, &ae) && ae.Status < 500) {
+		if err == nil || (errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusBadRequest)) {
 			return err
 		}
+		b.logf("deliver message %d: %v", j.ID, err)
 		time.Sleep(b.pause)
 	}
 }
+
+// usageLimit matches what providers say when a quota or a balance is used up.
+var usageLimit = regexp.MustCompile(`(?i)(usage|rate|spend\w*|hour|weekly) limit|credit balance|quota`)
 
 type errChatLimit struct{ error }
 
@@ -146,7 +177,8 @@ func (b *chatBridge) t3(stdin string, limit time.Duration, args ...string) ([]by
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "t3", args...)
-	cmd.WaitDelay = 5 * time.Second
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) } // it closes its session
+	cmd.WaitDelay = 10 * time.Second
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -156,7 +188,8 @@ func (b *chatBridge) t3(stdin string, limit time.Duration, args ...string) ([]by
 	}
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
-		if strings.Contains(msg, "was not found") || strings.Contains(msg, "no longer available") {
+		// Not any "was not found": the message would be sent a second time.
+		if thread := args[len(args)-2]; args[1] == "send" && (strings.Contains(msg, "Thread "+thread+" was not found") || strings.Contains(msg, "Thread "+thread+" is no longer available")) {
 			return nil, errT3Gone
 		}
 		err = fmt.Errorf("t3 %s: %w: %.300s", strings.Join(args[:2], " "), err, msg)
@@ -229,7 +262,7 @@ func (b *chatBridge) start(j chatJob) (t3Run, error) {
 	if statErr != nil {
 		add()
 	}
-	title := "Telegram: " + j.Title
+	title := fmt.Sprintf("Telegram #%d: %s", j.Chat, j.Title)
 	start := func() (t3Run, error) {
 		return b.ask(j.Intro+j.Text, "start", "--title="+title, "--", project, "-")
 	}

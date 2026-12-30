@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 
 	"agent-platform/gateway/internal/provider"
@@ -27,14 +29,19 @@ const (
 	chatPollWait = 20 * time.Second // under the CLI's 30 s timeout
 	// chatRunLimit is a little over what the bridge allows one answer.
 	chatRunLimit = 35 * time.Minute
-	// chatOffline is how long without a poll means that nobody will answer.
+	// A free bridge polls all the time. chatBusy without a poll means that all
+	// of it is answering, and chatOffline with nothing running that it is gone.
+	chatBusy    = 30 * time.Second
 	chatOffline = 2 * time.Minute
+	// chatDeliver bounds one delivery, under the CLI's timeout. The next call
+	// goes on where it stopped.
+	chatDeliver = 25 * time.Second
 
 	maxChatDaily   = 50 // messages a person can send in 24 hours
 	maxChatWaiting = 5  // of them unanswered at once
 	maxChatTitle   = 40 // characters
 	// A long answer comes in parts of at most this many UTF-16 units, under
-	// Telegram's 4096, and at most this many parts.
+	// Telegram's 4096 with room for a thread name and a notice, and at most this many parts.
 	chatPart     = 3900
 	maxChatParts = 5
 )
@@ -59,7 +66,19 @@ Each thread remembers only its own messages.
 /rename <name> - rename this thread.
 /apps - your apps and links, with buttons to remove them.
 
-Threads are cleared about once a week. Your apps stay.`
+About once a week the agent forgets all threads and its files. Your published apps stay.`
+
+// botCommand splits "/new@SomeBot text" into /new and text. The text may start
+// on the next line.
+func botCommand(text string) (cmd, rest string) {
+	text = strings.TrimSpace(text)
+	cmd = text
+	if i := strings.IndexFunc(text, unicode.IsSpace); i >= 0 {
+		cmd, rest = text[:i], strings.TrimSpace(text[i:])
+	}
+	cmd, _, _ = strings.Cut(cmd, "@")
+	return cmd, rest
+}
 
 func chatTitle(text string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
@@ -71,13 +90,16 @@ func chatTitle(text string) string {
 }
 
 // chatMessage handles what a registered user wrote, other than /apps.
-func (s *Server) chatMessage(ctx context.Context, from int64, text string) provider.TelegramReply {
-	cmd, rest, _ := strings.Cut(strings.TrimSpace(text), " ")
-	cmd, _, _ = strings.Cut(cmd, "@")
-	rest = strings.TrimSpace(rest)
+func (s *Server) chatMessage(ctx context.Context, from, update int64, text string) provider.TelegramReply {
+	cmd, rest := botCommand(text)
 	fail := func(what string, err error) provider.TelegramReply {
 		s.log.Error("chat: "+what, "err", err)
 		return tgText("Something went wrong. Try again.")
+	}
+	if known, err := s.st.ChatMessageKnown(ctx, from, update); err != nil {
+		return fail("look up message", err)
+	} else if known {
+		return provider.TelegramReply{}
 	}
 	switch {
 	case cmd == "/new":
@@ -122,14 +144,23 @@ func (s *Server) chatMessage(ctx context.Context, from int64, text string) provi
 		t, err = s.st.AddChatThread(ctx, from, chatTitle(text), now)
 	}
 	if err == nil {
-		err = s.st.AddChatMessage(ctx, t, text, now)
+		err = s.st.AddChatMessage(ctx, t, update, text, now)
 	}
 	if err != nil {
 		return fail("queue message", err)
 	}
 	s.chatWake()
-	if s.now().Sub(s.chatSeen()) > chatOffline {
-		return tgText("The agent is offline right now. Your message is saved and will be answered when it is back.")
+	if quiet := now.Sub(s.chatSeen()); quiet > chatBusy {
+		running, err := s.st.ChatRunning(ctx, 0, now.Add(-chatRunLimit))
+		if err != nil {
+			return fail("count runs", err)
+		}
+		if running > 0 {
+			return tgText("The agent is busy with another message. Yours is waiting in “" + t.Title + "”.")
+		}
+		if quiet > chatOffline {
+			return tgText("The agent is offline right now. Your message is saved and will be answered when it is back.")
+		}
 	}
 	if started {
 		return tgText("Working on it, in a new thread: “" + t.Title + "”.")
@@ -208,6 +239,7 @@ func (s *Server) chatBridge(w http.ResponseWriter, r *http.Request) bool {
 type chatJob struct {
 	ID         int64  `json:"id"`
 	TelegramID int64  `json:"telegram_id"`
+	Chat       int64  `json:"chat"` // the person's thread; Title need not be unique
 	Title      string `json:"title"`
 	// Thread is the T3 thread to continue; empty: start one, with Intro
 	// before Text.
@@ -244,7 +276,7 @@ func (s *Server) handleChatNext(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, t := range dropped {
-			s.chatSend(context.WithoutCancel(r.Context()), t, "The agent was interrupted. Send your message again.")
+			s.chatSend(context.WithoutCancel(r.Context()), t, "The agent was interrupted. Send your message again.", true)
 		}
 		m, err := s.st.NextChatMessage(r.Context(), req.Instance, now)
 		if err == nil {
@@ -260,7 +292,7 @@ func (s *Server) handleChatNext(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
-			writeJSON(w, 200, chatJob{ID: m.ID, TelegramID: m.Thread.TelegramID, Title: m.Thread.Title, Thread: m.Thread.T3, Intro: s.chatIntro(users), Text: m.Text, Key: s.chatKey(m.Thread.TelegramID)})
+			writeJSON(w, 200, chatJob{ID: m.ID, TelegramID: m.Thread.TelegramID, Chat: m.Thread.ID, Title: m.Thread.Title, Thread: m.Thread.T3, Intro: s.chatIntro(users), Text: m.Text, Key: s.chatKey(m.Thread.TelegramID)})
 			return
 		}
 		if !errors.Is(err, store.ErrNotFound) {
@@ -284,19 +316,29 @@ func (s *Server) chatIntro(users []store.ShareUser) string {
 	for i, u := range users {
 		names[i] = u.Subject
 	}
+	// telegram: first, as the address to use unless they ask for the other.
+	slices.SortFunc(names, func(a, b string) int { return strings.Compare(b, a) })
+	id := strconv.FormatInt(users[0].TelegramID, 10)
 	return fmt.Sprintf(`You are answering a person who writes to you through a Telegram bot. They are the platform user %s.
 
 - Only your last message of each turn reaches them, as plain text. Keep it short, with no Markdown, tables or file paths.
 - They cannot see this thread, your files or the tailnet. Never send them a tailnet link. If you need an answer, ask in your last message and end the turn; do not use question tools.
-- To give them an app, publish it with "ap publish", then run: ap share <page> --slug <app> --permanent --subdomain --user %s
+- To give them an app, publish it with a page name that starts with %s, such as "ap publish dist --name %s<app>", then run: ap share %s<app> --slug <app> --permanent --subdomain --user %s
   Run it from this project's folder. While you are answering them it goes public at once, under their own address only. The bot sends them the address.
 - For a link that lasts a few days, leave out --slug, --permanent and --subdomain. The bot asks them to approve that.
+- If you go on for more than 30 minutes they get no answer from this turn, and publishing needs their approval again.
+- Your files are deleted about once a week. After each change to an app, save its source: tar cz <folder> | ap artifact put - %s<app>.tgz
 - The skill "ap" has the details. Do not publish secrets, or anything of another person.
 
 Their first message:
 
-`, strings.Join(names, " or "), names[0])
+`, strings.Join(names, " or "), chatPagePrefix(id), chatPagePrefix(id), chatPagePrefix(id), names[0], chatPagePrefix(id))
 }
+
+// chatPagePrefix starts the page names a person's agents may publish without
+// approval. Page names are shared by everyone in the environment, so without it
+// two people's "notes" would replace each other.
+func chatPagePrefix(telegramID string) string { return "telegram-" + telegramID + "-" }
 
 func (s *Server) chatRun(w http.ResponseWriter, r *http.Request) (store.ChatMessage, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -330,26 +372,48 @@ func (s *Server) handleChatDone(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_request", "invalid thread", "")
 		return
 	}
+	// One delivery at a time, or a repeated call would send parts twice.
+	unlock, ok := s.chatLocks.tryLock(r.PathValue("id"))
+	if !ok {
+		writeError(w, 502, "delivery_failed", "this answer is being delivered", "")
+		return
+	}
+	defer unlock()
 	m, ok := s.chatRun(w, r)
 	if !ok {
 		return
 	}
-	ctx := context.WithoutCancel(r.Context())
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), chatDeliver)
+	defer cancel()
 	if strings.TrimSpace(req.Text) == "" {
 		req.Text = "The agent finished without an answer."
 	}
-	if req.Thread != "" && req.Thread != m.Thread.T3 {
-		if m.Thread.T3 != "" {
-			req.Text = "(The agent's memory of this thread was cleared, so it started over with your last message.)\n\n" + req.Text
+	lost := req.Thread != "" && m.Thread.T3 != "" && req.Thread != m.Thread.T3
+	parts := splitMessage(req.Text)
+	for i := m.SentParts; i < len(parts); i++ {
+		text := parts[i]
+		if i == 0 && lost {
+			text = "(The agent's memory of this thread was cleared, so it started over with your last message.)\n\n" + text
 		}
+		err := s.chatSend(ctx, m.Thread, text, i == 0)
+		if err != nil && !provider.IsPermanent(err) {
+			writeError(w, 502, "delivery_failed", "could not deliver the answer", "")
+			return
+		}
+		if err != nil {
+			break // they blocked the bot
+		}
+		if err := s.st.SetChatSentParts(context.WithoutCancel(ctx), m.ID, i+1); err != nil {
+			s.internalError(w, "save delivery", err)
+			return
+		}
+	}
+	ctx = context.WithoutCancel(ctx)
+	if req.Thread != "" && req.Thread != m.Thread.T3 {
 		if err := s.st.SetChatT3Thread(ctx, m.Thread.ID, req.Thread); err != nil {
 			s.internalError(w, "save chat thread", err)
 			return
 		}
-	}
-	if err := s.chatSend(ctx, m.Thread, req.Text); err != nil && !provider.IsPermanent(err) {
-		writeError(w, 502, "delivery_failed", "could not deliver the answer", "")
-		return
 	}
 	if _, err := s.st.FinishChatMessage(ctx, m.ID); err != nil {
 		s.internalError(w, "finish chat message", err)
@@ -359,25 +423,23 @@ func (s *Server) handleChatDone(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// chatSend writes to the person, naming the thread if they are in another.
-func (s *Server) chatSend(ctx context.Context, t store.ChatThread, text string) error {
+// chatSend writes one message to the person. With named it starts with the
+// thread's name if they are in another.
+func (s *Server) chatSend(ctx context.Context, t store.ChatThread, text string, named bool) error {
 	tg := s.cfg.Providers["telegram"]
 	if tg == nil {
 		return errors.New("telegram is not configured")
 	}
-	if current, err := s.st.CurrentChat(ctx, t.TelegramID); err != nil || current.ID != t.ID {
+	if current, err := s.st.CurrentChat(ctx, t.TelegramID); named && (err != nil || current.ID != t.ID) {
 		text = "[" + t.Title + "]\n" + text
 	}
-	for _, part := range splitMessage(text) {
-		sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
-		_, err := tg.Send(sctx, provider.Message{To: strconv.FormatInt(t.TelegramID, 10), Body: part})
-		cancel()
-		if err != nil {
-			s.log.Warn("chat: message a user", "telegram_id", t.TelegramID, "err", err)
-			return err
-		}
+	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
+	defer cancel()
+	_, err := tg.Send(sctx, provider.Message{To: strconv.FormatInt(t.TelegramID, 10), Body: text})
+	if err != nil {
+		s.log.Warn("chat: message a user", "telegram_id", t.TelegramID, "err", err)
 	}
-	return nil
+	return err
 }
 
 // splitMessage cuts text into parts Telegram accepts, at line ends if it can.
@@ -422,11 +484,11 @@ func (s *Server) chatMayPublish(ctx context.Context, user store.ShareUser, key s
 	if !s.chatConfigured() || user.TelegramID == 0 || !hmac.Equal([]byte(key), []byte(s.chatKey(user.TelegramID))) {
 		return false
 	}
-	ok, err := s.st.ChatRunning(ctx, user.TelegramID)
+	n, err := s.st.ChatRunning(ctx, user.TelegramID, s.now().Add(-chatRunLimit))
 	if err != nil {
 		s.log.Error("chat: look up a run", "err", err)
 	}
-	return err == nil && ok
+	return err == nil && n > 0
 }
 
 // chatPublished tells the person about an app they were not asked about.

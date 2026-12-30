@@ -21,6 +21,8 @@ type ChatMessage struct {
 	ID     int64
 	Thread ChatThread
 	Text   string
+	// SentParts is how much of the answer has been delivered.
+	SentParts int
 }
 
 const chatThreadCols = `t.id,t.telegram_id,t.title,t.t3_thread`
@@ -99,9 +101,17 @@ func (s *Store) ChatLoad(ctx context.Context, telegramID int64, since time.Time)
 	return sent, waiting, err
 }
 
+// ChatMessageKnown reports whether the bot has seen this message before:
+// Telegram repeats what it was not told had arrived.
+func (s *Store) ChatMessageKnown(ctx context.Context, telegramID, update int64) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM chat_messages WHERE telegram_id=? AND update_id=?`, telegramID, update).Scan(&n)
+	return n > 0, err
+}
+
 // AddChatMessage queues text for the thread, and forgets answered messages
-// older than a week.
-func (s *Store) AddChatMessage(ctx context.Context, t ChatThread, text string, now time.Time) error {
+// older than a week. update is Telegram's id of the message in the chat.
+func (s *Store) AddChatMessage(ctx context.Context, t ChatThread, update int64, text string, now time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -113,8 +123,8 @@ func (s *Store) AddChatMessage(ctx context.Context, t ChatThread, text string, n
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_threads SET used_at=? WHERE id=?`, ms(now), t.ID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO chat_messages (telegram_id,thread,text,state,instance,started_at,created_at) VALUES (?,?,?,'queued','',0,?)`,
-		t.TelegramID, t.ID, text, ms(now)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO chat_messages (telegram_id,update_id,thread,text,state,instance,started_at,created_at) VALUES (?,?,?,?,'queued','',0,?)`,
+		t.TelegramID, update, t.ID, text, ms(now)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -142,12 +152,16 @@ func (s *Store) DropChatRuns(ctx context.Context, instance string, before time.T
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	for _, id := range ids {
-		if _, err := s.FinishChatMessage(ctx, id); err != nil {
-			return nil, err
+	var dropped []ChatThread
+	for i, id := range ids {
+		// Another poll may have dropped it just now.
+		if mine, err := s.FinishChatMessage(ctx, id); err != nil {
+			return dropped, err
+		} else if mine {
+			dropped = append(dropped, threads[i])
 		}
 	}
-	return threads, nil
+	return dropped, nil
 }
 
 // NextChatMessage hands out the oldest waiting message whose thread is not
@@ -169,9 +183,14 @@ func (s *Store) NextChatMessage(ctx context.Context, instance string, now time.T
 func (s *Store) RunningChatMessage(ctx context.Context, id int64) (ChatMessage, error) {
 	m := ChatMessage{ID: id}
 	var err error
-	m.Thread, err = scanChatThread(s.db.QueryRowContext(ctx, `SELECT `+chatThreadCols+`,m.text FROM chat_messages m
-	 JOIN chat_threads t ON t.id=m.thread WHERE m.id=? AND m.state='running'`, id), &m.Text)
+	m.Thread, err = scanChatThread(s.db.QueryRowContext(ctx, `SELECT `+chatThreadCols+`,m.text,m.sent_parts FROM chat_messages m
+	 JOIN chat_threads t ON t.id=m.thread WHERE m.id=? AND m.state='running'`, id), &m.Text, &m.SentParts)
 	return m, err
+}
+
+func (s *Store) SetChatSentParts(ctx context.Context, id int64, n int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE chat_messages SET sent_parts=? WHERE id=?`, n, id)
+	return err
 }
 
 func (s *Store) SetChatT3Thread(ctx context.Context, id int64, t3 string) error {
@@ -190,11 +209,13 @@ func (s *Store) FinishChatMessage(ctx context.Context, id int64) (bool, error) {
 	return n > 0, err
 }
 
-// ChatRunning reports whether an agent is answering telegramID now.
-func (s *Store) ChatRunning(ctx context.Context, telegramID int64) (bool, error) {
+// ChatRunning counts the answers in progress that began after a time, for one
+// person or with 0 for all.
+func (s *Store) ChatRunning(ctx context.Context, telegramID int64, after time.Time) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM chat_messages WHERE state='running' AND telegram_id=?`, telegramID).Scan(&n)
-	return n > 0, err
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM chat_messages WHERE state='running' AND started_at>? AND (?=0 OR telegram_id=?)`,
+		ms(after), telegramID, telegramID).Scan(&n)
+	return n, err
 }
 
 func (s *Store) DeleteChats(ctx context.Context, telegramID int64) error {

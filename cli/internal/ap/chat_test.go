@@ -19,9 +19,10 @@ in=$(cat)
 printf '%s|%s\n' "$*" "$in" >> "$FAKE_T3/calls"
 case "$1 $2" in
 "project add") touch "$FAKE_T3/project" ;;
-"thread list") echo '[{"threadId":"mcp:else","title":"other"},{"threadId":"mcp:found","title":"Telegram: --help"}]' ;;
+"thread list") echo '[{"threadId":"mcp:else","title":"other"},{"threadId":"mcp:found","title":"Telegram #5: --help"}]' ;;
 "thread start" | "thread send")
 	if [ "$2" = send ] && [ -e "$FAKE_T3/gone" ]; then echo "Thread mcp:old was not found." >&2; exit 1; fi
+	if [ -e "$FAKE_T3/norun" ]; then echo "Run r1 was not found." >&2; exit 1; fi
 	if [ "$2" = start ] && [ ! -e "$FAKE_T3/project" ]; then echo "No T3 Code project matches 'x'." >&2; exit 1; fi
 	[ ! -e "$FAKE_T3/slow" ] || exec sleep 5
 	cat "$FAKE_T3/out"; exit "$(cat "$FAKE_T3/rc" 2>/dev/null || echo 0)" ;;
@@ -46,7 +47,7 @@ func TestChatBridge(t *testing.T) {
 	}{
 		"new person": {
 			files: map[string]string{"out": t3Done}, wantAnswer: "the answer", wantThread: "mcp:new",
-			wantCalls: []string{"project add --title=telegram-42 -- DIR/telegram-42|", "thread start --wait --json --title=Telegram: --help -- DIR/telegram-42 -|INTRO --help"},
+			wantCalls: []string{"project add --title=telegram-42 -- DIR/telegram-42|", "thread start --wait --json --title=Telegram #5: --help -- DIR/telegram-42 -|INTRO --help"},
 		},
 		"folder without project": {
 			files: map[string]string{"out": t3Done}, existing: true, wantAnswer: "the answer", wantThread: "mcp:new",
@@ -76,7 +77,14 @@ func TestChatBridge(t *testing.T) {
 		"nonsense": {
 			thread: "mcp:old", files: map[string]string{"out": "hello"}, wantAnswer: "The agent could not answer", wantThread: "mcp:old",
 		},
-		"delivery fails once": {
+		"usage limit": {
+			thread: "mcp:old", files: map[string]string{"out": strings.Replace(t3Failed, "/secret/path", "You've hit your 5-hour limit · resets 1am", 1), "rc": "1"},
+			wantAnswer: "reached its usage limit", wantThread: "mcp:old",
+		},
+		"another not found": {
+			thread: "mcp:old", files: map[string]string{"norun": ""}, wantAnswer: "The agent could not answer", wantThread: "mcp:old",
+		},
+		"delivery fails for a while": {
 			thread: "mcp:old", files: map[string]string{"out": t3Done}, refuseFirst: true, wantAnswer: "the answer", wantThread: "mcp:old",
 		},
 	} {
@@ -91,18 +99,21 @@ func TestChatBridge(t *testing.T) {
 			}
 			t.Setenv("FAKE_T3", dir)
 			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-			answer, thread, refuse := "", "", tc.refuseFirst
+			answer, thread, refuse := "", "", 0
+			if tc.refuseFirst {
+				refuse = 8
+			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body map[string]string
 				b, _ := io.ReadAll(r.Body)
 				json.Unmarshal(b, &body)
 				switch r.URL.Path {
 				case "/v1/chat/next":
-					json.NewEncoder(w).Encode(chatJob{ID: 7, TelegramID: 42, Title: "--help", Thread: tc.thread, Intro: "INTRO ", Text: "--help", Key: chatKey})
+					json.NewEncoder(w).Encode(chatJob{ID: 7, TelegramID: 42, Chat: 5, Title: "--help", Thread: tc.thread, Intro: "INTRO ", Text: "--help", Key: chatKey})
 				case "/v1/chat/7/done":
-					if refuse {
-						refuse = false
-						http.Error(w, "{}", 502)
+					if refuse > 0 { // an expired token, then a deploy
+						http.Error(w, "{}", map[bool]int{true: 401, false: 503}[refuse > 6])
+						refuse--
 						return
 					}
 					answer, thread = body["text"], body["thread"]
@@ -111,7 +122,7 @@ func TestChatBridge(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			b := chatBridge{cl: NewClient(&Config{GatewayURL: srv.URL, Token: "t"}, nil), dir: dir, home: dir, instance: "i",
+			b := chatBridge{client: func() (*Client, error) { return NewClient(&Config{GatewayURL: srv.URL, Token: "t"}, nil), nil }, ready: func() error { return nil }, dir: dir, home: dir, instance: "i",
 				logf: t.Logf, limit: 2 * time.Second, pause: time.Millisecond}
 			if err := b.step(); err != nil {
 				t.Fatal(err)

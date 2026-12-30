@@ -156,30 +156,35 @@ one thread are answered in order. An answer from another thread than the current
 one starts with its name in brackets. The owner can chat too if they are added.
 
 Limits per person: 50 messages in 24 hours, 5 unanswered. An answer is cut after
-about 19,000 characters. Only text is read.
+about 19,000 characters. Only text is read. Messages written while the gateway was
+down are answered later.
 
 The gateway queues messages in SQLite and never connects to T3. The bridge of
 `AP_CHAT_IDENTITY` fetches them (`docs/agent-env.md`, "Chat"); other identities
 get `403`:
 
 - `POST /v1/chat/next` `{"instance": "<32 hex digits>"}`: waits up to 20 seconds.
-  `200` `{"id", "telegram_id", "title", "thread", "intro", "text", "key"}`, or
+  `200` `{"id", "telegram_id", "chat", "title", "thread", "intro", "text", "key"}`, or
   `204`. An empty `thread` asks for a new T3 thread that begins with `intro` and
   `text`. A new `instance` ends the runs of the last one, whose people are asked to
   write again, as does a run older than 35 minutes.
 - `POST /v1/chat/{id}/done` `{"text", "thread": "<T3 thread id>"}`: records the
   thread for the next message and delivers the answer, `204`. `502
-  delivery_failed` if Telegram did not take it; repeat the call.
+  delivery_failed` if Telegram did not take all of it; repeat the same call, which
+  goes on after the last part that was delivered.
 
 The text of a message is deleted once it has been answered. Titles, which are the
 start of a thread's first message, stay until the user is removed. T3 keeps the
 whole conversation until the weekly recreation.
 
 **Publishing without approval.** While an agent is answering a person, `ap share
---user` with that person's `key` publishes an app under their own subdomain at
-once, and the bot tells them, with a Remove button. Anything else still needs
-their approval: links on the share host, another person's subdomain, no key or
+--user` with that person's `key` in the header `X-AP-Chat-Key` publishes an app under their own subdomain at
+once, and the bot tells them, with a Remove button. The page name must start with
+`telegram-<id>-` (else `400`), because page names are shared by everyone in the
+environment, and only the generation that is current at the request is published.
+Anything else still needs their approval: links on the share host, another person's subdomain, no key or
 another person's, or nobody being answered. `ap` finds the key when it runs in the
 person's project. All agents in the environment run as one Unix user, so this
 stops mistakes and most injected instructions, not a process that goes looking for
-another person's key.
+another person's key. A Bluesky user's `telegram_id` counts as the same person, so
+their Bluesky address is covered too.

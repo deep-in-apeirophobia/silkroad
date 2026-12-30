@@ -942,14 +942,15 @@ host `https://<app>.<user id>.tinyapps.atrin.dev/`, and links on
 They only need Telegram, not the tailnet or T3. To let someone in:
 
 1. **OWNER** `ap user add telegram:<numeric user id>`, or `ap user add
-   bluesky:did:plc:<id> --telegram <numeric user id>`. Without `--telegram` you
+   bluesky:did:plc:<id> --telegram <numeric user id>`. The Telegram account must be
+   that person's own: it approves and publishes for them. Without `--telegram` you
    approve that Bluesky user's apps yourself.
 2. They open the bot in Telegram and press Start.
 
 Then they write to the bot what they want. `/new` starts another thread and
 `/threads` switches between them (`docs/gateway-api.md`, "Chat"). The agent runs
-in `cluster-untrusted` on its model credentials: 50 messages a day per person, two
-answers at a time. You can read every conversation in T3, in the projects
+in `cluster-untrusted` on its model credentials: 50 messages a day per person, one
+answer at a time. You can read every conversation in T3, in the projects
 `telegram-<id>`; tell people that. The agent publishes apps under their own
 subdomain without asking.
 

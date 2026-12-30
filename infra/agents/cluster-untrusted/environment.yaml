@@ -26,8 +26,10 @@ spec:
             - name: T3_ENV_LABEL
               value: cluster-untrusted
             # Answer registered users who write to the Telegram bot
-            # (docs/agent-env.md, "Chat"). Every answer runs an agent within this
-            # pod's memory limit; AGENT_CHAT_WORKERS (2) is how many at once.
+            # (docs/agent-env.md, "Chat"), one message at a time. Set
+            # AGENT_CHAT_WORKERS to 2 only after measuring: every answer is an
+            # agent plus a waiting `t3` process, and reaching this pod's memory
+            # limit kills all of it.
             - name: AGENT_CHAT
               value: "1"
           # 1.5 GiB (DESIGN.md, memory budget). The low request makes this pod
