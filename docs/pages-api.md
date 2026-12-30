@@ -255,7 +255,9 @@ answering them in the inbox needs no approval: "Sharing" in `docs/inbox.md`.
 - `GET /v1/share-users` (`admin`): `{"users": [...]}`.
 - `DELETE /v1/share-users/{subject}` (`admin`): `204` after closing the inbox to
   the user and revoking all their shares. If storage fails the inbox is closed
-  already, but the user stays listed; repeat the call. If another entry has the
+  already, but the user stays listed; repeat the call. Until then nothing new is
+  published for them (`403 forbidden` for an agent, `409 conflict` for `admin`).
+  If another entry has the
   same Telegram account, the inbox stays open to it and the answer is `200
   {"still_listed": [...]}` with those entries.
 - `POST /v1/pages/{name}/shares?slug=<app>&permanent=true&subdomain=true&user=<subject>`
