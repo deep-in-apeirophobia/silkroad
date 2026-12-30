@@ -31,4 +31,4 @@ images:
   # digest with `digest:`.
   - name: pages
     newName: ghcr.io/deep-in-apeirophobia/silkroad-pages
-    newTag: 7095b3099384ecd1e71f62ca0993e125f093692c
+    newTag: 328ae7fba10d9622bb6bdc347131665b0cab4b96
