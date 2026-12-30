@@ -682,6 +682,15 @@ func (k *keyedLocks) lock(name string) func() {
 	}
 }
 
+// tryLockFor is tryLock, retried until d has passed.
+func (k *keyedLocks) tryLockFor(name string, d time.Duration) (func(), bool) {
+	for end := time.Now().Add(d); ; time.Sleep(20 * time.Millisecond) {
+		if unlock, ok := k.tryLock(name); ok || time.Now().After(end) {
+			return unlock, ok
+		}
+	}
+}
+
 func (k *keyedLocks) tryLock(name string) (func(), bool) {
 	l := k.acquire(name)
 	if !l.mu.TryLock() {

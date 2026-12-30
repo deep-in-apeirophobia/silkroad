@@ -241,29 +241,34 @@ func TestTelegramShareCommand(t *testing.T) {
 	}
 }
 
-// A publish holds the page's lock while it uploads. The bot handles one
-// command at a time, so it must not wait for that.
-func TestTelegramShareDuringPublish(t *testing.T) {
+// A publish holds the page's lock while it uploads. Sharing waits only
+// briefly for it, and makes no link after saying that it failed.
+func TestShareDuringPublish(t *testing.T) {
 	e := newTelegramEnv(t)
 	agent := e.identity("builder", "agent")
 	e.publish(agent, "site", makeTarGz(t, file("index.html", "report")), "")
-	unlock := e.srv.pageLocks.lock("site")
-	got := make(chan string, 1)
-	go func() {
+	share := func() (string, resp) {
 		r, _ := e.srv.telegramShare(context.Background(), "site", 1)
-		got <- r.Text
-	}()
-	select {
-	case text := <-got:
-		if !strings.Contains(text, "being published") {
-			t.Error(text)
-		}
-	case <-time.After(5 * time.Second):
-		t.Error("the bot waited for the publish")
+		return r.Text, e.do("POST", "/v1/pages/site/shares", e.adminKey, nil)
 	}
+
+	unlock := e.srv.pageLocks.lock("site")
+	stuck := time.AfterFunc(20*time.Second, func() { panic("sharing waited for the publish") })
+	text, r := share()
+	stuck.Stop()
 	unlock()
-	if text := e.say("/share site").Text; !strings.Contains(text, "Public link to site") {
-		t.Fatal(text)
+	if !strings.Contains(text, "is busy") || r.code != 409 || errCode(r) != "conflict" {
+		t.Fatal(text, r.raw)
+	}
+	if n := len(e.shares()); n != 0 {
+		t.Fatal("links made after the refusal:", n)
+	}
+
+	// A short hold, such as the sweep's, is waited out.
+	unlock = e.srv.pageLocks.lock("site")
+	time.AfterFunc(200*time.Millisecond, unlock)
+	if text, r := share(); !strings.Contains(text, "Public link to site") || r.code != 200 {
+		t.Fatal(text, r.raw)
 	}
 }
 
