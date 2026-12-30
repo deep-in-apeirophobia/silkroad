@@ -3,7 +3,22 @@
 name: go
 
 on:
+  # Only when a Go module changes: about half the pull requests touch nothing
+  # but infra/ manifests and docs. The globs pick up a new module's Go files by
+  # themselves; list its directory too if its tests read other files.
   pull_request:
+    paths:
+      - "**/*.go"
+      - "**/go.mod"
+      - "**/go.sum"
+      - "cli/**"
+      - "gateway/**"
+      - "pages/**"
+      - "panel/**"
+      # ignoretest reads the ignore list in flux.yaml.
+      - "infra/services/ignoretest/**"
+      - infra/services/flux.yaml
+      - .github/workflows/go.yml
   workflow_dispatch: {}
 
 permissions: {}
