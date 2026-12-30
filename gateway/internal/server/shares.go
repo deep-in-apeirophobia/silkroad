@@ -201,13 +201,26 @@ type shareRequest struct {
 	Permanent bool
 	// Subdomain (permanent shares only) makes the slug a host of its own.
 	Subdomain bool
+	// NoWait returns errPageBusy instead of waiting for a publish of the page
+	// to finish, which can take as long as longRequestTimeout.
+	NoWait bool
 }
+
+var errPageBusy = errors.New("the page is being published")
 
 // createShare links the page's current generation for req.Days, capped at
 // the page's expiry. It returns store.ErrNotFound for a missing or expired
 // page. The caller has checked that the owner asked for it.
 func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share, error) {
-	unlock := s.pageLocks.lock(req.Page)
+	var unlock func()
+	if req.NoWait {
+		var ok bool
+		if unlock, ok = s.pageLocks.tryLock(req.Page); !ok {
+			return store.Share{}, errPageBusy
+		}
+	} else {
+		unlock = s.pageLocks.lock(req.Page)
+	}
 	defer unlock()
 	p, err := s.st.GetPage(ctx, req.Page)
 	if err == nil && p.Expired(s.now()) {

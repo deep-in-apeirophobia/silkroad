@@ -241,6 +241,32 @@ func TestTelegramShareCommand(t *testing.T) {
 	}
 }
 
+// A publish holds the page's lock while it uploads. The bot handles one
+// command at a time, so it must not wait for that.
+func TestTelegramShareDuringPublish(t *testing.T) {
+	e := newTelegramEnv(t)
+	agent := e.identity("builder", "agent")
+	e.publish(agent, "site", makeTarGz(t, file("index.html", "report")), "")
+	unlock := e.srv.pageLocks.lock("site")
+	got := make(chan string, 1)
+	go func() {
+		r, _ := e.srv.telegramShare(context.Background(), "site", 1)
+		got <- r.Text
+	}()
+	select {
+	case text := <-got:
+		if !strings.Contains(text, "being published") {
+			t.Error(text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the bot waited for the publish")
+	}
+	unlock()
+	if text := e.say("/share site").Text; !strings.Contains(text, "Public link to site") {
+		t.Fatal(text)
+	}
+}
+
 func TestTelegramShareByReply(t *testing.T) {
 	e := newTelegramEnv(t)
 	agent := e.identity("builder", "agent")
