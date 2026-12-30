@@ -154,7 +154,9 @@ type TelegramUpdate struct {
 }
 
 type TelegramUser struct {
-	ID int64 `json:"id"`
+	ID        int64  `json:"id"`
+	FirstName string `json:"first_name"` // chosen by the user, as is LastName
+	LastName  string `json:"last_name"`
 }
 
 type TelegramChat struct {
@@ -269,6 +271,11 @@ func (t *Telegram) AnswerCallback(ctx context.Context, id, text string) error {
 		body["text"] = text
 	}
 	return t.call(ctx, "answerCallbackQuery", body, nil)
+}
+
+// Typing shows "typing" in a chat for a few seconds.
+func (t *Telegram) Typing(ctx context.Context, chatID int64) error {
+	return t.call(ctx, "sendChatAction", map[string]any{"chat_id": chatID, "action": "typing"}, nil)
 }
 
 // BotCommand is an entry in the bot's command menu.

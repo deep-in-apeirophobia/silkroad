@@ -8,7 +8,8 @@ HelmReleases to the services repository. Metadata lives in one SQLite
 file. The HTTP API is specified in
 [`../docs/gateway-api.md`](../docs/gateway-api.md),
 [`../docs/pages-api.md`](../docs/pages-api.md) and
-[`../docs/deploy-api.md`](../docs/deploy-api.md).
+[`../docs/deploy-api.md`](../docs/deploy-api.md), and the Telegram inbox in
+[`../docs/inbox.md`](../docs/inbox.md).
 
 ## Run locally
 
@@ -81,6 +82,7 @@ rotate it, change the env var and restart. Keys created through
 | `AP_OWNER_TELEGRAM_CHAT_ID` | none | owner's Telegram chat id |
 | `AP_OWNER_TELEGRAM_USER_ID` | the chat id, if a private chat | the only user whose bot commands (`/share <page> [days]`) are answered |
 | `AP_TELEGRAM_COMMANDS` | `on` | `off` stops polling the bot for commands (needed if anything else reads its updates) |
+| `AP_INBOX_IDENTITY` | none | identity that answers the Telegram inbox, e.g. `sa:agents-untrusted:agent`; enables the inbox and needs bot commands |
 | `AP_EMAIL_PROVIDER` | `postmark` | `postmark` or `smtp` |
 | `AP_EMAIL_TOKEN` | none | Postmark server token, or the SMTP password; enables the `email` channel |
 | `AP_SMTP_HOST` | none | SMTP submission server, e.g. `smtp.protonmail.ch` (required with `smtp`) |
@@ -114,7 +116,8 @@ rotate it, change the env var and restart. Keys created through
 | `AP_GITHUB_APP_REPOSITORIES` | none | JSON object `{"owner/repo": <installation id>}`; `"owner/*"` covers every repository of the owner except `AP_SERVICES_REPO`; a repository not covered is refused |
 
 Startup fails on invalid values: a malformed hash, an unknown provider, a
-default channel with no owner address, an S3 endpoint without keys or
+default channel with no owner address, `AP_INBOX_IDENTITY` while bot commands
+are off, an S3 endpoint without keys or
 `AP_PAGES_BASE_URL`, a non-numeric artifact limit, a services repository
 without its token, a GitHub App id without its key (or the reverse), an
 unreadable App key or repository map, `AP_SERVICES_REPO` in that map, an
@@ -247,12 +250,60 @@ also match `ghcr.io.evil.example`), or a malformed URL or viewer name.
   `ap_gateway_kube_errors_total{op}`,
   `ap_gateway_commit_checks_total{result}` and `ap_gateway_services`.
 
+## Telegram inbox
+
+- The bot's poller commits an inbox message before it moves its offset past the
+  update. If the write fails, it stops there and polls again from that update
+  with backoff, so a broken database delays messages but does not lose them.
+  Redelivered updates are recognised by chat and Telegram message ID.
+- Jobs are not queued anywhere: a claim makes one from the oldest waiting
+  message whose conversation (or person, for routing) has no open job. Leases
+  and retries live in `inbox_jobs.due_at` and are looked at by claims only, so
+  without a runner nothing expires.
+- A waiting claim (`?wait=`) holds no transaction. New messages, finished jobs
+  and Resume wake it, it looks again every 2 seconds for leases that ran out, and
+  shutdown ends it.
+- Every job call checks the lease and the person in the transaction that does
+  the work. Outbound inbox messages are checked again right before sending, so
+  after a denial only a send already in progress can still arrive.
+- A long reply is stored as up to 4 messages, each waiting for the one before to
+  leave the queue.
+- Denying someone removes their links after the database change. If the bucket is
+  down, the page sweep keeps trying.
+- The sweep also deletes conversations, with their messages, jobs and replies,
+  30 days after the last activity. It runs without S3 too. People stay on
+  record, since their status keeps a refused person from asking again.
+- Metrics: `ap_gateway_inbox_messages_total{result}`,
+  `ap_gateway_inbox_jobs_total{kind,result}` and `ap_gateway_inbox_queued`.
+
+### End-to-end test of the inbox
+
+`internal/inboxe2e/run.sh` runs the gateway, the pages server, `agent-env`'s
+entrypoint with `ap inbox run`, and the pinned T3 Code release in one container
+without a network. Telegram, S3, the Kubernetes TokenReview and `claude` are
+fakes; `claude` has no model and answers with the `#tags` it was ever shown,
+which is how the test sees what each person's agent knows. It covers people and
+topics side by side, replies, `/new`, access requests, shares, pause, deny,
+killed processes and the weekly recreation, and takes about nine minutes because
+the 2-minute leases are real.
+
+```sh
+docker build -f agent-env/Dockerfile -t agent-env:dev .   # once, needs a network
+gateway/internal/inboxe2e/run.sh                          # AGENT_ENV_IMAGE names another image
+```
+
+Any `agent-env` image with the pinned T3 release will do: `ap` and the
+entrypoint come from the checkout. `go test ./...` skips this test, so CI does
+not run it. Run it after changes to the inbox and before a T3 or Claude Code
+update: the stand-in speaks the protocol T3 0.1.15 uses with Claude Code.
+
 ## Viewers
 
 A `viewer` (an API key created with `kind: viewer`, or a name in
 `AP_VIEWER_IDENTITIES`) may call every `GET` and `HEAD` endpoint and sees
 what admin sees, including other identities' artifacts and service logs,
-and secret names but never values. Every other method is refused in the
+and secret names but never values. The exceptions are the inbox: who uses it
+(`GET /v1/inbox/people`) and the text of its messages are the owner's only. Every other method is refused in the
 authentication middleware before any handler runs. Routes declare their
 access level in `server.routes()`; `viewer_test.go` fails when a route is
 added without a viewer test sample.
@@ -265,7 +316,8 @@ internal/auth       API keys, TokenReview client, Authenticator
 internal/provider   Provider interface, Telegram, Postmark, SMTP
 internal/server     HTTP handlers, grant rule, idempotency, retry sender,
                     page publish (tarball.go is the archive reader), sweep,
-                    artifacts, services and secrets
+                    artifacts, services and secrets, Telegram commands and
+                    inbox
 internal/service    service spec, validation, HelmRelease rendering, status
 internal/servicerepo  services repository: interface, GitHub, in-memory,
                     Flux receiver

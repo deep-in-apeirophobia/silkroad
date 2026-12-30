@@ -81,8 +81,11 @@ does not depend on the sweep running.
 
 ## Public shares (step 5)
 
-Only `admin` can create or revoke links, except that a registered user can
-approve and remove their own apps ("Users' shares"). An agent requesting creation
+Only `admin` can create or revoke links, with two exceptions. A registered person
+can approve and remove their own apps and links ("Users' shares"). The Telegram
+inbox identity can create links and apps from its own pages for the person it is
+answering, with `POST /v1/inbox/conversations/{id}/shares` ("Sharing" in
+`docs/inbox.md`). Any other agent requesting creation
 or revocation gets `403 grant_required` with `owner_command` and
 `owner_notified` as in `docs/gateway-api.md`.
 
@@ -97,7 +100,9 @@ or revocation gets `403 grant_required` with `owner_command` and
 - `GET /v1/shares?page=<name>`: `admin` and `viewer` only. `200` with
   `{"shares": [...]}` in the same format. Only `admin` gets `url` for token
   shares, recomputed from the key; `viewer` (the panel) gets those records
-  without it. Slug share URLs are public, so both get them.
+  without it. Slug share URLs are public, so both get them. For a link made by
+  the inbox, `admin` also gets `"conversation"` and `"person"`, the name of the
+  person it was made for.
   Omit `page` for all active shares.
 - `DELETE /v1/shares/{id}`: `204` after removing the bucket record, or
   `404 not_found` for an unknown ID.
@@ -317,7 +322,10 @@ button presses) and answers the owner:
 - `/share` alone offers the eight most recently published live pages.
 - `/shares` lists the active links. Token links have a Revoke button; slug
   links show the `ap share revoke <id>` command instead, since a named or
-  permanent link is not one tap to lose.
+  permanent link is not one tap to lose. A link made by the inbox names the
+  person it is for.
+- `/inbox`, when the inbox is configured: the allowed people with their queued
+  and running jobs, and a Pause or Resume button.
 - `/help`, `/start`: usage. At startup the bot sets these commands as the
   owner chat's command menu.
 
@@ -334,7 +342,11 @@ page or share ID, or else the page is read back from the page
 URL in the message the button sits under.
 
 Only private messages and button presses from the owner's Telegram user are
-acted on; everything else is ignored without a reply. The owner is
+acted on; everything else is ignored without a reply. With the inbox
+configured (`docs/inbox.md`), private messages from allowed people go there,
+as does the owner's own text that is not one of these commands if the owner
+allowed their own ID, and `/start` from someone unknown asks the owner to allow
+them. The owner is
 `AP_OWNER_TELEGRAM_USER_ID`, or `AP_OWNER_TELEGRAM_CHAT_ID` when that is a
 positive (private chat) id. Commands older than ten minutes are dropped, so a
 backlog after downtime creates nothing. Presses carry no date, so a duration

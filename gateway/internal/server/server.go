@@ -1,5 +1,5 @@
 // Package server implements the gateway HTTP API described in
-// docs/gateway-api.md and docs/pages-api.md, plus the background sender
+// docs/gateway-api.md, docs/pages-api.md and docs/inbox.md, plus the background sender
 // that retries queued messages and the sweep that deletes expired pages.
 package server
 
@@ -56,6 +56,9 @@ type Config struct {
 	// TelegramOwner is the owner's Telegram user id when the bot answers
 	// the owner's commands and buttons (RunTelegramCommands), else 0.
 	TelegramOwner int64
+	// InboxIdentity is the identity that runs the Telegram inbox
+	// (docs/inbox.md). Empty turns the inbox off. It needs TelegramOwner.
+	InboxIdentity string
 	// ArtifactMaxBytes caps one artifact. Default DefaultArtifactMaxBytes.
 	ArtifactMaxBytes int64
 	// SweepInterval is how often expired pages are deleted. Default
@@ -121,6 +124,19 @@ type Server struct {
 	mCommitChecks   *metrics.CounterVec
 
 	mGitHubTokens *metrics.CounterVec
+
+	// stopping ends long polls (BeginShutdown).
+	stopping context.Context
+	stop     context.CancelFunc
+	inboxMu  sync.Mutex
+	// inboxNews is closed, and replaced, when a job may have become
+	// claimable.
+	inboxNews chan struct{}
+	// inboxPolled is when the runner last asked for a job, or the start.
+	inboxPolled    time.Time
+	inboxMenus     map[int64]bool // people whose command menu is set; the poller's only
+	mInboxMessages *metrics.CounterVec
+	mInboxJobs     *metrics.CounterVec
 }
 
 func New(cfg Config) *Server {
@@ -152,7 +168,11 @@ func New(cfg Config) *Server {
 		metrics: metrics.NewRegistry(),
 
 		siteLimits: defaultSiteLimits,
+		inboxNews:  make(chan struct{}),
+		inboxMenus: map[int64]bool{},
 	}
+	s.stopping, s.stop = context.WithCancel(context.Background())
+	s.inboxPolled = s.now()
 	m := s.metrics
 	s.mHTTP = m.Counter("ap_gateway_http_requests_total", "HTTP requests by route and status code.", "route", "code")
 	s.mAuthFail = m.Counter("ap_gateway_auth_failures_total", "Rejected or failed authentications.", "reason")
@@ -200,9 +220,23 @@ func New(cfg Config) *Server {
 		v, err := s.st.ListServices(ctx)
 		return float64(len(v)), err
 	})
+	s.mInboxMessages = m.Counter("ap_gateway_inbox_messages_total",
+		"Telegram inbox messages by result (accepted, duplicate, limited, unsupported, command, requested: access asked for, refused: not allowed).", "result")
+	s.mInboxJobs = m.Counter("ap_gateway_inbox_jobs_total",
+		"Inbox job attempts by kind and result (done, retry, failed: given up, expired: lease ran out, cancelled: person denied).", "kind", "result")
+	m.GaugeFunc("ap_gateway_inbox_queued", "Inbox messages waiting for a job.", func() (float64, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		n, err := s.st.CountInboxQueued(ctx)
+		return float64(n), err
+	})
 	s.routes()
 	return s
 }
+
+// BeginShutdown ends long polls, so http.Server.Shutdown need not wait for
+// them.
+func (s *Server) BeginShutdown() { s.stop() }
 
 // access says who may call a route.
 type access int
@@ -295,6 +329,17 @@ func (s *Server) routes() {
 	s.handle("DELETE", "/v1/services/{name}/secrets/{key}", adminOnly, s.handleDeleteSecret)
 
 	s.handle("POST", "/v1/github/token", authenticated, s.handleGitHubToken)
+
+	s.handle("POST", "/v1/inbox/claim", authenticated, s.inboxRunner(s.handleInboxClaim))
+	s.handle("POST", "/v1/inbox/jobs/{id}/heartbeat", authenticated, s.inboxRunner(s.handleInboxHeartbeat))
+	s.handle("POST", "/v1/inbox/jobs/{id}/route", authenticated, s.inboxRunner(s.handleInboxRoute))
+	s.handle("POST", "/v1/inbox/jobs/{id}/thread", authenticated, s.inboxRunner(s.handleInboxThread))
+	s.handle("POST", "/v1/inbox/jobs/{id}/complete", authenticated, s.inboxRunner(s.handleInboxComplete))
+	s.handle("POST", "/v1/inbox/jobs/{id}/fail", authenticated, s.inboxRunner(s.handleInboxFail))
+	s.handle("POST", "/v1/inbox/conversations/{id}/shares", authenticated, s.inboxRunner(s.handleInboxShare))
+	s.handle("GET", "/v1/inbox/people", adminOnly, s.inboxOn(s.handleInboxPeople))
+	s.handle("PUT", "/v1/inbox/pause", adminOnly, s.inboxOn(s.handleInboxPause))
+	s.handle("DELETE", "/v1/inbox/pause", adminOnly, s.inboxOn(s.handleInboxPause))
 
 	s.mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint", "")

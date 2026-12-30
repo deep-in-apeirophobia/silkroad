@@ -53,6 +53,9 @@ func validSubdomain(slug string) bool {
 type shareView struct {
 	store.Share
 	URL string `json:"url,omitempty"`
+	// Conversation and Person say for whom an inbox agent made the link.
+	Conversation string `json:"conversation,omitempty"`
+	Person       string `json:"person,omitempty"`
 }
 
 func (s *Server) shareJSON(v store.Share) shareView {
@@ -60,17 +63,17 @@ func (s *Server) shareJSON(v store.Share) shareView {
 		if s.cfg.ShareWildcardDomain == "" { // turned off since: no host serves it
 			return shareView{Share: v}
 		}
-		return shareView{v, "https://" + v.Slug + "." + s.cfg.ShareWildcardDomain + "/"}
+		return shareView{Share: v, URL: "https://" + v.Slug + "." + s.cfg.ShareWildcardDomain + "/"}
 	}
 	base := strings.TrimRight(s.cfg.ShareBaseURL, "/") + "/"
 	if v.Slug != "" {
-		return shareView{v, base + v.Slug + "/"}
+		return shareView{Share: v, URL: base + v.Slug + "/"}
 	}
 	payload := v.ID + "." + strconv.FormatInt(v.ExpiresAt.Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(s.cfg.ShareKey))
 	mac.Write([]byte(payload))
 	token := payload + "." + hex.EncodeToString(mac.Sum(nil))
-	return shareView{v, base + token + "/"}
+	return shareView{Share: v, URL: base + token + "/"}
 }
 
 func (s *Server) sharingConfigured() bool {
@@ -214,7 +217,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		if subdomain {
 			q.Slug, q.Days = slug+"."+user.label, 0
 		}
-		v, err = s.createUserShare(context.WithoutCancel(r.Context()), q)
+		v, err = s.createUserShare(context.WithoutCancel(r.Context()), q, shareRequest{})
 	} else {
 		v, err = s.createShare(context.WithoutCancel(r.Context()), req)
 	}
@@ -260,7 +263,16 @@ type shareRequest struct {
 	// when they were asked.
 	Generation string
 	User       string // the label of the user a token link is for
+	// Conversation is set for a share made by the inbox identity Owner, who
+	// must own the page (else errNotPageOwner).
+	Conversation string
+	Owner        string
+	// Replace lets the slug move here from another page. Only for a user's
+	// app, whose slug is that user's alone.
+	Replace bool
 }
+
+var errNotPageOwner = errors.New("not the page's owner")
 
 // errPageBusy means something else, most likely a publish, still held the
 // page after shareLockWait.
@@ -274,7 +286,8 @@ const shareLockWait = 2 * time.Second
 
 // createShare links the page's current generation for req.Days, capped at
 // the page's expiry. It returns store.ErrNotFound for a missing or expired
-// page and errPageBusy while it is being published. The caller has checked that the owner asked for it.
+// page and errPageBusy while it is being published. The caller has checked that the owner asked for it,
+// or for the inbox that the page is named after its conversation.
 func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share, error) {
 	unlock, ok := s.pageLocks.tryLockFor(req.Page, shareLockWait)
 	if !ok {
@@ -291,6 +304,17 @@ func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share
 	if req.Generation != "" && req.Generation != p.Generation {
 		return store.Share{}, shareRefusal(fmt.Sprintf("page %q changed after the request; ask again", req.Page))
 	}
+	if req.Conversation != "" {
+		if p.Owner != req.Owner {
+			return store.Share{}, errNotPageOwner
+		}
+		if req.Slug == "" {
+			// Checked again with the insert; here it saves the bucket write.
+			if err := s.st.InboxShareAllowed(ctx, req.Conversation, s.now()); err != nil {
+				return store.Share{}, err
+			}
+		}
+	}
 	var expires *time.Time
 	if !req.Permanent {
 		t := s.now().Add(time.Duration(req.Days) * 24 * time.Hour)
@@ -303,17 +327,21 @@ func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share
 	var id [16]byte
 	rand.Read(id[:])
 	v := store.Share{ID: hex.EncodeToString(id[:]), Page: req.Page, Generation: p.Generation, ExpiresAt: expires,
-		Slug: req.Slug, HoldsGeneration: req.Permanent, Subdomain: req.Subdomain, Download: req.Download, User: req.User}
+		Slug: req.Slug, HoldsGeneration: req.Permanent, Subdomain: req.Subdomain, Download: req.Download, User: req.User, ConversationID: req.Conversation}
 	data, _ := json.Marshal(v)
 	if req.Slug != "" {
-		return v, s.putSlugShare(ctx, v, data)
+		return v, s.putSlugShare(ctx, v, data, req.Replace)
 	}
 	// Publish before listing the ID: a concurrent revoke must never be
 	// followed by a late Put. No signed URL exists until both writes succeed.
 	if err := s.cfg.Pages.Put(ctx, shareKey(v.ID), bytes.NewReader(data), int64(len(data))); err != nil {
 		return v, storageFailure{err}
 	}
-	if err := s.st.AddShare(ctx, v); err != nil {
+	add := s.st.AddShare
+	if v.ConversationID != "" {
+		add = func(ctx context.Context, v store.Share) error { return s.st.AddInboxShare(ctx, v, s.now()) }
+	}
+	if err := add(ctx, v); err != nil {
 		if cleanup := s.cfg.Pages.Delete(ctx, shareKey(v.ID)); cleanup != nil {
 			s.log.Error("rollback share", "err", cleanup)
 		}
@@ -325,7 +353,7 @@ func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share
 // putSlugShare writes the row before the bucket record, the reverse of a
 // token share. Anyone can guess a slug URL, so a record must never outlive
 // its row; the slug lock keeps revocations and the sweep out meanwhile.
-func (s *Server) putSlugShare(ctx context.Context, v store.Share, data []byte) error {
+func (s *Server) putSlugShare(ctx context.Context, v store.Share, data []byte, replace bool) error {
 	unlock := s.slugLock(v.Slug)
 	defer unlock()
 	old, err := s.st.ShareBySlug(ctx, v.Slug)
@@ -334,8 +362,8 @@ func (s *Server) putSlugShare(ctx context.Context, v store.Share, data []byte) e
 		err = s.st.AddShare(ctx, v)
 	case err != nil:
 		return err
-	case old.Page == v.Page:
-		// Sharing the same page again replaces its link (a new expiry, or
+	case old.Page == v.Page || replace:
+		// Sharing the same page again (or another, with replace) replaces its link (a new expiry, or
 		// the generation published since). The rows swap at once, so the
 		// old link can be put back if the new record cannot be written.
 		err = s.st.ReplaceShare(ctx, old.ID, v)
@@ -406,11 +434,21 @@ func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 	// the owner sees it; viewers (the panel) get those records without it.
 	// A slug URL is public by design, so viewers get it too.
 	admin := identityFrom(r.Context()).IsAdmin()
+	names := map[string]string{}
+	if admin {
+		if names, err = s.st.InboxShareNames(r.Context()); err != nil {
+			s.internalError(w, "list share owners", err)
+			return
+		}
+	}
 	views := make([]shareView, len(shares))
 	for i, v := range shares {
 		views[i] = shareView{Share: v}
 		if s.sharingConfigured() && (admin || v.Slug != "") {
 			views[i] = s.shareJSON(v)
+		}
+		if admin {
+			views[i].Conversation, views[i].Person = v.ConversationID, names[v.ConversationID]
 		}
 	}
 	writeJSON(w, 200, map[string]any{"shares": views})
@@ -485,6 +523,7 @@ func (s *Server) sweepShares(ctx context.Context) {
 			s.log.Error("sweep: delete share", "err", err)
 		}
 	}
+	s.revokeDeniedShares(ctx)
 	// Also catches slug shares made stale by a republish, page expiry or
 	// deletion, which change no share row.
 	s.writeSitemap(ctx)

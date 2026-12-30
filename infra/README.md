@@ -1521,6 +1521,53 @@ in place it stays not Ready, and nothing else is affected.
 `kubectl -n agents-untrusted delete pod t3-0`; the StatefulSet recreates it
 on a new volume.
 
+### Telegram inbox (off by default)
+
+People you allow message your Telegram bot and an agent in `cluster-untrusted`
+answers. Read "What this does not protect" in
+[../docs/inbox.md](../docs/inbox.md) first: allowed people are separated by
+context, not by a security boundary, and an agent can leak the pod's model
+credential. The inbox stays off until steps 3 and 4.
+
+1. **OWNER** Images with the inbox: merge to `main`, wait for the
+   `image-gateway.yml` and `image-agent-env.yml` runs, and set `newTag` to those
+   commits in `apps/gateway/kustomization.yaml` and
+   `agents/base/kustomization.yaml`. The second one restarts both environments.
+2. **OWNER** The model credential of `cluster-untrusted` (step 13, item 4): an
+   API key with a spend limit that is used for nothing else, not a
+   `CLAUDE_CODE_OAUTH_TOKEN`, which shares your subscription. With both in the
+   Secret the subscription token wins, so remove it.
+3. **OWNER** The gateway: uncomment `AP_INBOX_IDENTITY` in
+   `apps/gateway/deployment.yaml`. It refuses to start if `AP_TELEGRAM_COMMANDS`
+   is `off` in `gateway-env`.
+4. **OWNER** The runner: uncomment `AP_INBOX` in
+   `agents/cluster-untrusted/environment.yaml`. Run `infra/scripts/validate.sh`,
+   commit and push, and check that the runner has started:
+
+   ```sh
+   kubectl -n agents-untrusted logs t3-0 | grep 'ap inbox'
+   # ap inbox: waiting for T3 in /data/t3
+   # ap inbox: started, runner <T3 environment ID>, 2 jobs at once
+   ```
+
+   `claim failed ... inbox_unavailable` means step 3 is missing;
+   `forbidden` means that `AP_INBOX_IDENTITY` is another identity.
+5. **OWNER** Allow the first person, with the admin key on the laptop. The ID is
+   the numeric Telegram user ID, which you get when they send `/start` to the bot:
+
+   ```sh
+   ap inbox allow <telegram-user-id> --name <name>
+   ap inbox users
+   ```
+
+   Have them send a message. The turn appears in T3 on `cluster-untrusted`, in a
+   project with their name.
+
+**Pause:** `ap inbox pause` keeps messages queued, `ap inbox resume` goes on.
+**Stop one person:** `ap inbox deny <telegram-user-id>`. **Turn it off:** comment
+both settings out again and push. After the weekly recreation nothing has to be
+done: conversations go on in new threads.
+
 ### Step 5 (first half): observability
 
 Needs steps 1–12 (the gateway answers). The `observability` Flux
@@ -2002,7 +2049,8 @@ datreeio/CRDs-catalog). It checks that every Secret key the apps and agents
 reference exists in a template for the same namespace, checks the step 3
 isolation invariants with jq (no RBAC for `agents-*` ServiceAccounts, no API
 token or host access in the agent pods, memory limits as in the contract,
-GitHub access in `agents-main` only, default deny and the exact ingress/egress
+GitHub access in `agents-main` only, the Telegram inbox in `agents-untrusted`
+only, default deny and the exact ingress/egress
 rules in both agent namespaces, Garage closed to other namespaces, the
 recycler's Role limited to scaling `t3`, no Role or ClusterRole granting
 `pods/exec`, `pods/attach` or `pods/portforward`, no init containers and no

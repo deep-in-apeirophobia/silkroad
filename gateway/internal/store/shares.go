@@ -29,6 +29,9 @@ type Share struct {
 	Download bool `json:"download,omitempty"`
 	// User is the label of the ShareUser a token link was made for.
 	User string `json:"user,omitempty"`
+	// ConversationID is the inbox conversation the share was made for. It
+	// stays out of the public bucket record.
+	ConversationID string `json:"-"`
 }
 
 // OwnedBy reports whether v is an app or a link of the user label.
@@ -36,7 +39,7 @@ func (v Share) OwnedBy(label string) bool {
 	return label != "" && (v.User == label || strings.HasSuffix(v.Slug, "."+label))
 }
 
-const shareCols = `s.id,s.page,s.generation,s.expires_at,COALESCE(s.slug,''),s.holds_generation,s.subdomain,s.download,s.user_label`
+const shareCols = `s.id,s.page,s.generation,s.expires_at,COALESCE(s.slug,''),s.holds_generation,s.subdomain,s.download,s.user_label,s.conversation_id`
 
 // shareLive is the SQL for "share s still serves", with p LEFT JOINed on the
 // share's page and generation and ? bound to now twice. A share that holds
@@ -60,8 +63,12 @@ func optionalMS(t *time.Time) any {
 
 // AddShare returns ErrExists when another row already holds v.Slug.
 func (s *Store) AddShare(ctx context.Context, v Share) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO page_shares (id,page,generation,expires_at,slug,holds_generation,subdomain,download,user_label) VALUES (?,?,?,?,?,?,?,?,?)`,
-		v.ID, v.Page, v.Generation, optionalMS(v.ExpiresAt), nullable(v.Slug), v.HoldsGeneration, v.Subdomain, v.Download, v.User)
+	return insertShare(ctx, s.db, v)
+}
+
+func insertShare(ctx context.Context, db execer, v Share) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO page_shares (id,page,generation,expires_at,slug,holds_generation,subdomain,download,user_label,conversation_id) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		v.ID, v.Page, v.Generation, optionalMS(v.ExpiresAt), nullable(v.Slug), v.HoldsGeneration, v.Subdomain, v.Download, v.User, v.ConversationID)
 	if isUnique(err) {
 		return ErrExists
 	}
@@ -104,7 +111,7 @@ type rowScanner interface{ Scan(...any) error }
 func scanShare(r rowScanner) (Share, error) {
 	var v Share
 	var expires sql.NullInt64
-	err := r.Scan(&v.ID, &v.Page, &v.Generation, &expires, &v.Slug, &v.HoldsGeneration, &v.Subdomain, &v.Download, &v.User)
+	err := r.Scan(&v.ID, &v.Page, &v.Generation, &expires, &v.Slug, &v.HoldsGeneration, &v.Subdomain, &v.Download, &v.User, &v.ConversationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, ErrNotFound
 	}
@@ -117,10 +124,14 @@ func scanShare(r rowScanner) (Share, error) {
 
 // Shares returns either the active links for listing or stale ones for cleanup.
 func (s *Store) Shares(ctx context.Context, page string, now time.Time, active bool) ([]Share, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+shareCols+` FROM page_shares s
+	return s.queryShares(ctx, `SELECT `+shareCols+` FROM page_shares s
  LEFT JOIN pages p ON p.name=s.page AND p.generation=s.generation
  WHERE (?='' OR s.page=?) AND `+shareLive+`=?
  ORDER BY s.page,s.expires_at IS NULL,s.expires_at,s.id`, page, page, ms(now), ms(now), active)
+}
+
+func (s *Store) queryShares(ctx context.Context, q string, args ...any) ([]Share, error) {
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -139,20 +150,7 @@ func (s *Store) Shares(ctx context.Context, page string, now time.Time, active b
 // HoldingShares lists the page's shares that hold their generation, live
 // or not.
 func (s *Store) HoldingShares(ctx context.Context, page string) ([]Share, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+shareCols+` FROM page_shares s WHERE s.page=? AND s.holds_generation=1 ORDER BY s.id`, page)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Share
-	for rows.Next() {
-		v, err := scanShare(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
+	return s.queryShares(ctx, `SELECT `+shareCols+` FROM page_shares s WHERE s.page=? AND s.holds_generation=1 ORDER BY s.id`, page)
 }
 
 // HeldGenerations lists the page's generations whose files live shares
@@ -230,11 +228,7 @@ func (s *Store) ReplaceShare(ctx context.Context, oldID string, v Share) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM page_shares WHERE id=?`, oldID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO page_shares (id,page,generation,expires_at,slug,holds_generation,subdomain,download,user_label) VALUES (?,?,?,?,?,?,?,?,?)`,
-		v.ID, v.Page, v.Generation, optionalMS(v.ExpiresAt), nullable(v.Slug), v.HoldsGeneration, v.Subdomain, v.Download, v.User); err != nil {
-		if isUnique(err) {
-			return ErrExists
-		}
+	if err := insertShare(ctx, tx, v); err != nil {
 		return err
 	}
 	return tx.Commit()

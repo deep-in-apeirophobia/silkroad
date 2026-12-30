@@ -113,16 +113,67 @@ func (s *Server) handlePutShareUser(w http.ResponseWriter, r *http.Request) {
 		}
 		approver = a.telegramID
 	}
+	ctx := context.WithoutCancel(r.Context())
+	s.shareUserMu.Lock()
+	defer s.shareUserMu.Unlock()
+	old, err := s.st.GetShareUser(ctx, u.label)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.internalError(w, "get share user", err)
+		return
+	}
+	if old.TelegramID != approver { // before the change, so that a failure can be repeated
+		if err := s.dropInboxPerson(ctx, old); err != nil {
+			s.internalError(w, "deny the old Telegram account", err)
+			return
+		}
+	}
 	v := store.ShareUser{Label: u.label, Subject: u.subject, TelegramID: approver, CreatedAt: s.now()}
-	if err := s.st.PutShareUser(r.Context(), v); err != nil {
+	if err := s.st.PutShareUser(ctx, v); err != nil {
 		s.internalError(w, "save share user", err)
 		return
+	}
+	if approver != 0 {
+		// Everyone on the list may write to the inbox.
+		welcome := func(store.InboxPerson, store.InboxConversation) []store.Message { return nil }
+		if s.inboxConfigured() {
+			welcome = s.inboxNotice(inboxWelcome)
+		}
+		name := store.CleanLine(r.URL.Query().Get("name"), personNameRunes)
+		if _, added, err := s.st.AllowInboxPerson(ctx, approver, name, s.now(), welcome); err != nil {
+			s.internalError(w, "allow inbox person", err)
+			return
+		} else if added {
+			s.Wake()
+		}
 	}
 	s.log.Info("share user saved", "user", u.subject, "telegram_id", approver)
 	writeJSON(w, 200, v)
 }
 
-// handleDeleteShareUser takes the user's apps down, then forgets the user.
+// dropInboxPerson takes the inbox away from the Telegram account of u, who is
+// about to lose it, unless someone else on the owner's list has it too.
+func (s *Server) dropInboxPerson(ctx context.Context, u store.ShareUser) error {
+	if u.TelegramID == 0 {
+		return nil
+	}
+	if with, err := s.st.ShareUsers(ctx, u.TelegramID); err != nil || len(with) > 1 {
+		return err
+	}
+	cancelled, err := s.st.DenyInboxPerson(ctx, u.TelegramID, s.now())
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for kind, n := range cancelled {
+		s.mInboxJobs.Add(float64(n), kind, "cancelled")
+	}
+	return nil
+}
+
+// handleDeleteShareUser takes the user's apps and links down, then forgets the
+// user and closes the inbox to them.
 func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.pathSubject(w, r)
 	if !ok || !s.storageReady(w) {
@@ -131,10 +182,12 @@ func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithoutCancel(r.Context())
 	s.shareUserMu.Lock() // no approval in between
 	defer s.shareUserMu.Unlock()
-	if _, err := s.st.GetShareUser(ctx, u.label); errors.Is(err, store.ErrNotFound) {
+	user, err := s.st.GetShareUser(ctx, u.label)
+	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, 404, "not_found", "no such user", "")
 		return
-	} else if err != nil {
+	}
+	if err != nil {
 		s.internalError(w, "get share user", err)
 		return
 	}
@@ -148,6 +201,10 @@ func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 			s.storageError(w, "share_delete", err) // the user stays: run it again
 			return
 		}
+	}
+	if err := s.dropInboxPerson(ctx, user); err != nil { // the user stays: run it again
+		s.internalError(w, "deny inbox person", err)
+		return
 	}
 	if err := s.st.DeleteShareUser(ctx, u.label); err != nil {
 		s.internalError(w, "delete share user", err)
@@ -274,8 +331,9 @@ func (s *Server) hostURL(slug string) string {
 }
 
 // createUserShare makes the app or link q asks for. q.Generation, if set, is
-// the one the user approved.
-func (s *Server) createUserShare(ctx context.Context, q store.ShareRequest) (store.Share, error) {
+// the one the user approved. Of inbox, only Conversation, Owner and Replace
+// count; they are set when an inbox agent publishes (handleInboxShare).
+func (s *Server) createUserShare(ctx context.Context, q store.ShareRequest, inbox shareRequest) (store.Share, error) {
 	s.shareUserMu.Lock()
 	defer s.shareUserMu.Unlock()
 	if _, err := s.st.GetShareUser(ctx, q.Label); err != nil {
@@ -319,7 +377,8 @@ func (s *Server) createUserShare(ctx context.Context, q store.ShareRequest) (sto
 	if err := s.ensureCertName(ctx, q.Slug); err != nil {
 		return store.Share{}, err
 	}
-	return s.createShare(ctx, shareRequest{Page: q.Page, Slug: q.Slug, Permanent: true, Subdomain: true, Generation: q.Generation})
+	return s.createShare(ctx, shareRequest{Page: q.Page, Slug: q.Slug, Permanent: true, Subdomain: true, Generation: q.Generation,
+		Conversation: inbox.Conversation, Owner: inbox.Owner, Replace: inbox.Replace})
 }
 
 // ensureCertName puts slug's host on the users' certificate. Names of apps
@@ -462,7 +521,7 @@ func (s *Server) userApps(ctx context.Context, users []store.ShareUser) provider
 // handleUserButton acts on Approve, Decline and Remove, and reports whether
 // the press was one of them. Telegram vouches for who pressed.
 func (s *Server) handleUserButton(ctx context.Context, bot TelegramBot, q *provider.TelegramCallback) bool {
-	if q.Data == "" || !strings.ContainsRune(string([]rune{btnApprove, btnDecline, btnRevokeApp}), rune(q.Data[0])) {
+	if q.Data == "" || !strings.ContainsRune(string([]rune{btnApprove, btnDecline, btnRevokeApp, btnThread}), rune(q.Data[0])) {
 		return false
 	}
 	if q.Message == nil || !privateChat(q.From.ID, q.Message.Chat) {
@@ -476,7 +535,9 @@ func (s *Server) handleUserButton(ctx context.Context, bot TelegramBot, q *provi
 	cancel()
 	arg := q.Data[1:]
 	var text, result string
-	if !shareID.MatchString(arg) {
+	if q.Data[0] == btnThread {
+		text, result = s.inboxThreadButton(ctx, q.From.ID, arg)
+	} else if !shareID.MatchString(arg) {
 		text, result = "That button no longer works.", "invalid"
 	} else if q.Data[0] == btnRevokeApp {
 		text, result = s.userRemoveApp(ctx, q.From.ID, arg)
@@ -509,7 +570,7 @@ func (s *Server) userAnswer(ctx context.Context, from int64, id string, approve 
 		s.log.Info("share request declined", "user", q.Label, "page", q.Page, "identity", q.Identity)
 		return "Declined. Nothing was published.", "ok"
 	}
-	v, err := s.createUserShare(ctx, q)
+	v, err := s.createUserShare(ctx, q, shareRequest{})
 	var refused shareRefusal
 	var taken slugInUse
 	switch {

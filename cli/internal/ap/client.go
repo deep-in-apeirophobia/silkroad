@@ -2,6 +2,7 @@ package ap
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -81,6 +82,11 @@ func (c *Client) Stream(method, path string, body io.Reader, size int64, content
 // Do sends a request and returns the raw response body on 2xx. A nil in is
 // sent without a body. Non-2xx responses become *APIError.
 func (c *Client) Do(method, path string, in any) ([]byte, error) {
+	return c.DoContext(context.Background(), method, path, in)
+}
+
+// DoContext is Do with a context that ends the request early.
+func (c *Client) DoContext(ctx context.Context, method, path string, in any) ([]byte, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -89,7 +95,7 @@ func (c *Client) Do(method, path string, in any) ([]byte, error) {
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, c.cfg.GatewayURL+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.cfg.GatewayURL+path, body)
 	if err != nil {
 		return nil, err
 	}

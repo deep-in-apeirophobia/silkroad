@@ -259,7 +259,7 @@ func TestNormalizeEmail(t *testing.T) {
 func TestTelegramGetUpdates(t *testing.T) {
 	var got map[string]any
 	var path string
-	status, body := 200, `{"ok":true,"result":[{"update_id":7,"message":{"date":1800000000,"text":"/share site","from":{"id":42},"chat":{"id":42,"type":"private"}}}]}`
+	status, body := 200, `{"ok":true,"result":[{"update_id":7,"message":{"date":1800000000,"text":"/share site","from":{"id":42,"first_name":"Sara","last_name":"L"},"chat":{"id":42,"type":"private"}}}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
 		json.NewDecoder(r.Body).Decode(&got)
@@ -276,7 +276,7 @@ func TestTelegramGetUpdates(t *testing.T) {
 		t.Fatal(path, got)
 	}
 	m := ups[0].Message
-	if len(ups) != 1 || ups[0].UpdateID != 7 || m.Text != "/share site" || m.From.ID != 42 || m.Chat.ID != 42 || m.Chat.Type != "private" {
+	if len(ups) != 1 || ups[0].UpdateID != 7 || m.Text != "/share site" || m.From.ID != 42 || m.From.FirstName != "Sara" || m.From.LastName != "L" || m.Chat.ID != 42 || m.Chat.Type != "private" {
 		t.Fatalf("%+v", ups)
 	}
 	status, body = 409, `{"ok":false,"error_code":409,"description":"Conflict: terminated by other getUpdates request"}`
@@ -325,6 +325,11 @@ func TestTelegramBotCalls(t *testing.T) {
 	if err := tg.SetCommands(ctx, 5, []BotCommand{{Command: "share", Description: "Share"}}); err != nil {
 		t.Fatal(err)
 	}
+	n := len(calls)
+	if err := tg.Typing(ctx, 5); err != nil || calls[n].path != "sendChatAction" || calls[n].body != `{"action":"typing","chat_id":5}` {
+		t.Fatal(err, calls[n:])
+	}
+	calls = calls[:n]
 	result = `[{"update_id":3,"callback_query":{"id":"q2","from":{"id":5},"data":"d7",
 		"message":{"message_id":9,"date":1,"text":"see link","chat":{"id":5,"type":"private"},
 		"entities":[{"type":"text_link","offset":4,"length":4,"url":"https://p/a/"}]}}}]`

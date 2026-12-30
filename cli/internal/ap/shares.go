@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -42,15 +43,29 @@ func (c *cmd) share(args []string) error {
 	subdomain := fs.Bool("subdomain", false, "")
 	download := fs.Bool("download", false, "")
 	user := fs.String("user", "", "")
+	conversation := fs.String("conversation", "", "")
+	app := fs.String("app", "", "")
+	replace := fs.Bool("replace", false, "")
 	pos, err := c.parse(fs, args)
 	if err != nil {
 		return err
 	}
-	ttlSet, slugSet := false, false
-	fs.Visit(func(f *flag.Flag) {
-		ttlSet = ttlSet || f.Name == "ttl-days"
-		slugSet = slugSet || f.Name == "slug"
-	})
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	ttlSet, slugSet := set["ttl-days"], set["slug"]
+	if set["conversation"] {
+		if len(pos) != 1 || slugSet || *permanent || *subdomain || *download || set["user"] || *ttl < 1 || *ttl > 7 ||
+			(set["app"] && (*app == "" || ttlSet)) || (*replace && *app == "") {
+			return usagef("usage: ap share <page> --conversation <id> [--ttl-days 1-7 | --app <name> [--replace]]")
+		}
+		if err := checkPageName(pos[0]); err != nil {
+			return err
+		}
+		return c.shareInbox(pos[0], *conversation, *ttl, *app, *replace)
+	}
+	if set["app"] || *replace {
+		return usagef("--app and --replace need --conversation")
+	}
 	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) || (*subdomain && !*permanent) || (*user != "" && (*download || !*subdomain && (slugSet || *ttl > 7))) || (slugSet && *slug == "") {
 		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent [--subdomain]]] [--user <user> | --download]; for a user: either --slug with --permanent and --subdomain, or a link for at most 7 days")
 	}
@@ -107,23 +122,60 @@ func (c *cmd) share(args []string) error {
 		return fmt.Errorf("the gateway made a different share than asked (slug %q, expires %q, subdomain %t, download %t): it may predate that option; revoke it with `ap share revoke %s`",
 			v.Slug, v.ExpiresAt, v.Subdomain, v.Download, v.ID)
 	}
+	c.printShare(data, v, *user != "")
+	return nil
+}
+
+// printShare prints the address. app says that it is a person's own, which
+// keeps its version after a republish.
+func (c *cmd) printShare(data []byte, v share, app bool) {
 	if c.json {
 		c.writeRaw(data)
-	} else {
-		fmt.Fprintln(c.stdout, v.URL)
-		if v.ExpiresAt == "" {
-			if *user != "" {
-				fmt.Fprintf(c.stderr, "share %s never expires and keeps showing this version of %s\n", v.ID, v.Page)
-				return nil
-			}
-			fmt.Fprintf(c.stderr, "share %s never expires; after a republish of %s it serves this version for 7 more days\n", v.ID, v.Page)
-		} else {
-			fmt.Fprintf(c.stderr, "share %s expires %s\n", v.ID, v.ExpiresAt)
-		}
-		if v.Download {
-			fmt.Fprintf(c.stderr, "visitors can download every file of the page, linked or not: %s?__zip_download\n", v.URL)
-		}
+		return
 	}
+	fmt.Fprintln(c.stdout, v.URL)
+	switch {
+	case v.ExpiresAt != "":
+		fmt.Fprintf(c.stderr, "share %s expires %s\n", v.ID, v.ExpiresAt)
+	case app:
+		fmt.Fprintf(c.stderr, "share %s never expires and keeps showing this version of %s\n", v.ID, v.Page)
+	default:
+		fmt.Fprintf(c.stderr, "share %s never expires; after a republish of %s it serves this version for 7 more days\n", v.ID, v.Page)
+	}
+	if v.Download {
+		fmt.Fprintf(c.stderr, "visitors can download every file of the page, linked or not: %s?__zip_download\n", v.URL)
+	}
+}
+
+var conversationID = regexp.MustCompile(`^c[a-z2-7]{10}$`)
+
+// shareInbox implements `ap share <page> --conversation <id>`: a link, or with
+// app the person's own address, that an inbox agent may make itself, for a page
+// named after its conversation (docs/inbox.md, "Sharing").
+func (c *cmd) shareInbox(page, conversation string, ttlDays int, app string, replace bool) error {
+	if !conversationID.MatchString(conversation) {
+		return usagef("invalid conversation ID %q: use the one at the start of your prompt", conversation)
+	}
+	if !strings.HasPrefix(page, conversation+"-") {
+		return usagef("the page must be named %s-<what> to be shared with this conversation: publish it again with that --name", conversation)
+	}
+	body := map[string]any{"page": page, "ttl_days": ttlDays}
+	if app != "" {
+		if !slugPattern.MatchString(app) || strings.HasSuffix(app, "-") || (len(app) > 3 && app[2:4] == "--") {
+			return usagef("invalid app name %q: lowercase letters, digits and -, not at either end", app)
+		}
+		body = map[string]any{"page": page, "app": app, "replace": replace}
+	}
+	cl, err := c.client()
+	if err != nil {
+		return err
+	}
+	var v share
+	data, err := cl.DoJSON(http.MethodPost, "/v1/inbox/conversations/"+conversation+"/shares", body, &v)
+	if err != nil {
+		return err
+	}
+	c.printShare(data, v, app != "")
 	return nil
 }
 
@@ -161,9 +213,9 @@ func (c *cmd) shareList(args []string) error {
 	tw := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tPAGE\tEXPIRES\tDOWNLOAD\tURL")
 	for _, v := range links {
-		url := v.URL
-		if url == "" {
-			url = "-" // only the owner's key gets URLs
+		link := v.URL
+		if link == "" {
+			link = "-" // only the owner's key gets URLs
 		}
 		expires := v.ExpiresAt
 		if expires == "" {
@@ -173,7 +225,7 @@ func (c *cmd) shareList(args []string) error {
 		if v.Download {
 			download = "yes"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", v.ID, v.Page, expires, download, url)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", v.ID, v.Page, expires, download, link)
 	}
 	return tw.Flush()
 }
@@ -220,19 +272,27 @@ type shareUserView struct {
 func (c *cmd) userAdd(args []string) error {
 	fs := c.flags("user add")
 	telegram := fs.String("telegram", "", "")
+	name := fs.String("name", "", "")
 	pos, err := c.parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 || !shareUser.MatchString(pos[0]) {
-		return usagef("usage: ap user add <user> [--telegram <user id>]; %s", shareUserUsage)
+		return usagef("usage: ap user add <user> [--telegram <user id>] [--name <name>]; %s", shareUserUsage)
 	}
-	path := "/v1/share-users/" + pos[0]
+	query := url.Values{}
+	if n := strings.TrimSpace(*name); n != "" {
+		query.Set("name", n)
+	}
 	if *telegram != "" {
 		if !shareUser.MatchString("telegram:" + *telegram) {
 			return usagef("--telegram wants a numeric user id")
 		}
-		path += "?telegram_id=" + *telegram
+		query.Set("telegram_id", *telegram)
+	}
+	path := "/v1/share-users/" + pos[0]
+	if len(query) > 0 {
+		path += "?" + query.Encode()
 	}
 	cl, err := c.client()
 	if err != nil {
@@ -249,9 +309,9 @@ func (c *cmd) userAdd(args []string) error {
 	}
 	fmt.Fprintf(c.stdout, "added %s; apps go to <app>.%s.<shares domain>\n", u.Subject, u.Label)
 	if u.TelegramID == 0 {
-		fmt.Fprintln(c.stderr, "no Telegram account: you approve this user's apps yourself")
+		fmt.Fprintln(c.stderr, "no Telegram account: they cannot write to the bot, and you approve their apps yourself")
 	} else {
-		fmt.Fprintln(c.stderr, "they must open the bot in Telegram and press Start once, so that it can ask them")
+		fmt.Fprintln(c.stderr, "they can write to the bot, once they have opened it in Telegram and pressed Start")
 	}
 	return nil
 }

@@ -197,6 +197,14 @@ else
     | select(any(.spec.template.spec.containers[].env[]?; .name | IN("GH_TOKEN", "AGENT_GITHUB_APP"))
         or any(.spec.template.spec.volumes[]?; .secret.secretName == "agent-github-ssh"))
     | .metadata.namespace'
+  check "the Telegram inbox (AP_INBOX) in agents-untrusted only" '
+    select(agent_ns and .kind == "StatefulSet" and .metadata.namespace != "agents-untrusted")
+    | select(any(.spec.template.spec.containers[].env[]?; .name | startswith("AP_INBOX")))
+    | .metadata.namespace'
+  check "the gateway gives inbox jobs to sa:agents-untrusted:agent only" '
+    select(.kind == "Deployment" and .metadata.name == "gateway")
+    | .spec.template.spec.containers[].env[]?
+    | select(.name == "AP_INBOX_IDENTITY" and .value != "sa:agents-untrusted:agent") | .value'
   for ns in agents-main agents-untrusted; do
     check "$ns: default deny for ingress and egress" '
       [.[] | select(.kind == "NetworkPolicy" and .metadata.namespace == "'"$ns"'"

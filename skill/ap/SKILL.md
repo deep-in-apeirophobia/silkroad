@@ -1,6 +1,6 @@
 ---
 name: ap
-description: Use the `ap` CLI to message the owner (blocked, finished, need a decision), to publish an HTML report or static site (`ap publish`), to request a public page link (`ap share`), to keep files between tasks (`ap artifact`), to deploy and debug a small Go or Rust service on the cluster (`ap deploy`, `ap status`, `ap logs`, `ap db create`), to check delivery of a sent message, to see your identity and grants, and to handle an `ap` permission error (exit 4, `grant_required`, `owner_command`).
+description: Use the `ap` CLI to message the owner (blocked, finished, need a decision), to publish an HTML report or static site (`ap publish`), to request a public page link or share a page with a Telegram inbox conversation (`ap share`), to keep files between tasks (`ap artifact`), to deploy and debug a small Go or Rust service on the cluster (`ap deploy`, `ap status`, `ap logs`, `ap db create`), to check delivery of a sent message, to see your identity and grants, and to handle an `ap` permission error (exit 4, `grant_required`, `owner_command`).
 ---
 
 # ap
@@ -91,7 +91,9 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   a zip. On a public link that works only if it was made with `--download`.
 - If `ap publish` warns about hidden files or source maps you did not mean to
   publish, remove them and publish again.
-- For a public link, ask the owner to run `ap share <page> [--ttl-days N]`
+- If you are answering a Telegram inbox conversation, make the public link
+  yourself: see "Share with a Telegram inbox conversation" below.
+- For a public link in any other case, ask the owner to run `ap share <page> [--ttl-days N]`
   and send back the URL. `--slug <name>` gives a readable URL
   (`share.<domain>/<name>/`) that anyone can guess and search engines may
   index (it is listed in the share host's sitemap); suggest it only for pages
@@ -141,6 +143,28 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   reusing one of your own replaces that page. Generic defaults such as `dist` or
   `report` are refused.
 - `ap page list`, `ap page show <name>`, `ap page rm <name>`.
+
+### Share with a Telegram inbox conversation
+
+Only when your prompt starts with `[inbox <job id>] conversation <id>`: you are
+answering a person over Telegram, who cannot open tailnet URLs. Name the page
+after the conversation and make the link yourself:
+
+```sh
+ap publish ./out --name <conversation-id>-<slug>
+ap share <conversation-id>-<slug> --conversation <conversation-id>   # prints the public link
+```
+
+- Put the printed `https://share...` link in your final reply. It works for 7
+  days (`--ttl-days 1-30`) for anyone who has it, so publish only what this person
+  may see.
+- Use the conversation ID of the current prompt, never another one. A page whose
+  name does not start with it is refused (exit 2).
+- Publishing the page again ends the link: run `ap share` again and send the new
+  one.
+- Exit 4 `forbidden`: the page is not yours, the person is no longer allowed or 20
+  links were made today. Do not retry; answer without the link and say so.
+- `--slug` and `--permanent` do not work here.
 
 ### Artifacts
 
@@ -311,7 +335,7 @@ logs again or ask.
 Every identity may message **the owner only**. Any other recipient or channel
 needs a grant that only the owner can create. `ap whoami --json` shows your
 name and grants. The `ap identity`, `ap grant`, `ap secret set|rm`, `ap protect`,
-`ap unprotect`, `ap expose`, `ap unexpose`, `ap service repo` and `ap service rm --purge` commands are owner
+`ap unprotect`, `ap inbox`, `ap expose`, `ap unexpose`, `ap service repo` and `ap service rm --purge` commands are owner
 commands; running them with your credentials fails with exit 4.
 
 In cluster-main, `git` and `gh` call `ap github` for their GitHub tokens by
