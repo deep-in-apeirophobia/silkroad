@@ -13,28 +13,38 @@ import (
 	"agent-platform/pages/internal/s3"
 )
 
-// zipParam on any path of a tailnet page downloads the whole page. Public
-// shares ignore it: a zip would reveal files that nothing links to.
+// zipParam on any path of a page downloads the whole page. A public share
+// ignores it unless the owner allowed downloads (current.Download), since a
+// zip reveals files that nothing links to.
 const zipParam = "__zip_download"
 
 // maxZips bounds concurrent downloads: each holds a file listing and a
 // compressor in memory, and reads up to 5000 objects.
-const maxZips = 4
+const (
+	maxZips       = 4
+	maxPublicZips = 2
+)
 
 // errListingMoved means the page kept being republished while it was listed.
 var errListingMoved = errors.New("page changed while it was being listed")
 
-func (s *Server) serveZip(w http.ResponseWriter, r *http.Request, name string) {
+// serveZip sends page name as a zip. share is nil on the tailnet.
+func (s *Server) serveZip(w http.ResponseWriter, r *http.Request, name string, share *current) {
+	w.Header().Set("Cache-Control", "no-store")
+	if share != nil {
+		w.Header().Set("X-Robots-Tag", "noindex") // a slug request dropped it
+	}
 	select {
 	case s.zips <- struct{}{}:
 		defer func() { <-s.zips }()
 	default:
 		w.Header().Set("Retry-After", "10")
-		s.plainError(w, http.StatusServiceUnavailable)
+		// Not plainError, whose 404 on public links would say the link is dead.
+		http.Error(w, "503 too many downloads in progress, try again shortly", http.StatusServiceUnavailable)
 		return
 	}
 
-	prefix, files, err := s.listPage(r.Context(), name)
+	prefix, files, err := s.listPage(r.Context(), name, share)
 	if err != nil {
 		s.lookupFailed(w, r, name, err)
 		return
@@ -44,17 +54,17 @@ func (s *Server) serveZip(w http.ResponseWriter, r *http.Request, name string) {
 		return
 	}
 
+	label := zipLabel(name, share)
 	h := w.Header()
 	h.Set("Content-Type", "application/zip")
-	h.Set("Content-Disposition", `attachment; filename="`+name+`.zip"`) // name is [a-z0-9-]
+	h.Set("Content-Disposition", `attachment; filename="`+label+`.zip"`) // label is [a-z0-9-]
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodHead {
 		return
 	}
 	cw := &countingWriter{w: w}
-	err = s.writeZip(r.Context(), cw, name, prefix, files)
+	err = s.writeZip(r.Context(), cw, label, prefix, files)
 	s.mBytes.Add(float64(cw.n))
 	if err != nil {
 		if r.Context().Err() == nil {
@@ -66,37 +76,77 @@ func (s *Server) serveZip(w http.ResponseWriter, r *http.Request, name string) {
 	}
 }
 
-// listPage lists every file of the page's current generation. No files means
-// there is no such page.
+// zipLabel names the zip and the folder in it. A token link does not tell its
+// visitors the page's name, so neither does its zip.
+func zipLabel(name string, share *current) string {
+	if share == nil {
+		return name
+	}
+	if slug, ok := shareSlug(share); ok {
+		return slug
+	}
+	return "page"
+}
+
+// shareSlug returns the slug of a slug share.
+func shareSlug(share *current) (string, bool) {
+	slug, ok := strings.CutPrefix(share.key, "slugs/")
+	return strings.TrimSuffix(slug, ".json"), ok
+}
+
+// generationNow returns the generation to download, read past the cache, or
+// "" if the page or the share is gone.
+func (s *Server) generationNow(ctx context.Context, name string, share *current) (string, error) {
+	want := ""
+	if share != nil {
+		v, err := s.shares.fetch(ctx, share.key)
+		if err != nil || v == nil || !v.Download || v.Page != name || v.Subdomain != share.Subdomain || v.expired(s.now()) {
+			return "", err
+		}
+		if _, isSlug := shareSlug(v); isSlug && v.HoldsGeneration {
+			return v.Generation, nil
+		}
+		want = v.Generation
+	}
+	cur, err := s.cache.fetch(ctx, name)
+	if err != nil || cur == nil || cur.expired(s.now()) || (share != nil && cur.Generation != want) {
+		return "", err
+	}
+	return cur.Generation, nil
+}
+
+// listPage lists every file of the generation to download. No files means
+// there is no such page or share.
 //
-// The gateway changes current.json before it deletes a generation's files. So
-// if current.json, read past the cache, still names the generation after the
-// listing, the listing is complete.
-func (s *Server) listPage(ctx context.Context, name string) (prefix string, files []s3.ListedObject, err error) {
+// The gateway changes current.json, and removes or expires the record of a
+// share that holds a generation, before it deletes the generation's files. So
+// if the generation is still the one to download after the listing, the
+// listing is complete.
+func (s *Server) listPage(ctx context.Context, name string, share *current) (prefix string, files []s3.ListedObject, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cur, err := s.cache.fetch(ctx, name)
+	gen, err := s.generationNow(ctx, name, share)
 	for range 3 {
-		if err != nil || cur == nil || cur.expired(s.now()) {
+		if err != nil || gen == "" {
 			return "", nil, err
 		}
-		prefix, _ = objectKey(name, cur.Generation, "")
+		prefix, _ = objectKey(name, gen, "")
 		if files, err = (countingStore{s}).List(ctx, prefix); err != nil {
 			return "", nil, err
 		}
-		gen := cur.Generation
-		if cur, err = s.cache.fetch(ctx, name); err == nil && cur != nil && cur.Generation == gen {
+		listed := gen
+		if gen, err = s.generationNow(ctx, name, share); err == nil && gen == listed {
 			return prefix, files, nil
 		}
 	}
-	if err == nil && cur != nil {
+	if err == nil && gen != "" {
 		err = errListingMoved
 	}
 	return "", nil, err
 }
 
-// writeZip streams files into a zip, under a folder named after the page.
-func (s *Server) writeZip(ctx context.Context, w io.Writer, name, prefix string, files []s3.ListedObject) error {
+// writeZip streams files into a zip, all under folder.
+func (s *Server) writeZip(ctx context.Context, w io.Writer, folder, prefix string, files []s3.ListedObject) error {
 	zw := zip.NewWriter(w)
 	for _, f := range files {
 		// The gateway stores only clean paths. Check again, since whoever
@@ -108,7 +158,7 @@ func (s *Server) writeZip(ctx context.Context, w io.Writer, name, prefix string,
 		if _, ok := filePath(rel); !ok {
 			return fmt.Errorf("unusable key %q", f.Key)
 		}
-		if err := s.zipFile(ctx, zw, name+"/"+rel, f); err != nil {
+		if err := s.zipFile(ctx, zw, folder+"/"+rel, f); err != nil {
 			return fmt.Errorf("%s: %w", f.Key, err)
 		}
 	}

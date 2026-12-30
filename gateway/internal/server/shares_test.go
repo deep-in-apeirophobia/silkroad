@@ -372,6 +372,55 @@ func TestSlugShareRecovery(t *testing.T) {
 	}
 }
 
+func TestDownloadShares(t *testing.T) {
+	e := newStorageEnv(t, func(c *Config) {
+		c.ShareBaseURL = "https://share.example.com"
+		c.ShareKey = strings.Repeat("x", 32)
+	})
+	agent := e.identity("builder", "agent")
+	site := makeTarGz(t, file("index.html", "app"))
+	e.publish(agent, "site", site, "")
+
+	const q = "/v1/pages/site/shares?"
+	if r := e.do("POST", q+"ttl_days=3&download=true", agent, nil); r.str("error", "owner_command") != "ap share site --ttl-days 3 --download" {
+		t.Fatal(r.raw)
+	}
+	if r := e.do("POST", q+"download=maybe", e.adminKey, nil); r.code != 400 {
+		t.Fatal(r.raw)
+	}
+	record := func(key string) string {
+		b, _ := e.fake.Object("pages", key)
+		return string(b)
+	}
+
+	// Opt-in, for token and slug links.
+	r := e.do("POST", q, e.adminKey, nil)
+	if r.code != 200 || strings.Contains(r.raw+record(shareKey(r.str("id"))), "download") {
+		t.Fatal(r.raw)
+	}
+	r = e.do("POST", q+"download=true", e.adminKey, nil)
+	if r.body["download"] != true || !strings.Contains(record(shareKey(r.str("id"))), `"download":true`) {
+		t.Fatal(r.raw)
+	}
+	r = e.do("POST", q+"slug=app&permanent=true&download=true", e.adminKey, nil)
+	if r.body["download"] != true || !strings.Contains(record(slugKey("app")), `"download":true`) {
+		t.Fatal(r.raw)
+	}
+	if l := e.do("GET", "/v1/shares", e.adminKey, nil); strings.Count(l.raw, `"download":true`) != 2 {
+		t.Fatal(l.raw)
+	}
+	// It survives the rewrite that a republish makes, and sharing the page
+	// again without it turns it off.
+	e.publish(agent, "site", site, "")
+	if got := record(slugKey("app")); !strings.Contains(got, `"download":true`) || strings.Contains(got, `"expires_at":null`) {
+		t.Fatal(got)
+	}
+	e.do("POST", q+"slug=app&permanent=true", e.adminKey, nil)
+	if got := record(slugKey("app")); got == "" || strings.Contains(got, "download") {
+		t.Fatal(got)
+	}
+}
+
 func TestSubdomainShares(t *testing.T) {
 	e := newStorageEnv(t, func(c *Config) {
 		c.ShareBaseURL = "https://share.example.com"

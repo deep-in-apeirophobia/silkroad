@@ -88,14 +88,16 @@ Agent commands:
                                    (needs credential.useHttpPath; see docs/github-app.md)
 
 Owner commands (admin key required):
-  ap share <page> [--ttl-days N] [--slug NAME [--permanent [--subdomain]]]
+  ap share <page> [--ttl-days N] [--slug NAME [--permanent [--subdomain]]] [--download]
                                    public link for this generation, 1-30 days (default 7);
                                    --slug: share.<domain>/NAME/ instead of a signed token,
                                    indexable and listed in the share host's sitemap;
                                    --permanent: never expires, outlives the page's TTL;
                                    a republish gives it 7 days on the old version;
                                    --subdomain: NAME.<shares domain> as its own origin,
-                                   for installable and offline apps (service workers)
+                                   for installable and offline apps (service workers);
+                                   --download: adding ?__zip_download to the link downloads
+                                   the whole page as a zip, unlinked files included
   ap share list [<page>]           list active links and IDs
   ap share revoke <share-id>       disable a public link
   ap identity create <name> [--kind agent|admin|ci]

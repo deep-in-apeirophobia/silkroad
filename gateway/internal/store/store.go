@@ -162,6 +162,8 @@ var migrations = []string{
 	);`,
 	// A slug share that is its own host rather than a path on the share host.
 	`ALTER TABLE page_shares ADD COLUMN subdomain INTEGER NOT NULL DEFAULT 0;`,
+	// Whether visitors may download the whole page as a zip.
+	`ALTER TABLE page_shares ADD COLUMN download INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -79,6 +79,9 @@ func New(cfg Config) *Server {
 	}
 	s := &Server{store: cfg.Store, log: cfg.Logger, now: cfg.Now, metrics: pmetrics.NewRegistry(),
 		zips: make(chan struct{}, maxZips)}
+	if cfg.Public {
+		s.zips = make(chan struct{}, maxPublicZips)
+	}
 	m := s.metrics
 	s.mHTTP = m.Counter("ap_pages_http_requests_total", "HTTP requests by route and status code.", "route", "code")
 	s.mBytes = m.Counter("ap_pages_response_bytes_total", "Page body bytes sent.")
@@ -294,8 +297,8 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, name, rest st
 		redirect(w, r, "/"+name+"/")
 		return
 	}
-	if share == nil && r.URL.Query().Has(zipParam) {
-		s.serveZip(w, r, name)
+	if (share == nil || share.Download) && r.URL.Query().Has(zipParam) {
+		s.serveZip(w, r, name, share)
 		return
 	}
 	file, ok := filePath(rest)

@@ -121,6 +121,55 @@ func TestZipDownloadCutShort(t *testing.T) {
 	}
 }
 
+func TestPublicZipDownload(t *testing.T) {
+	h := publicHarness(t)
+	h.srv = New(Config{Store: h.store, Public: true, ShareKey: strings.Repeat("x", 32), Now: h.clock.now, WildcardDomains: []string{"apps.example"}})
+	allow := func(record string) string { return strings.Replace(record, "{", `{"download":true,`, 1) }
+	h.store.publish("site", "g0", nil, map[string]string{"index.html": "held"})
+	h.store.publish("site", "g1", nil, map[string]string{"index.html": "report", "img/file": "asset"})
+	h.store.put("shares/"+testID+".json", allow(testRecord))
+	h.store.put("slugs/demo.json", allow(testRecord))
+	h.store.put("slugs/held.json", `{"page":"site","generation":"g0","expires_at":null,"holds_generation":true,"download":true}`)
+	h.store.put("slugs/app.json", `{"page":"site","generation":"g0","expires_at":null,"holds_generation":true,"subdomain":true,"download":true}`)
+
+	for _, c := range []struct {
+		target, label string
+		files         map[string]string
+	}{
+		// A token zip does not give away the page's name.
+		{"/" + testToken + "/", "page", map[string]string{"page/index.html": "report", "page/img/file": "asset"}},
+		{"/demo/", "demo", map[string]string{"demo/index.html": "report", "demo/img/file": "asset"}},
+		{"/held/", "held", map[string]string{"held/index.html": "held"}},
+		{"https://app.apps.example/", "app", map[string]string{"app/index.html": "held"}},
+	} {
+		w := h.do("GET", c.target+"?__zip_download")
+		if w.Code != 200 || w.Header().Get("Content-Disposition") != `attachment; filename="`+c.label+`.zip"` ||
+			w.Header().Get("X-Robots-Tag") != "noindex" || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("GET %s = %d %v", c.target, w.Code, w.Header())
+		}
+		if got := unzip(t, w.Body.Bytes()); !maps.Equal(got, c.files) {
+			t.Fatalf("GET %s: %v", c.target, got)
+		}
+	}
+
+	for range maxPublicZips {
+		h.srv.zips <- struct{}{}
+	}
+	h.expectBody("/demo/?__zip_download", 503, "")
+	for range maxPublicZips {
+		<-h.srv.zips
+	}
+
+	// Records are read past the cache, so a revoked, disallowed or republished
+	// share stops at once.
+	h.store.put("slugs/demo.json", testRecord)
+	h.expectBody("/demo/?__zip_download", 404, "")
+	h.store.del("slugs/held.json")
+	h.expectBody("/held/?__zip_download", 404, "")
+	h.store.publish("site", "g2", nil, map[string]string{"index.html": "new"})
+	h.expectBody("/"+testToken+"/?__zip_download", 404, "404 not found\n")
+}
+
 func TestPublicIgnoresZipDownload(t *testing.T) {
 	h := publicHarness(t)
 	h.expectBody("/"+testToken+"/?__zip_download", 200, "report")

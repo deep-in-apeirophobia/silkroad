@@ -17,6 +17,7 @@ type share struct {
 	URL       string `json:"url"`
 	ExpiresAt string `json:"expires_at"`
 	Subdomain bool   `json:"subdomain"`
+	Download  bool   `json:"download"`
 }
 
 func (c *cmd) share(args []string) error {
@@ -37,6 +38,7 @@ func (c *cmd) share(args []string) error {
 	slug := fs.String("slug", "", "")
 	permanent := fs.Bool("permanent", false, "")
 	subdomain := fs.Bool("subdomain", false, "")
+	download := fs.Bool("download", false, "")
 	pos, err := c.parse(fs, args)
 	if err != nil {
 		return err
@@ -47,7 +49,7 @@ func (c *cmd) share(args []string) error {
 		slugSet = slugSet || f.Name == "slug"
 	})
 	if len(pos) != 1 || *ttl < 1 || *ttl > 30 || (*permanent && (*slug == "" || ttlSet)) || (*subdomain && !*permanent) || (slugSet && *slug == "") {
-		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent [--subdomain]]]")
+		return usagef("usage: ap share <page> [--ttl-days 1-30] [--slug <name> [--permanent [--subdomain]]] [--download]")
 	}
 	if err := checkPageName(pos[0]); err != nil {
 		return err
@@ -68,6 +70,9 @@ func (c *cmd) share(args []string) error {
 		}
 		path += "&subdomain=true"
 	}
+	if *download {
+		path += "&download=true"
+	}
 	cl, err := c.client()
 	if err != nil {
 		return err
@@ -77,11 +82,11 @@ func (c *cmd) share(args []string) error {
 	if err != nil {
 		return err
 	}
-	// A gateway that predates slugs or subdomains ignores the parameters and makes a
-	// token share: never hand that out as if it were what was asked for.
-	if v.Slug != *slug || (*permanent && v.ExpiresAt != "") || v.Subdomain != *subdomain {
-		return fmt.Errorf("the gateway made a different share than asked (slug %q, expires %q, subdomain %t): it may predate slug, permanent or subdomain shares; revoke it with `ap share revoke %s`",
-			v.Slug, v.ExpiresAt, v.Subdomain, v.ID)
+	// A gateway that predates one of these ignores its parameter and
+	// makes another kind of share: never hand that out as if it were what was asked for.
+	if v.Slug != *slug || (*permanent && v.ExpiresAt != "") || v.Subdomain != *subdomain || v.Download != *download {
+		return fmt.Errorf("the gateway made a different share than asked (slug %q, expires %q, subdomain %t, download %t): it may predate that option; revoke it with `ap share revoke %s`",
+			v.Slug, v.ExpiresAt, v.Subdomain, v.Download, v.ID)
 	}
 	if c.json {
 		c.writeRaw(data)
@@ -91,6 +96,9 @@ func (c *cmd) share(args []string) error {
 			fmt.Fprintf(c.stderr, "share %s never expires; after a republish of %s it serves this version for 7 more days\n", v.ID, v.Page)
 		} else {
 			fmt.Fprintf(c.stderr, "share %s expires %s\n", v.ID, v.ExpiresAt)
+		}
+		if v.Download {
+			fmt.Fprintf(c.stderr, "visitors can download every file of the page, linked or not: %s?__zip_download\n", v.URL)
 		}
 	}
 	return nil
@@ -128,7 +136,7 @@ func (c *cmd) shareList(args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tPAGE\tEXPIRES\tURL")
+	fmt.Fprintln(tw, "ID\tPAGE\tEXPIRES\tDOWNLOAD\tURL")
 	for _, v := range links {
 		url := v.URL
 		if url == "" {
@@ -138,7 +146,11 @@ func (c *cmd) shareList(args []string) error {
 		if expires == "" {
 			expires = "never"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", v.ID, v.Page, expires, url)
+		download := "no"
+		if v.Download {
+			download = "yes"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", v.ID, v.Page, expires, download, url)
 	}
 	return tw.Flush()
 }
