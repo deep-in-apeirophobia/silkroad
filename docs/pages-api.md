@@ -371,7 +371,7 @@ page and artifact calls return `storage_unavailable`.
   `index.html` redirects to the same path plus `/`, so relative links work.
 - `?__zip_download` (any value or none) on any path of a page answers with the
   whole page as a zip attachment, `<name>.zip`, including files nothing links
-  to. Any path rule failure other than the page name is ignored. Four at a
+  to. Any path rule failure other than the page name is ignored. Two at a
   time; beyond that `503` with `Retry-After`. For public links see
   "Downloads" above.
 - Missing or expired page, or missing file: `404`. So is any request path

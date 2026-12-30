@@ -152,11 +152,11 @@ func TestPublicZipDownload(t *testing.T) {
 		}
 	}
 
-	for range maxPublicZips {
+	for range maxZips {
 		h.srv.zips <- struct{}{}
 	}
 	h.expectBody("/demo/?__zip_download", 503, "")
-	for range maxPublicZips {
+	for range maxZips {
 		<-h.srv.zips
 	}
 

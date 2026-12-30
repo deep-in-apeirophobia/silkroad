@@ -79,9 +79,6 @@ func New(cfg Config) *Server {
 	}
 	s := &Server{store: cfg.Store, log: cfg.Logger, now: cfg.Now, metrics: pmetrics.NewRegistry(),
 		zips: make(chan struct{}, maxZips)}
-	if cfg.Public {
-		s.zips = make(chan struct{}, maxPublicZips)
-	}
 	m := s.metrics
 	s.mHTTP = m.Counter("ap_pages_http_requests_total", "HTTP requests by route and status code.", "route", "code")
 	s.mBytes = m.Counter("ap_pages_response_bytes_total", "Page body bytes sent.")

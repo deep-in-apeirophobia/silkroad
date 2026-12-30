@@ -75,8 +75,7 @@ share links on that host. See
   `<name>.zip`, with the files in a folder `<name>/`. It is built while it is
   sent, never held in memory or on disk. If a file cannot be read the
   connection is cut, so a zip that downloads completely has every file. At
-  most 4 downloads run at once (2 in public mode); more get `503`. Public
-  mode ignores the parameter unless the share record has `download`.
+  most 2 downloads run at once; more get `503`. Public mode ignores the parameter unless the share record has `download`.
 - Expiry is checked on every request against the cached `expires_at`, so a
   page stops being served at its expiry even if the gateway's sweep has not
   run.

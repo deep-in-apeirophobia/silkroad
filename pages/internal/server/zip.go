@@ -18,12 +18,10 @@ import (
 // zip reveals files that nothing links to.
 const zipParam = "__zip_download"
 
-// maxZips bounds concurrent downloads: each holds a file listing and a
-// compressor in memory, and reads up to 5000 objects.
-const (
-	maxZips       = 4
-	maxPublicZips = 2
-)
+// maxZips bounds concurrent downloads. Each holds every file name of the page
+// twice (the listing and the zip's directory), which for 5000 files with the
+// longest allowed paths comes to about 20 MiB of the pod's 64 MiB.
+const maxZips = 2
 
 // errListingMoved means the page kept being republished while it was listed.
 var errListingMoved = errors.New("page changed while it was being listed")
