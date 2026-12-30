@@ -187,6 +187,8 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.As(err, &se):
 		s.storageError(w, "share_put", err)
+	case errors.Is(err, errPageBusy):
+		writeError(w, 409, "conflict", fmt.Sprintf("page %q is busy, probably being published; no link was made, try again when it is done", name), "")
 	case errors.As(err, &taken):
 		writeError(w, 409, "conflict", fmt.Sprintf("slug %q is in use by share %s of page %q; revoke it first", slug, taken.ID, taken.Page), "")
 	case errors.Is(err, store.ErrNotFound):
@@ -217,11 +219,24 @@ type shareRequest struct {
 	Download bool
 }
 
+// errPageBusy means something else, most likely a publish, still held the
+// page after shareLockWait.
+var errPageBusy = errors.New("page is busy")
+
+// shareLockWait is long enough for a sweep or a small publish to finish. A
+// share must not wait for a long publish (up to longRequestTimeout): it would
+// stop the Telegram bot, which handles one command at a time, and could make a
+// public link after an HTTP caller had given up and reported a failure.
+const shareLockWait = 2 * time.Second
+
 // createShare links the page's current generation for req.Days, capped at
 // the page's expiry. It returns store.ErrNotFound for a missing or expired
-// page. The caller has checked that the owner asked for it.
+// page and errPageBusy while it is being published. The caller has checked that the owner asked for it.
 func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share, error) {
-	unlock := s.pageLocks.lock(req.Page)
+	unlock, ok := s.pageLocks.tryLockFor(req.Page, shareLockWait)
+	if !ok {
+		return store.Share{}, errPageBusy
+	}
 	defer unlock()
 	p, err := s.st.GetPage(ctx, req.Page)
 	if err == nil && p.Expired(s.now()) {

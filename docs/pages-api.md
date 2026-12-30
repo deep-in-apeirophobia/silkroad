@@ -89,7 +89,8 @@ or revocation gets `403 grant_required` with `owner_command` and
   `{"id", "page", "generation", "expires_at", "url"}`, plus `"slug"` for a
   slug share and `"subdomain": true` for a subdomain share and `"download": true` when downloads are allowed. Missing or expired page: `404 not_found`. TTL is 1 to 30 days,
   default 7, capped at the page's expiry. Outside that range: `400
-  invalid_request`. `slug` is optional; see "Slug shares" below. `subdomain`
+  invalid_request`. While the page is being published: `409 conflict` after
+  two seconds, and no link is made. `slug` is optional; see "Slug shares" below. `subdomain`
   is optional; see "Subdomain shares". `download` is optional; see "Downloads".
 - `GET /v1/shares?page=<name>`: `admin` and `viewer` only. `200` with
   `{"shares": [...]}` in the same format. Only `admin` gets `url` for token

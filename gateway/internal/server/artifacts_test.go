@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"agent-platform/gateway/internal/auth"
 )
@@ -257,5 +258,54 @@ func TestArtifactStorageFailure(t *testing.T) {
 	}
 	if v := e.srv.mArtifactOps.Value("put", "error"); v != 1 {
 		t.Errorf("metric %v", v)
+	}
+}
+
+// pausedReader waits before its last read, like a slow upload.
+type pausedReader struct {
+	parts []string
+	pause time.Duration
+}
+
+func (p *pausedReader) Read(b []byte) (int, error) {
+	if len(p.parts) == 0 {
+		return 0, io.EOF
+	}
+	if len(p.parts) == 1 {
+		time.Sleep(p.pause)
+	}
+	n := copy(b, p.parts[0])
+	p.parts = p.parts[1:]
+	return n, nil
+}
+
+// An upload may take longer than the HTTP server's own timeouts.
+func TestUploadOutlivesServerTimeouts(t *testing.T) {
+	e := newStorageEnv(t)
+	agent := e.identity("builder", "agent")
+	ts := httptest.NewUnstartedServer(e.srv)
+	ts.Config.ReadTimeout = 300 * time.Millisecond
+	ts.Config.WriteTimeout = 300 * time.Millisecond
+	ts.Start()
+	defer ts.Close()
+
+	site := string(makeTarGz(t, file("index.html", "hello")))
+	for path, body := range map[string]string{"/v1/artifacts/slow.txt": "hello", "/v1/pages/slow": site} {
+		half := len(body) / 2
+		req, err := http.NewRequest("PUT", ts.URL+path, &pausedReader{[]string{body[:half], body[half:]}, 900 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+agent)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Errorf("PUT %s: %v", path, err)
+			continue
+		}
+		msg, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Errorf("PUT %s = %d %s", path, resp.StatusCode, msg)
+		}
 	}
 }

@@ -323,6 +323,9 @@ func (s *Server) telegramShare(ctx context.Context, name string, days int) (prov
 	v, err := s.createShare(context.WithoutCancel(ctx), shareRequest{Page: name, Days: days})
 	var se storageFailure
 	switch {
+	case errors.Is(err, errPageBusy):
+		s.mTelegramCommands.Inc("error")
+		return tgText(fmt.Sprintf("Page %q is busy, probably being published. Try again when it is done.", name)), false
 	case errors.Is(err, store.ErrNotFound):
 		s.mTelegramCommands.Inc("invalid")
 		return tgText(fmt.Sprintf("No page %q: it may have expired.", name)), false
