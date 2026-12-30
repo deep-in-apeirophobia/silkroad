@@ -180,3 +180,47 @@ func TestNewValidates(t *testing.T) {
 		}
 	}
 }
+
+func TestClientList(t *testing.T) {
+	var queries []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.RawQuery)
+		// The signature must cover the query.
+		at, err := time.Parse(amzDateFormat, r.Header.Get("X-Amz-Date"))
+		if err != nil {
+			t.Error(err)
+		}
+		want := authorization("AK", "SK", "garage", "GET", "/pages", r.URL.RawQuery, map[string]string{
+			"host": r.Host, "x-amz-content-sha256": emptySHA256, "x-amz-date": r.Header.Get("X-Amz-Date"),
+		}, emptySHA256, at)
+		if r.URL.Path != "/pages" || r.Header.Get("Authorization") != want {
+			t.Errorf("path %q, authorization %q, want %q", r.URL.Path, r.Header.Get("Authorization"), want)
+		}
+		if r.URL.Query().Get("prefix") == "sites/broken/" {
+			io.WriteString(w, `<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>`)
+			return
+		}
+		if r.URL.Query().Get("continuation-token") == "" {
+			io.WriteString(w, `<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>a/b+c=</NextContinuationToken>`+
+				`<Contents><Key>sites/a/g1/a &amp; b.txt</Key><Size>3</Size><LastModified>2026-12-07T10:00:00.000Z</LastModified></Contents></ListBucketResult>`)
+			return
+		}
+		io.WriteString(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>sites/a/g1/z</Key></Contents></ListBucketResult>`)
+	}))
+	defer ts.Close()
+	c, err := New(Config{Endpoint: ts.URL, Region: "garage", AccessKey: "AK", SecretKey: "SK", Bucket: "pages"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs, err := c.List(context.Background(), "sites/a/g1/")
+	if err != nil || len(objs) != 2 || objs[0].Key != "sites/a/g1/a & b.txt" || objs[0].Size != 3 ||
+		objs[0].LastModified.IsZero() || objs[1].Key != "sites/a/g1/z" {
+		t.Fatalf("List = %+v, %v", objs, err)
+	}
+	if want := "continuation-token=a%2Fb%2Bc%3D&list-type=2&max-keys=1000&prefix=sites%2Fa%2Fg1%2F"; queries[1] != want {
+		t.Fatalf("second query = %q, want %q", queries[1], want)
+	}
+	if _, err := c.List(context.Background(), "sites/broken/"); err == nil {
+		t.Fatal("a truncated listing without a token succeeded")
+	}
+}

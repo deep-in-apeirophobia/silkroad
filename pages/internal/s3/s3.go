@@ -1,5 +1,5 @@
-// Package s3 is a minimal, read-only S3 client: GetObject and HeadObject with
-// path-style addressing and AWS Signature Version 4. It is all the pages
+// Package s3 is a minimal, read-only S3 client: GetObject, HeadObject and
+// ListObjectsV2 with path-style addressing and AWS Signature Version 4. It is all the pages
 // server needs, in a few hundred lines of standard library instead of an SDK.
 package s3
 
@@ -107,7 +107,7 @@ func (c *Client) Get(ctx context.Context, key string, opt GetOptions) (*Object, 
 	if opt.IfNoneMatch != "" {
 		hdr.Set("If-None-Match", opt.IfNoneMatch)
 	}
-	resp, err := c.do(ctx, http.MethodGet, key, hdr)
+	resp, err := c.do(ctx, http.MethodGet, key, "", hdr)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +128,7 @@ func (c *Client) Get(ctx context.Context, key string, opt GetOptions) (*Object, 
 
 // Head fetches an object's metadata. A missing object is ErrNotFound.
 func (c *Client) Head(ctx context.Context, key string) (*Object, error) {
-	resp, err := c.do(ctx, http.MethodHead, key, nil)
+	resp, err := c.do(ctx, http.MethodHead, key, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -139,19 +139,69 @@ func (c *Client) Head(ctx context.Context, key string) (*Object, error) {
 	return objectFrom(resp), nil
 }
 
-func (c *Client) do(ctx context.Context, method, key string, hdr http.Header) (*http.Response, error) {
-	if key == "" {
-		return nil, errors.New("s3: empty key")
+// ListedObject is one entry of a List.
+type ListedObject struct {
+	Key          string    `xml:"Key"`
+	Size         int64     `xml:"Size"`
+	LastModified time.Time `xml:"LastModified"`
+}
+
+// List returns every object whose key starts with prefix, in key order.
+func (c *Client) List(ctx context.Context, prefix string) ([]ListedObject, error) {
+	var objs []ListedObject
+	token := ""
+	for {
+		// SigV4 wants the query sorted by name and encoded with uriEncode.
+		query := "list-type=2&max-keys=1000&prefix=" + uriEncode(prefix, false)
+		if token != "" {
+			query = "continuation-token=" + uriEncode(token, false) + "&" + query
+		}
+		resp, err := c.do(ctx, http.MethodGet, "", query, nil)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, responseError(resp)
+		}
+		var page struct {
+			IsTruncated           bool           `xml:"IsTruncated"`
+			Contents              []ListedObject `xml:"Contents"`
+			NextContinuationToken string         `xml:"NextContinuationToken"`
+		}
+		err = xml.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&page)
+		resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("s3: list %s: %w", prefix, err)
+		}
+		objs = append(objs, page.Contents...)
+		if !page.IsTruncated {
+			return objs, nil
+		}
+		if page.NextContinuationToken == "" || page.NextContinuationToken == token {
+			return nil, fmt.Errorf("s3: list %s: truncated without a new continuation token", prefix)
+		}
+		token = page.NextContinuationToken
+	}
+}
+
+// do sends a signed request for key or, with an empty key, for the bucket.
+// query must already be in SigV4 canonical form.
+func (c *Client) do(ctx context.Context, method, key, query string, hdr http.Header) (*http.Response, error) {
+	if (key == "") == (query == "") {
+		return nil, errors.New("s3: need a key or a query")
 	}
 	// Path-style: <endpoint>/<bucket>/<key>. The key is sent with every byte
 	// outside the unreserved set percent-encoded, so ".." or "//" in a key
 	// stay literal key bytes; we never ask the server to resolve a path.
-	rawPath := c.base.EscapedPath() + "/" + uriEncode(c.bucket, false) + "/" + uriEncode(key, true)
+	rawPath := c.base.EscapedPath() + "/" + uriEncode(c.bucket, false)
+	if key != "" {
+		rawPath += "/" + uriEncode(key, true)
+	}
 	path, err := url.PathUnescape(rawPath)
 	if err != nil {
 		return nil, fmt.Errorf("s3: build URL: %w", err)
 	}
-	u := &url.URL{Scheme: c.base.Scheme, Host: c.base.Host, Path: path, RawPath: rawPath}
+	u := &url.URL{Scheme: c.base.Scheme, Host: c.base.Host, Path: path, RawPath: rawPath, RawQuery: query}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
 		return nil, err
@@ -178,7 +228,7 @@ func (c *Client) sign(req *http.Request, canonicalURI string) {
 		"x-amz-date":           t.Format(amzDateFormat),
 	}
 	req.Header.Set("Authorization", authorization(c.access, c.secret, c.region, req.Method,
-		canonicalURI, "", signed, emptySHA256, t))
+		canonicalURI, req.URL.RawQuery, signed, emptySHA256, t))
 }
 
 func objectFrom(resp *http.Response) *Object {

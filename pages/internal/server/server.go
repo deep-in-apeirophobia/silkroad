@@ -20,10 +20,11 @@ import (
 )
 
 // Store is read access to the pages bucket. *s3.Client implements it; tests
-// use an in-memory fake. Both return s3.ErrNotFound for a missing key.
+// use an in-memory fake. Get and Head return s3.ErrNotFound for a missing key.
 type Store interface {
 	Get(ctx context.Context, key string, opt s3.GetOptions) (*s3.Object, error)
 	Head(ctx context.Context, key string) (*s3.Object, error)
+	List(ctx context.Context, prefix string) ([]s3.ListedObject, error)
 }
 
 // Config wires the server's dependencies.
@@ -51,7 +52,8 @@ type Server struct {
 	cache    *currentCache
 	shares   *currentCache // share records by bucket key; non-nil only on the public listener
 	shareKey string
-	wildcard []string // see Config.WildcardDomains
+	wildcard []string      // see Config.WildcardDomains
+	zips     chan struct{} // one slot per zip download in progress
 
 	metrics  *pmetrics.Registry
 	mHTTP    *pmetrics.CounterVec
@@ -75,7 +77,8 @@ func New(cfg Config) *Server {
 	if cfg.MaxCacheEntries <= 0 {
 		cfg.MaxCacheEntries = 4096
 	}
-	s := &Server{store: cfg.Store, log: cfg.Logger, now: cfg.Now, metrics: pmetrics.NewRegistry()}
+	s := &Server{store: cfg.Store, log: cfg.Logger, now: cfg.Now, metrics: pmetrics.NewRegistry(),
+		zips: make(chan struct{}, maxZips)}
 	m := s.metrics
 	s.mHTTP = m.Counter("ap_pages_http_requests_total", "HTTP requests by route and status code.", "route", "code")
 	s.mBytes = m.Counter("ap_pages_response_bytes_total", "Page body bytes sent.")
@@ -138,6 +141,12 @@ func (c countingStore) Head(ctx context.Context, key string) (*s3.Object, error)
 	obj, err := c.s.store.Head(ctx, key)
 	c.s.mS3.Inc("head", s3Result(err))
 	return obj, err
+}
+
+func (c countingStore) List(ctx context.Context, prefix string) ([]s3.ListedObject, error) {
+	objs, err := c.s.store.List(ctx, prefix)
+	c.s.mS3.Inc("list", s3Result(err))
+	return objs, err
 }
 
 func s3Result(err error) string {
@@ -283,6 +292,10 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, name, rest st
 		// "/<name>" -> "/<name>/". name is [a-z0-9-] so it needs no escaping
 		// and the target can't be read as a scheme-relative URL.
 		redirect(w, r, "/"+name+"/")
+		return
+	}
+	if share == nil && r.URL.Query().Has(zipParam) {
+		s.serveZip(w, r, name)
 		return
 	}
 	file, ok := filePath(rest)

@@ -350,6 +350,11 @@ page and artifact calls return `storage_unavailable`.
   `/<name>/`. A path ending in `/` serves `index.html` under it. No directory
   listings. A path without a trailing `/` that names a directory with an
   `index.html` redirects to the same path plus `/`, so relative links work.
+- `?__zip_download` (any value or none) on any path of a page answers with the
+  whole page as a zip attachment, `<name>.zip`, including files nothing links
+  to. Any path rule failure other than the page name is ignored. Four at a
+  time; beyond that `503` with `Retry-After`. Tailnet only: the public server
+  ignores the parameter.
 - Missing or expired page, or missing file: `404`. So is any request path
   with an empty, `.` or `..` segment, a `\`, a control character or invalid
   UTF-8 (after percent-decoding), which means a file whose path contains `\`
@@ -374,7 +379,8 @@ relative asset paths. The skill has to say this.
 
 - `ap publish <dir|file> [--name <name>] [--ttl-days <n>]`. The name defaults
   to the directory or file base name, lowercased and sanitised. Prints the
-  URL.
+  URL. Warns on stderr about hidden files (except `.well-known`) and source
+  maps, and publishes them.
 - `ap page list`, `ap page show <name>`, `ap page rm <name>`.
 - Owner only: `ap page pin <name>`, `ap page unpin <name>`.
 - `ap artifact put <file> [<key>]`, `ap artifact get <key> [-o <file>]`,

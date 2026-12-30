@@ -87,6 +87,10 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
 ```
 
 - `ap publish` prints a tailnet URL. Send it only to the owner.
+- The owner can add `?__zip_download` to that URL to download the whole page as
+  a zip. It does nothing on public links.
+- If `ap publish` warns about hidden files or source maps you did not mean to
+  publish, remove them and publish again.
 - For a public link, ask the owner to run `ap share <page> [--ttl-days N]`
   and send back the URL. `--slug <name>` gives a readable URL
   (`share.<domain>/<name>/`) that anyone can guess and search engines may

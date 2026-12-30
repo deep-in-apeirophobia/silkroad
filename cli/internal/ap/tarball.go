@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -145,6 +146,42 @@ func (s *site) checkLimits(root string) error {
 			root, humanBytes(s.bytes), humanBytes(maxPageBytes))
 	}
 	return nil
+}
+
+// unintended lists files that are rarely meant to be published: dotfiles
+// (.env, .git), except .well-known, and source maps. A hidden directory is
+// listed once. Names are quoted, since they are printed to a terminal.
+func (s *site) unintended() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, f := range s.files {
+		name := hiddenPart(f.name)
+		if lower := strings.ToLower(f.name); name == "" &&
+			(strings.HasSuffix(lower, "js.map") || strings.HasSuffix(lower, ".css.map")) {
+			name = f.name
+		}
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, strconv.Quote(name))
+		}
+	}
+	return out
+}
+
+// hiddenPart returns name up to and including its first hidden segment, with
+// a trailing slash for a directory, or "" if no segment is hidden.
+func hiddenPart(name string) string {
+	segs := strings.Split(name, "/")
+	for i, seg := range segs {
+		if strings.HasPrefix(seg, ".") && seg != ".well-known" {
+			part := strings.Join(segs[:i+1], "/")
+			if i < len(segs)-1 {
+				part += "/"
+			}
+			return part
+		}
+	}
+	return ""
 }
 
 // checkEntryName applies the contract's path rules to a name we are about to
