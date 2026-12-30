@@ -199,6 +199,10 @@ func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "deny inbox person", err)
 		return
 	}
+	if err := s.st.CloseShareRequests(ctx, u.label); err != nil {
+		s.internalError(w, "close share requests", err)
+		return
+	}
 	shares, err := s.st.UserShares(ctx, u.label)
 	if err != nil {
 		s.internalError(w, "list user shares", err)
@@ -218,6 +222,18 @@ func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("share user removed", "user", u.subject, "shares_revoked", len(shares))
+	if user.TelegramID != 0 {
+		// Someone listed twice can still write to the inbox. Say so.
+		others, err := s.st.ShareUsers(ctx, user.TelegramID)
+		if err != nil {
+			s.internalError(w, "list share users", err)
+			return
+		}
+		if len(others) > 0 {
+			writeJSON(w, 200, map[string]any{"still_listed": others})
+			return
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

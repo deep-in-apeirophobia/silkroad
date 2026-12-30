@@ -63,7 +63,7 @@ spec:
             - name: AP_SHARE_USER_IDENTITIES
               value: sa:agents-untrusted:agent
             # The Certificate those hosts are added to
-            # (apps/pages/public-user-cert.yaml).
+            # (infra/user-apps/certificate.yaml).
             - name: AP_SHARE_USER_CERTIFICATE
               value: pages-public-user-tls
             - name: AP_S3_ARTIFACTS_BUCKET

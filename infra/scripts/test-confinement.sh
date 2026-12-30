@@ -115,7 +115,8 @@ render "$INFRA/services" \
 kubectl apply --server-side -f "$work/services.yaml" 2>&1 | grep -v 'no matches for kind "HelmChartConfig"' \
   | grep -v '\.sops: field not declared in schema' \
   | grep -iE 'error|denied|forbidden' && { echo "applying infra/services failed"; exit 1; }
-kubectl apply --server-side -n agent-platform -f "$INFRA/apps/pages/public-user-cert.yaml" >/dev/null
+kubectl apply --server-side -n agent-platform -f "$INFRA/user-apps/certificate.yaml" \
+  -f "$INFRA/apps/pages/public-user-cert.yaml" >/dev/null
 for _ in $(seq 1 20); do   # policies take a moment to become active
   kubectl get validatingadmissionpolicies.admissionregistration.k8s.io agent-platform-services-helmreleases \
     -o jsonpath='{.status.typeChecking}' >/dev/null 2>&1 && break

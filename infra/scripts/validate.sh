@@ -201,6 +201,8 @@ else
     select(agent_ns and .kind == "StatefulSet" and .metadata.namespace != "agents-untrusted")
     | select(any(.spec.template.spec.containers[].env[]?; .name | startswith("AP_INBOX")))
     | .metadata.namespace'
+  check "the certificate of users' apps is not in apps, whose readiness agents and observability wait for" '
+    select(.kind == "Certificate" and .metadata.name == "pages-public-user-tls") | "\(.kind) \(.metadata.name)"'
   check "the gateway gives inbox jobs to sa:agents-untrusted:agent only" '
     select(.kind == "Deployment" and .metadata.name == "gateway")
     | .spec.template.spec.containers[].env[]?

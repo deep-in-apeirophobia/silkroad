@@ -27,6 +27,7 @@ infra/
     infrastructure.yaml              Kustomizations infra-controllers, infra-configs
     apps.yaml                        Kustomization apps (depends on infra-configs)
     agents.yaml                      Kustomization agents (depends on apps)
+    user-apps.yaml                   Kustomization user-apps (after apps; nothing depends on it)
     portfolio.yaml                   Kustomization portfolio (atrin.dev, depends on nothing)
     flux-system/                     created by `flux bootstrap`, not hand-written
   infrastructure/
@@ -45,6 +46,7 @@ infra/
   agents/cluster-untrusted/          namespace agents-untrusted, environment.yaml, secret template
   agents/untrusted-recycle/          weekly recreation: CronJob, minimal Role, recycle.sh
   agents/main-keepalive/             CronJob, exec Role, keepalive.sh (usage windows)
+  user-apps/                         the certificate of users' apps, which the gateway edits
   portfolio/                         atrin.dev: OCIRepository, HelmRelease, failed-deploy alert
   examples/gateway-client-pod.yaml   projected-token pod spec for gateway callers
   scripts/validate.sh                offline render + schema checks
@@ -965,9 +967,11 @@ the bot asks that person first. `ap share list` shows the result,
 all of a person's apps and links and closes the bot to them.
 
 The route is `apps/pages/public-user-ingress.yaml`. The certificate,
-`apps/pages/public-user-cert.yaml`, is the one object of this repository that
-the gateway edits; a Role and an admission policy limit it to adding and
-removing such hosts. If the object is ever deleted, Flux creates it with no
+`user-apps/certificate.yaml`, is the one object of this repository that
+the gateway edits; a Role and an admission policy
+(`apps/pages/public-user-cert.yaml`) limit it to adding and
+removing such hosts. It is a Flux Kustomization of its own that nothing waits
+for, so that a failed Let's Encrypt order does not hold back other updates. If the object is ever deleted, Flux creates it with no
 users' hosts, and the next approval puts them all back.
 
 What this leaves open:
@@ -1542,7 +1546,14 @@ have the inbox:
    in `apps/pages/kustomization.yaml`, `apps/gateway/kustomization.yaml`,
    `apps/panel/kustomization.yaml` and `agents/base/kustomization.yaml`. The last
    one restarts both T3 servers, which interrupts running threads.
-3. Check that the runner has started:
+3. Check the certificate of the users' apps. Flux does not report it, and until it
+   is Ready browsers refuse new addresses:
+
+   ```sh
+   kubectl -n agent-platform get certificate pages-public-user-tls
+   ```
+
+   Then check that the runner has started:
 
    ```sh
    kubectl -n agents-untrusted logs t3-0 | grep 'ap inbox'

@@ -35,7 +35,7 @@ spec:
       services:
         - name: pages-public
           port: 8081
-  # From public-user-cert.yaml. A host missing there gets Traefik's default
+  # From infra/user-apps/certificate.yaml. A host missing there gets Traefik's default
   # certificate, which browsers refuse.
   tls:
     secretName: pages-public-user-tls

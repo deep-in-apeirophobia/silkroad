@@ -155,7 +155,9 @@ func TestInboxOneList(t *testing.T) {
 	if p, _ := e.st.InboxPersonByTelegram(t.Context(), omar); p.Name != "Bob" || len(e.outbox()) != 0 {
 		t.Fatal(p)
 	}
-	e.must(204, e.do("DELETE", "/v1/share-users/telegram:1002", e.adminKey, nil))
+	if r := e.must(200, e.do("DELETE", "/v1/share-users/telegram:1002", e.adminKey, nil)); !strings.Contains(r.raw, "bluesky:did:plc:"+bobDID) {
+		t.Fatal(r.raw)
+	}
 	if !allowed(omar) {
 		t.Fatal("denied while still on the list")
 	}
@@ -303,6 +305,10 @@ func TestInboxRemoveWithoutStorage(t *testing.T) {
 	conv := job.Conversation.ID
 	e.must(200, e.publish(runnerTok, conv+"-notes", makeTarGz(t, file("index.html", "x")), ""))
 	e.must(200, e.do("POST", "/v1/inbox/conversations/"+conv+"/shares", runnerTok, map[string]any{"page": conv + "-notes"}))
+	// An approval that another agent asked for must not outlive the removal.
+	before := len(e.tg.messages())
+	e.must(202, e.do("POST", "/v1/pages/"+conv+"-notes/shares?permanent=true&subdomain=true&slug=x&user=telegram:1001", runnerTok, nil))
+	approve := buttonData(provider.TelegramReply{Buttons: e.tg.messages()[before].Buttons})[0]
 	e.fake.Close()
 	remove := func() resp { return e.do("DELETE", "/v1/share-users/telegram:1001", e.adminKey, nil) }
 	if r := remove(); r.code < 500 {
@@ -313,6 +319,9 @@ func TestInboxRemoveWithoutStorage(t *testing.T) {
 	}
 	if _, err := e.st.GetShareUser(t.Context(), "1001"); err != nil {
 		t.Fatal("forgotten with a link still up", err)
+	}
+	if got := e.tap(sara, approve); !strings.Contains(got, "expired or was already answered") {
+		t.Fatal(got)
 	}
 	// The sweep would take the link down too.
 	if s, err := e.st.InboxSharesToRevoke(t.Context()); err != nil || len(s) != 1 {

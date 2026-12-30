@@ -255,7 +255,9 @@ answering them in the inbox needs no approval: "Sharing" in `docs/inbox.md`.
 - `GET /v1/share-users` (`admin`): `{"users": [...]}`.
 - `DELETE /v1/share-users/{subject}` (`admin`): `204` after closing the inbox to
   the user and revoking all their shares. If storage fails the inbox is closed
-  already, but the user stays listed; repeat the call.
+  already, but the user stays listed; repeat the call. If another entry has the
+  same Telegram account, the inbox stays open to it and the answer is `200
+  {"still_listed": [...]}` with those entries.
 - `POST /v1/pages/{name}/shares?slug=<app>&permanent=true&subdomain=true&user=<subject>`
   for an app, or `?ttl_days=1..7&user=<subject>` for a link (default 7). Any
   other mix is `400 invalid_request`, also for `admin`.

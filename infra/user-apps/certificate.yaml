@@ -1,0 +1,26 @@
+# The certificate for users' apps (apps/pages/public-user-ingress.yaml). The gateway adds
+# a host to dnsNames when a user approves an app
+# (gateway/internal/server/shareusers.go). Flux only creates this object and
+# then leaves it alone: applying it again would drop those names. To change
+# anything else here, edit the object in the cluster as well.
+#
+# Let's Encrypt allows 100 names here and 50 new certificates a week for all of
+# atrin.dev; every added name is a new certificate, and the gateway stops at 20
+# a week. The names, and so the user ids, are public in certificate
+# transparency logs.
+#
+# Who may change it: apps/pages/public-user-cert.yaml.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: pages-public-user-tls
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+spec:
+  secretName: pages-public-user-tls
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt
+  dnsNames:
+    # A certificate needs one name. No user id looks like this.
+    - users.tinyapps.atrin.dev

@@ -68,6 +68,13 @@ func (s *Store) ShareUsers(ctx context.Context, telegramID int64) ([]ShareUser, 
 	return out, rows.Err()
 }
 
+// CloseShareRequests ends the user's open requests, so that none can be approved
+// any more.
+func (s *Store) CloseShareRequests(ctx context.Context, label string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE share_requests SET open=0 WHERE label=?`, label)
+	return err
+}
+
 // DeleteShareUser removes the user and their open requests. Their shares are
 // the caller's to revoke.
 func (s *Store) DeleteShareUser(ctx context.Context, label string) error {

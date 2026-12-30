@@ -1,6 +1,7 @@
 package ap
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net/http"
@@ -374,6 +375,14 @@ func (c *cmd) userRm(args []string) error {
 		c.writeRaw(data)
 	} else {
 		fmt.Fprintf(c.stdout, "removed %s and took their apps down\n", pos[0])
+		var v struct {
+			StillListed []shareUserView `json:"still_listed"`
+		}
+		if len(data) > 0 && json.Unmarshal(data, &v) == nil {
+			for _, u := range v.StillListed {
+				fmt.Fprintf(c.stderr, "their Telegram account is also listed as %s, so they can still write to the bot; remove that too: ap user rm %s\n", u.Subject, u.Subject)
+			}
+		}
 	}
 	return nil
 }

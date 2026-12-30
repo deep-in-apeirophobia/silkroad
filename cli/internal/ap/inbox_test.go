@@ -845,7 +845,7 @@ func TestInboxRoute(t *testing.T) {
 		r := newInboxRig(t)
 		os.WriteFile(filepath.Join(r.dir, "answer"), []byte(`{"conversation_id":"caaaaaaaaaa"}`), 0o600)
 		r.gw.answer = func(n int, action string) (int, string) {
-			if n == 1 {
+			if n == 1 && action == "route" {
 				return 404, `{"error":{"code":"not_found","message":"no"}}`
 			}
 			return 0, ""

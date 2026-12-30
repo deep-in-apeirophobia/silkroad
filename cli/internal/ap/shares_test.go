@@ -98,6 +98,10 @@ func TestUserShares(t *testing.T) {
 	if r := g.run(t, "", "user", "list"); r.code != ExitOK || !strings.Contains(r.stdout, "owner") {
 		t.Fatal(r)
 	}
+	g2 := newFakeGateway(t, map[string]response{"DELETE /v1/share-users/telegram:42": {200, `{"still_listed":[{"label":"x","subject":"` + did + `","telegram_id":42}]}`}})
+	if r := g2.run(t, "", "user", "rm", "telegram:42"); r.code != ExitOK || !strings.Contains(r.stderr, "ap user rm "+did) {
+		t.Fatal(r)
+	}
 	if r := g.run(t, "", "user", "rm", "telegram:42"); r.code != ExitOK {
 		t.Fatal(r)
 	}
