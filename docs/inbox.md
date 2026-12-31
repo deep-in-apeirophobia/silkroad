@@ -25,7 +25,7 @@ Bot messages call a conversation a thread.
    numeric Telegram user ID decides the person. A classifier with no tools
    picks the topic, among that one person's conversations only, unless the
    person has picked one.
-4. **State lives in the gateway.** The weekly recreation deletes T3 threads.
+4. **State lives in the gateway.** A recreation of the pod deletes T3 threads.
    The gateway keeps the conversation and its recent transcript, so the runner
    can continue it in a new thread.
 5. **One list of people.** Whoever may write to the inbox also has apps under
@@ -376,5 +376,9 @@ person; the API would not have to change for that.
   cannot interrupt one. It runs to its end in T3 and nobody is sent the result.
 - Delivery is at-least-once. A crash between sending to T3 and Telegram's answer
   can repeat a reply.
-- The weekly recreation interrupts running jobs. They restart in a new thread
+- A recreation of the pod interrupts running jobs. They restart in a new thread
   with their history; files in `/data/inbox` are gone, published pages remain.
+- While the weekly recreation is paused, only a recreation by hand deletes what the
+  pod holds of a person: folder, T3 threads and Claude Code's transcripts. It stays after
+  `ap user rm` and after the gateway's 30 days, and other people's agents can
+  read it.

@@ -152,7 +152,7 @@ namespace `agents-main` or `agents-untrusted`.
 
 A paired device stays signed in while it is used at least once every 30 days.
 Pairing survives pod restarts. It does not survive losing `/data`, so after
-each weekly recreate of `cluster-untrusted`, remove the old entry on each
+each recreate of `cluster-untrusted`, remove the old entry on each
 device and pair again from step 1.
 
 To see or revoke devices:

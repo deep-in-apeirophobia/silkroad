@@ -84,7 +84,7 @@ records decisions already made. Do not reopen them; raise a question instead.
     No repo write access, no reach into the rest of the cluster
     (NetworkPolicy), comms to owner only, plus replies to inbox messages.
 - Worktrees are wiped on task completion; the untrusted pod is recreated on a
-  schedule.
+  schedule (paused for a trial, see `infra/README.md`).
 - Model credentials are separate from the laptop's login.
 
 ## Panel and observability
