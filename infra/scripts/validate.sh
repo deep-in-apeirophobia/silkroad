@@ -174,10 +174,10 @@ else
             or (.securityContext.capabilities.add // []) != []
             or .resources.limits.memory == null) | "container \(.name) security context or limit") ]
     | .[] | "\($obj): \(.)"' 
-  check "memory limits match docs/agent-env.md (3.5 GiB main, 1.5 GiB untrusted)" '
+  check "memory limits match docs/agent-env.md (3.5 GiB main, 2 GiB untrusted)" '
     select(.kind == "StatefulSet" and .metadata.name == "t3")
     | {ns: .metadata.namespace, mem: .spec.template.spec.containers[0].resources.limits.memory}
-    | select((.ns == "agents-main" and .mem != "3584Mi") or (.ns == "agents-untrusted" and .mem != "1536Mi"))
+    | select((.ns == "agents-main" and .mem != "3584Mi") or (.ns == "agents-untrusted" and .mem != "2Gi"))
     | "\(.ns): \(.mem)"'
   # shellcheck disable=SC2016  # $ns is a jq variable
   check "T3 probes use /.well-known/t3/environment (T3 answers any other path with 200)" '
