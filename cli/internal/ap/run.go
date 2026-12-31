@@ -121,6 +121,15 @@ Owner commands (admin key required):
   ap unexpose <service>            take a service off the internet
   ap service rm <name> --purge     remove a service and delete its volume, database
                                    and secrets
+  ap pds user create <name> --email ADDR --telegram-id N [--timeout D]
+                                   make a PDS account that signs in with codes from the
+                                   Telegram bot: prints a link for that Telegram user,
+                                   waits until they open it, then creates the account.
+                                   Run it again to continue one that stopped
+  ap pds user link <handle> --telegram-id N [--timeout D]
+                                   the same for an account that exists
+  ap pds user unlink <handle>      stop codes for an account (lost or stolen Telegram)
+  ap pds user list
 
 Every command accepts --json for machine-readable output.
 
@@ -128,6 +137,9 @@ Environment:
   AP_GATEWAY_URL    gateway URL (default ` + DefaultGatewayURL + `)
   AP_API_KEY        API key, used outside the cluster
   AP_SA_TOKEN_FILE  ServiceAccount token file (default ` + DefaultSATokenFile + `)
+  AP_PDS_URL        PDS for ap pds user create and link (default ` + defaultPDSURL + `)
+  PDS_ADMIN_PASSWORD
+                    its admin password; read with kubectl when not set
   AP_CONFIG_FILE    config file (default ~/.config/agent-platform/ap.env): lines
                     AP_GATEWAY_URL=... and AP_API_KEY=..., used when the
                     environment does not set them; mode 0600
@@ -233,6 +245,8 @@ func run(args []string, c *cmd) int {
 		err = c.sub("github", rest, map[string]func([]string) error{
 			"token": c.githubTokenCmd, "credential": c.githubCredential,
 		})
+	case "pds":
+		err = c.sub("pds", rest, map[string]func([]string) error{"user": c.pdsUser})
 	case "protect":
 		err = c.protect(rest, true)
 	case "unprotect":

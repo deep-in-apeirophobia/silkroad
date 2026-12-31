@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pds
+  namespace: atproto
+spec:
+  template:
+    spec:
+      serviceAccountName: pds
+      containers:
+        - name: pds
+          env:
+            - name: TELEGRAM_LOGIN_GATEWAY_URL
+              value: http://gateway.agent-platform.svc.cluster.local:8080
+            - name: TELEGRAM_LOGIN_TOKEN_FILE
+              value: /var/run/secrets/agent-platform/token
+          volumeMounts:
+            - name: gateway-token
+              mountPath: /var/run/secrets/agent-platform
+              readOnly: true
+      volumes:
+        - name: gateway-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: agent-platform-gateway
+                  expirationSeconds: 3600
+                  path: token

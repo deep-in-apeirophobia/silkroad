@@ -277,7 +277,8 @@ page or share ID, or else the page is read back from the page
 URL in the message the button sits under.
 
 Only private messages and button presses from the owner's Telegram user are
-acted on; everything else is ignored without a reply. The owner is
+acted on; everything else is ignored without a reply, except the one-time
+links of `docs/pds-login.md`. The owner is
 `AP_OWNER_TELEGRAM_USER_ID`, or `AP_OWNER_TELEGRAM_CHAT_ID` when that is a
 positive (private chat) id. Commands older than ten minutes are dropped, so a
 backlog after downtime creates nothing. Presses carry no date, so a duration

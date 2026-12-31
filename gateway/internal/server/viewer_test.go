@@ -63,6 +63,13 @@ var routeSamples = map[string][]string{
 	"DELETE /v1/services/{name}/secrets/{key}": {"/v1/services/thing/secrets/STRIPE_KEY"},
 
 	"POST /v1/github/token": {"/v1/github/token"},
+
+	"GET /v1/pds/users":              {"/v1/pds/users"},
+	"POST /v1/pds/users":             {"/v1/pds/users"},
+	"PUT /v1/pds/users/{handle}/did": {"/v1/pds/users/alice.pds.example.com/did"},
+	"DELETE /v1/pds/users/{handle}":  {"/v1/pds/users/alice.pds.example.com"},
+	"POST /v1/pds/login/start":       {"/v1/pds/login/start"},
+	"POST /v1/pds/login/verify":      {"/v1/pds/login/verify"},
 }
 
 // Bodies that admin would get accepted, so a refusal is about the caller.

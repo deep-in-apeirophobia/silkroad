@@ -62,8 +62,9 @@ const (
 
 // RunTelegramCommands long-polls the bot and answers the owner's commands
 // and button presses until ctx ends. Only private messages from
-// cfg.TelegramOwner are acted on; anyone can message the bot, so everything
-// else is ignored without a reply.
+// cfg.TelegramOwner are acted on, apart from the PDS sign-in links the owner
+// hands out (linkPDSUser); anyone can message the bot, so everything else is
+// ignored without a reply.
 func (s *Server) RunTelegramCommands(ctx context.Context, bot TelegramBot) {
 	owner := s.cfg.TelegramOwner
 	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
@@ -115,6 +116,11 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u pr
 	}
 	m := u.Message
 	if m == nil || m.From == nil || m.Text == "" {
+		return
+	}
+	// The one thing the bot does for anyone but the owner: accept the link the
+	// owner made for that Telegram user.
+	if s.linkPDSUser(ctx, m) {
 		return
 	}
 	if !s.fromTelegramOwner(m.From.ID, m.Chat) {

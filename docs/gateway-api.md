@@ -136,6 +136,8 @@ cluster-internal only).
   private chat).
   `AP_TELEGRAM_COMMANDS`: `on` (default) | `off`. See "Telegram command" in
   `docs/pages-api.md`.
+- `AP_PDS_LOGIN_IDENTITY`: enables Telegram sign-in codes for the PDS and names
+  the only identity that may use them. See `docs/pds-login.md`.
 - `AP_OWNER_EMAIL` (one address, or several separated by commas: an owner
   email goes to all of them), `AP_EMAIL_FROM`, `AP_EMAIL_PROVIDER` (`postmark` |
   `smtp`), `AP_EMAIL_TOKEN` (Postmark server token or SMTP password).

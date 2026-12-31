@@ -1,0 +1,69 @@
+# The Cloudflare API token for DNS-01 lives only in Secret cloudflare-dns.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: letsencrypt-dns
+  namespace: atproto
+spec:
+  acme:
+    email: hi@atrin.dev
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-account
+    solvers:
+      - selector:
+          dnsZones: [atrin.dev]
+        dns01:
+          cloudflare:
+            apiTokenSecretRef:
+              name: cloudflare-dns
+              key: api-token
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: atproto
+  namespace: atproto
+spec:
+  secretName: atproto-tls
+  issuerRef:
+    name: letsencrypt-dns
+    kind: Issuer
+  dnsNames: [pds.atrin.dev, "*.pds.atrin.dev", knot.atrin.dev]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: atproto
+  namespace: atproto
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [pds.atrin.dev, "*.pds.atrin.dev", knot.atrin.dev]
+      secretName: atproto-tls
+  rules:
+    - host: pds.atrin.dev
+      http: &pds
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: pds
+                port:
+                  number: 3000
+    - host: "*.pds.atrin.dev"
+      http: *pds
+    - host: knot.atrin.dev
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: knot
+                port:
+                  number: 5555

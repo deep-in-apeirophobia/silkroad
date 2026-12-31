@@ -115,6 +115,9 @@ type config struct {
 	githubAppID    string
 	githubAppKey   string
 	githubAppRepos string
+
+	telegramAPI      string
+	pdsLoginIdentity string
 }
 
 func loadConfig() config {
@@ -168,6 +171,9 @@ func loadConfig() config {
 		githubAppID:    get("AP_GITHUB_APP_ID", ""),
 		githubAppKey:   get("AP_GITHUB_APP_PRIVATE_KEY", ""),
 		githubAppRepos: get("AP_GITHUB_APP_REPOSITORIES", ""),
+
+		telegramAPI:      get("AP_TELEGRAM_API_URL", ""),
+		pdsLoginIdentity: get("AP_PDS_LOGIN_IDENTITY", ""),
 	}
 }
 
@@ -195,6 +201,12 @@ func run(log *slog.Logger) error {
 		}
 		tg := provider.NewTelegram(cfg.telegramToken)
 		tg.Log = log
+		if cfg.telegramAPI != "" {
+			if err := checkTelegramAPI(cfg.telegramAPI); err != nil {
+				return err
+			}
+			tg.BaseURL = cfg.telegramAPI
+		}
 		providers.Add(tg)
 		if cfg.ownerChat != "" {
 			addr, err := tg.NormalizeAddress(cfg.ownerChat)
@@ -305,6 +317,10 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	pdsLogin, err := pdsLoginConfig(cfg, bot, viewers)
+	if err != nil {
+		return err
+	}
 
 	st, err := store.Open(cfg.dbPath)
 	if err != nil {
@@ -333,6 +349,7 @@ func run(log *slog.Logger) error {
 
 		Services: services,
 		GitHub:   githubApp,
+		PDSLogin: pdsLogin,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -349,6 +366,11 @@ func run(log *slog.Logger) error {
 			srv.RunTelegramCommands(ctx, bot)
 		}
 		close(botDone)
+	}()
+	pdsLoginsDone := make(chan struct{})
+	go func() {
+		srv.RunPDSLogins(ctx)
+		close(pdsLoginsDone)
 	}()
 	sweeperDone := make(chan struct{})
 	go func() {
@@ -377,7 +399,7 @@ func run(log *slog.Logger) error {
 	log.Info("gateway listening", "addr", ln.Addr().String(), "db", cfg.dbPath, "channels", channels,
 		"default_channel", defaultChannel, "sa_auth", reviewer != nil, "storage", objects.pages != nil,
 		"services", services.Repo != nil, "cluster", cluster != nil, "postgres", services.Databases != nil,
-		"viewers", len(viewers), "telegram_commands", bot != nil,
+		"viewers", len(viewers), "telegram_commands", bot != nil, "pds_login", pdsLogin.Identity != "",
 		"github_app", githubApp.App != nil, "github_app_repositories", len(githubApp.Installations))
 
 	select {
@@ -389,6 +411,7 @@ func run(log *slog.Logger) error {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	err = httpSrv.Shutdown(shutCtx)
+	<-pdsLoginsDone
 	srv.WaitBackground()
 	<-senderDone
 	<-sweeperDone
@@ -421,6 +444,36 @@ func telegramCommands(cfg config, tg *provider.Telegram, log *slog.Logger) (*pro
 		return nil, 0, nil
 	}
 	return tg, owner, nil
+}
+
+// checkTelegramAPI keeps the bot token on this machine: AP_TELEGRAM_API_URL is
+// for a fake or self-hosted Bot API server next to the gateway.
+func checkTelegramAPI(v string) error {
+	u, err := url.Parse(v)
+	if err != nil || !httpURL(v) || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("AP_TELEGRAM_API_URL must be an http(s) URL without query or fragment")
+	}
+	if ip := net.ParseIP(u.Hostname()); ip == nil || !ip.IsLoopback() {
+		return errors.New("AP_TELEGRAM_API_URL must use a loopback IP address: requests to it carry the bot token")
+	}
+	return nil
+}
+
+// pdsLoginConfig turns on Telegram sign-in codes for the PDS when
+// AP_PDS_LOGIN_IDENTITY names the PDS's identity. They need the command
+// poller, which is what sees people open their link.
+func pdsLoginConfig(cfg config, bot *provider.Telegram, viewers []string) (server.PDSLoginConfig, error) {
+	id := cfg.pdsLoginIdentity
+	if id == "" {
+		return server.PDSLoginConfig{}, nil
+	}
+	if !viewerRE.MatchString(id) || id == auth.BootstrapAdminName || slices.Contains(viewers, id) {
+		return server.PDSLoginConfig{}, fmt.Errorf("AP_PDS_LOGIN_IDENTITY %q must be sa:<namespace>:<serviceaccount> or an API-key identity, not admin or a viewer", id)
+	}
+	if bot == nil {
+		return server.PDSLoginConfig{}, errors.New("AP_PDS_LOGIN_IDENTITY needs the Telegram bot to answer commands (AP_TELEGRAM_BOT_TOKEN, AP_TELEGRAM_COMMANDS and the owner's user id)")
+	}
+	return server.PDSLoginConfig{Identity: id, Bot: bot}, nil
 }
 
 type objectStorage struct {

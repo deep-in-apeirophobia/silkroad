@@ -1,0 +1,55 @@
+# Builds and tests the PDS image on pull requests, and builds and pushes it to
+# ghcr.io/<owner>/<repo>-pds on pushes to main. See build-image.yml and
+# pds/README.md.
+name: pds image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "pds/**"
+      - .github/workflows/image-pds.yml
+      - .github/workflows/build-image.yml
+  # The test signs in through the gateway and ap, so it runs for them too.
+  pull_request:
+    paths:
+      - "pds/**"
+      - "gateway/**"
+      - "cli/**"
+      - infra/atproto/pds.yaml
+      - .github/workflows/image-pds.yml
+      - .github/workflows/build-image.yml
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: gateway/go.mod
+          cache-dependency-path: gateway/go.sum
+      - run: pds/test/run.sh
+
+  publish:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build-image.yml
+    with:
+      component: pds
+      push: true

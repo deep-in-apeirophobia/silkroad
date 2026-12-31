@@ -195,3 +195,34 @@ func TestShareWildcard(t *testing.T) {
 		}
 	}
 }
+
+func TestPDSLoginConfig(t *testing.T) {
+	bot := provider.NewTelegram("1:x")
+	for _, c := range []struct {
+		id      string
+		bot     *provider.Telegram
+		viewers []string
+		on, err bool
+	}{
+		{"", nil, nil, false, false},
+		{"", bot, nil, false, false},
+		{"sa:atproto:pds", bot, nil, true, false},
+		{"sa:atproto:pds", nil, nil, false, true},
+		{"sa:atproto:pds", bot, []string{"sa:atproto:pds"}, false, true},
+		{"admin", bot, nil, false, true},
+		{"not a name", bot, nil, false, true},
+	} {
+		got, err := pdsLoginConfig(config{pdsLoginIdentity: c.id}, c.bot, c.viewers)
+		if (err != nil) != c.err || (got.Identity != "") != c.on || (got.Bot != nil) != c.on {
+			t.Error(c.id, got, err)
+		}
+	}
+	for v, ok := range map[string]bool{
+		"http://127.0.0.1:9": true, "http://[::1]:9": true,
+		"https://api.telegram.org": false, "http://localhost:9": false, "http://10.0.0.1": false, "x": false,
+	} {
+		if err := checkTelegramAPI(v); (err == nil) != ok {
+			t.Error(v, err)
+		}
+	}
+}

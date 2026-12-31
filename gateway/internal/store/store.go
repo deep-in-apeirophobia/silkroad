@@ -164,6 +164,16 @@ var migrations = []string{
 	`ALTER TABLE page_shares ADD COLUMN subdomain INTEGER NOT NULL DEFAULT 0;`,
 	// Whether visitors may download the whole page as a zip.
 	`ALTER TABLE page_shares ADD COLUMN download INTEGER NOT NULL DEFAULT 0;`,
+	// PDS accounts and the Telegram users their sign-in codes go to.
+	`CREATE TABLE pds_users (
+		handle        TEXT PRIMARY KEY,
+		did           TEXT UNIQUE,
+		telegram_user INTEGER NOT NULL,
+		link_hash     TEXT UNIQUE,
+		link_expires  INTEGER,
+		verified_at   INTEGER,
+		created_at    INTEGER NOT NULL
+	);`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

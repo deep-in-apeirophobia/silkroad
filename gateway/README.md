@@ -7,8 +7,9 @@ stores in S3 (Garage), and deploys agent services by committing Flux
 HelmReleases to the services repository. Metadata lives in one SQLite
 file. The HTTP API is specified in
 [`../docs/gateway-api.md`](../docs/gateway-api.md),
-[`../docs/pages-api.md`](../docs/pages-api.md) and
-[`../docs/deploy-api.md`](../docs/deploy-api.md).
+[`../docs/pages-api.md`](../docs/pages-api.md),
+[`../docs/deploy-api.md`](../docs/deploy-api.md), and for PDS sign-in codes
+[`../docs/pds-login.md`](../docs/pds-login.md).
 
 ## Run locally
 
@@ -81,6 +82,8 @@ rotate it, change the env var and restart. Keys created through
 | `AP_OWNER_TELEGRAM_CHAT_ID` | none | owner's Telegram chat id |
 | `AP_OWNER_TELEGRAM_USER_ID` | the chat id, if a private chat | the only user whose bot commands (`/share <page> [days]`) are answered |
 | `AP_TELEGRAM_COMMANDS` | `on` | `off` stops polling the bot for commands (needed if anything else reads its updates) |
+| `AP_TELEGRAM_API_URL` | Telegram's | a fake or local Bot API server for tests; must be a loopback IP address, since the token goes there |
+| `AP_PDS_LOGIN_IDENTITY` | none | the PDS's identity, e.g. `sa:atproto:pds`; enables Telegram sign-in codes for the PDS (`docs/pds-login.md`) and needs the bot to answer commands |
 | `AP_EMAIL_PROVIDER` | `postmark` | `postmark` or `smtp` |
 | `AP_EMAIL_TOKEN` | none | Postmark server token, or the SMTP password; enables the `email` channel |
 | `AP_SMTP_HOST` | none | SMTP submission server, e.g. `smtp.protonmail.ch` (required with `smtp`) |
@@ -115,7 +118,8 @@ Startup fails on invalid values: a malformed hash, an unknown provider, a
 default channel with no owner address, an S3 endpoint without keys or
 `AP_PAGES_BASE_URL`, a non-numeric artifact limit, a services repository
 without its token, a GitHub App id without its key (or the reverse), an
-unreadable App key or repository map, `AP_SERVICES_REPO` in that map, an
+unreadable App key or repository map, `AP_PDS_LOGIN_IDENTITY` without
+the bot answering commands, `AP_SERVICES_REPO` in that map, an
 image prefix without a path (`ghcr.io` alone would
 also match `ghcr.io.evil.example`), or a malformed URL or viewer name.
 
@@ -263,7 +267,7 @@ internal/auth       API keys, TokenReview client, Authenticator
 internal/provider   Provider interface, Telegram, Postmark, SMTP
 internal/server     HTTP handlers, grant rule, idempotency, retry sender,
                     page publish (tarball.go is the archive reader), sweep,
-                    artifacts, services and secrets
+                    artifacts, services and secrets, PDS sign-in codes
 internal/service    service spec, validation, HelmRelease rendering, status
 internal/servicerepo  services repository: interface, GitHub, in-memory,
                     Flux receiver

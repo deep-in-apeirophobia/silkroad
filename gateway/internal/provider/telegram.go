@@ -271,6 +271,41 @@ func (t *Telegram) AnswerCallback(ctx context.Context, id, text string) error {
 	return t.call(ctx, "answerCallbackQuery", body, nil)
 }
 
+// Username returns the bot's @name without the @, for t.me links.
+func (t *Telegram) Username(ctx context.Context) (string, error) {
+	var me struct {
+		Username string `json:"username"`
+	}
+	if err := t.call(ctx, "getMe", map[string]any{}, &me); err != nil {
+		return "", err
+	}
+	if me.Username == "" {
+		return "", errors.New("telegram: the bot has no username")
+	}
+	return me.Username, nil
+}
+
+// SendCode sends a message holding a one-time code and returns its id, for
+// DeleteMessage. Telegram blocks forwarding and saving it.
+func (t *Telegram) SendCode(ctx context.Context, chatID int64, text string) (int64, error) {
+	var sent struct {
+		MessageID int64 `json:"message_id"`
+	}
+	err := t.call(ctx, "sendMessage", map[string]any{
+		"chat_id":                  chatID,
+		"text":                     text,
+		"disable_web_page_preview": true,
+		"protect_content":          true,
+	}, &sent)
+	return sent.MessageID, err
+}
+
+// DeleteMessage removes a message the bot sent, for both sides of the chat.
+// Telegram allows it for 48 hours.
+func (t *Telegram) DeleteMessage(ctx context.Context, chatID, messageID int64) error {
+	return t.call(ctx, "deleteMessage", map[string]any{"chat_id": chatID, "message_id": messageID}, nil)
+}
+
 // BotCommand is an entry in the bot's command menu.
 type BotCommand struct {
 	Command     string `json:"command"`

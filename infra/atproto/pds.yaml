@@ -1,0 +1,108 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pds
+  namespace: atproto
+data:
+  PDS_HOSTNAME: pds.atrin.dev
+  PDS_SERVICE_HANDLE_DOMAINS: .pds.atrin.dev
+  PDS_PORT: "3000"
+  PDS_INVITE_REQUIRED: "true"
+  PDS_RATE_LIMITS_ENABLED: "true"
+  PDS_DATA_DIRECTORY: /pds
+  PDS_BLOBSTORE_DISK_LOCATION: /pds/blocks
+  PDS_BLOB_UPLOAD_LIMIT: "314572800"
+  PDS_DID_PLC_URL: https://plc.directory
+  PDS_BSKY_APP_VIEW_URL: https://api.bsky.app
+  PDS_BSKY_APP_VIEW_DID: did:web:api.bsky.app
+  PDS_REPORT_SERVICE_URL: https://mod.bsky.app
+  PDS_REPORT_SERVICE_DID: did:plc:ar7c4by46qjdydhdevvrndac
+  PDS_CRAWLERS: https://bsky.network
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pds-data
+  namespace: atproto
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pds
+  namespace: atproto
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: pds
+  template:
+    metadata:
+      labels:
+        app: pds
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pds
+          image: ghcr.io/bluesky-social/pds:0.4@sha256:3d8625e1294ccd4642fdc9a1e23eb6f502847e582f9599262761beaac57dbdfa
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          envFrom:
+            - configMapRef:
+                name: pds
+            - secretRef:
+                name: pds-env
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /xrpc/_health
+              port: http
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /pds
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: pds-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pds
+  namespace: atproto
+spec:
+  selector:
+    app: pds
+  ports:
+    - port: 3000
+      targetPort: http

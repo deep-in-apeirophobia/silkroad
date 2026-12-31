@@ -424,3 +424,39 @@ func TestTelegramCallTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTelegramCodeMessages(t *testing.T) {
+	var paths []string
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		paths, bodies = append(paths, r.URL.Path), append(bodies, b)
+		switch r.URL.Path {
+		case "/bot1:x/getMe":
+			io.WriteString(w, `{"ok":true,"result":{"id":1,"username":"some_bot"}}`)
+		case "/bot1:x/sendMessage":
+			io.WriteString(w, `{"ok":true,"result":{"message_id":42}}`)
+		default:
+			io.WriteString(w, `{"ok":true,"result":true}`)
+		}
+	}))
+	defer srv.Close()
+	tg := NewTelegram("1:x")
+	tg.BaseURL = srv.URL
+	if n, err := tg.Username(t.Context()); err != nil || n != "some_bot" {
+		t.Fatal(n, err)
+	}
+	if id, err := tg.SendCode(t.Context(), 7, "1234"); err != nil || id != 42 {
+		t.Fatal(id, err)
+	}
+	if err := tg.DeleteMessage(t.Context(), 7, 42); err != nil {
+		t.Fatal(err)
+	}
+	if bodies[1]["protect_content"] != true || bodies[1]["chat_id"] != 7.0 {
+		t.Fatal(bodies[1])
+	}
+	if paths[2] != "/bot1:x/deleteMessage" || bodies[2]["message_id"] != 42.0 {
+		t.Fatal(paths, bodies)
+	}
+}
