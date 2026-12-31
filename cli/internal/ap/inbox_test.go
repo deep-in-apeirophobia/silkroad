@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -106,15 +107,20 @@ type standinCall struct {
 
 type standinThread struct {
 	ID, Title, Project, Status string
+	Created                    time.Time
 	Pending, Runs, Polls       int
 	Archived                   bool
 	Error                      string
 	Messages                   []t3Message
 }
 
+// standinDevice is a pairing code or, with a SessionID, a session.
+type standinDevice struct{ ID, SessionID, Label string }
+
 type standinState struct {
 	Projects []string
 	Threads  []*standinThread
+	Devices  []standinDevice
 }
 
 func readJSONFile(path string, v any) {
@@ -248,6 +254,29 @@ func standinT3(dir string, args []string) int {
 		return code
 	}
 	switch args[0] + " " + args[1] {
+	case "auth pairing", "auth session":
+		session := args[1] == "session"
+		switch pos[0] {
+		case "create":
+			st.Devices = append(st.Devices, standinDevice{ID: "code-new", Label: flags["--label"]})
+			return out(map[string]any{"id": "code-new", "credential": "SECRETCODE23", "label": flags["--label"], "expiresAt": "2026-12-31T11:47:33.008Z"})
+		case "list":
+			list := []map[string]any{}
+			for _, d := range st.Devices {
+				if session && d.SessionID != "" {
+					list = append(list, map[string]any{"sessionId": d.SessionID, "client": map[string]any{"label": d.Label}})
+				} else if !session && d.SessionID == "" {
+					list = append(list, map[string]any{"id": d.ID, "label": d.Label})
+				}
+			}
+			return out(list)
+		case "revoke":
+			if mode == "revoke-nothing" {
+				return 0
+			}
+			st.Devices = slices.DeleteFunc(st.Devices, func(d standinDevice) bool { return d.ID+d.SessionID == pos[len(pos)-1] })
+			return 0
+		}
 	case "project add":
 		for _, p := range st.Projects {
 			if p == pos[0] {
@@ -266,10 +295,10 @@ func standinT3(dir string, args []string) int {
 		st.Threads = append([]*standinThread{th}, st.Threads...)
 		return wait(th)
 	case "thread list":
-		list := []map[string]string{}
+		list := []map[string]any{}
 		for _, th := range st.Threads {
 			if th.Project == flags["--project"] {
-				list = append(list, map[string]string{"threadId": th.ID})
+				list = append(list, map[string]any{"threadId": th.ID, "createdAt": th.Created})
 			}
 		}
 		return out(list)
@@ -340,6 +369,8 @@ type inboxGateway struct {
 	mu     sync.Mutex
 	srv    *httptest.Server
 	jobs   []string // claim bodies not handed out yet
+	access []string // the same for the queue of pair and unpair jobs
+	polled bool     // whether the runner asked for those
 	calls  []jobCallRecord
 	runner string
 	answer func(n int, action string) (int, string) // optional; status 0 means the default
@@ -351,9 +382,13 @@ func (g *inboxGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	if r.URL.Path == "/v1/inbox/claim" {
+	if r.URL.Path == "/v1/inbox/claim" || r.URL.Path == "/v1/inbox/access/claim" {
 		g.runner, _ = body["runner"].(string)
-		if len(g.jobs) == 0 {
+		jobs := &g.jobs
+		if r.URL.Path != "/v1/inbox/claim" {
+			jobs, g.polled = &g.access, true
+		}
+		if len(*jobs) == 0 {
 			g.mu.Unlock()
 			select {
 			case <-r.Context().Done():
@@ -363,8 +398,8 @@ func (g *inboxGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(204)
 			return
 		}
-		io.WriteString(w, g.jobs[0])
-		g.jobs = g.jobs[1:]
+		io.WriteString(w, (*jobs)[0])
+		*jobs = (*jobs)[1:]
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/inbox/jobs/"), "/")
@@ -687,6 +722,21 @@ func TestInboxSecondAttemptDoesNotSendTwice(t *testing.T) {
 			t.Errorf("thread = %v", c)
 		}
 	})
+	t.Run("started but never recorded, behind older threads that changed since", func(t *testing.T) {
+		r := newInboxRig(t)
+		th := sent("completed")
+		th.Project, th.Created = filepath.Join(r.people, "p_1"), time.Now()
+		th.Messages = append(th.Messages, t3Message{"assistant", "run:mcp:7:1", "reply 1"})
+		var all []*standinThread
+		for i := range 6 {
+			all = append(all, &standinThread{ID: fmt.Sprintf("mcp:1%d", i), Project: th.Project, Status: "completed", Created: th.Created.Add(-time.Hour)})
+		}
+		r.seed(append(all, th)...)
+		r.do(runJob(2, "null", ""))
+		if r.reply() != "reply 1" || len(r.calls("t3", "thread start")) != 0 {
+			t.Error("sent twice")
+		}
+	})
 	t.Run("started in place of an archived one, never recorded", func(t *testing.T) {
 		r := newInboxRig(t)
 		th, archived := sent("running"), oldThread()
@@ -925,5 +975,78 @@ func TestInboxTextHelpers(t *testing.T) {
 	// Persian needs its zero-width non-joiner; direction overrides go.
 	if got := oneLine(" می‌خواهم ‮\n\x1b x ", 60); got != "می‌خواهم x" {
 		t.Errorf("oneLine = %q", got)
+	}
+}
+
+func accessJob(kind string) string {
+	return `{"job":{"id":"job_a","kind":"` + kind + `","attempt":1},"person":{"id":"p_1","name":"Sara"}}`
+}
+
+func TestInboxPair(t *testing.T) {
+	r := newInboxRig(t)
+	r.env["AP_INBOX_MOBILE"] = "1"
+	// A code is made while the only worker for messages is held up by a turn.
+	r.mode("stuck")
+	r.gw.jobs = []string{runJob(1, "null", "")}
+	r.gw.access = []string{accessJob("pair")}
+	r.startRunner()
+	r.waitFor("the turn and the code", func() bool {
+		return len(r.gw.find("access")) == 1 && len(r.calls("t3", "thread start")) == 1
+	})
+	r.stop()
+	if b := r.gw.find("access")[0].Body; b["code"] != "SECRETCODE23" || b["expires_at"] != "2026-12-31T11:47:33.008Z" || b["attempt"] != 1.0 {
+		t.Error(b)
+	}
+	if strings.Contains(r.log.String(), "SECRET") {
+		t.Errorf("the log holds the code:\n%s", r.log.String())
+	}
+	if st := r.state(); !slices.Equal(st.Projects, []string{filepath.Join(r.people, "p_1")}) {
+		t.Error("no project to start threads in", st.Projects)
+	}
+	args := strings.Join(r.calls("t3", "auth pairing create")[0].Args, " ")
+	if !strings.Contains(args, "--label=inbox:p_1") || !strings.Contains(args, "--scope=orchestration:operate") ||
+		strings.Contains(args, "terminal") || strings.Contains(args, "access:") || strings.Contains(args, "settings") {
+		t.Error(args)
+	}
+}
+
+func TestInboxUnpair(t *testing.T) {
+	devices := []standinDevice{
+		{ID: "c1", Label: "inbox:p_1"}, {ID: "c2", Label: "inbox:p_2"}, {SessionID: "s1", Label: "inbox:p_1"},
+		{SessionID: "s2", Label: "inbox:p_12"}, {SessionID: "s3", Label: "laptop"}, {SessionID: "s4", Label: "inbox:p_1"},
+	}
+	r := newInboxRig(t)
+	r.env["AP_INBOX_MOBILE"] = "1"
+	writeJSONFile(filepath.Join(r.dir, "state.json"), standinState{Devices: devices})
+	r.gw.access = []string{accessJob("unpair")}
+	r.startRunner()
+	r.waitFor("the job", func() bool { return len(r.gw.find("access")) == 1 })
+	r.stop()
+	if b := r.gw.find("access")[0].Body; b["code"] != nil {
+		t.Error(b)
+	}
+	if got := r.state().Devices; !slices.Equal(got, []standinDevice{devices[1], devices[3], devices[4]}) {
+		t.Error("left", got)
+	}
+
+	// t3 says nothing went wrong, but the sessions are still there.
+	r = newInboxRig(t)
+	r.env["AP_INBOX_MOBILE"] = "1"
+	r.mode("revoke-nothing")
+	writeJSONFile(filepath.Join(r.dir, "state.json"), standinState{Devices: devices})
+	r.gw.access = []string{accessJob("unpair")}
+	r.startRunner()
+	r.waitFor("the failure", func() bool { return len(r.gw.find("fail")) == 1 })
+	r.stop()
+	if len(r.gw.find("access")) != 0 || !strings.Contains(r.gw.find("fail")[0].Body["error"].(string), "2 sessions are left") {
+		t.Error(r.gw.calls)
+	}
+}
+
+func TestInboxMobileOff(t *testing.T) {
+	r := newInboxRig(t)
+	r.do(runJob(1, "null", ""))
+	if r.gw.polled {
+		t.Error("asked for pairing jobs without AP_INBOX_MOBILE")
 	}
 }

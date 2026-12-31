@@ -139,7 +139,7 @@ func (s *Server) handlePutShareUser(w http.ResponseWriter, r *http.Request) {
 		// Everyone on the list may write to the inbox.
 		welcome := func(store.InboxPerson, store.InboxConversation) []store.Message { return nil }
 		if s.inboxConfigured() {
-			welcome = s.inboxNotice(inboxWelcome)
+			welcome = s.inboxWelcome()
 		}
 		name := store.CleanLine(r.URL.Query().Get("name"), personNameRunes)
 		if _, added, err := s.st.AllowInboxPerson(ctx, approver, name, s.now(), welcome); err != nil {
@@ -172,6 +172,7 @@ func (s *Server) dropInboxPerson(ctx context.Context, u store.ShareUser) error {
 	for kind, n := range cancelled {
 		s.mInboxJobs.Add(float64(n), kind, "cancelled")
 	}
+	s.inboxNotify() // the runner may have devices to sign out
 	return nil
 }
 

@@ -150,6 +150,8 @@ cluster-internal only).
   `docs/pages-api.md`.
 - `AP_INBOX_IDENTITY`: the identity that answers the Telegram inbox
   (`docs/inbox.md`), for example `sa:agents-untrusted:agent`. Not set: no inbox.
+- `AP_INBOX_T3_URL`: the public HTTPS address of that identity's T3 server, for
+  `/mobile` (`docs/inbox.md`, "T3 Code on a phone"). Not set: no `/mobile`.
   Needs the bot commands above to be on; the gateway refuses to start otherwise.
 - `AP_OWNER_EMAIL` (one address, or several separated by commas: an owner
   email goes to all of them), `AP_EMAIL_FROM`, `AP_EMAIL_PROVIDER` (`postmark` |

@@ -59,6 +59,9 @@ type Config struct {
 	// InboxIdentity is the identity that runs the Telegram inbox
 	// (docs/inbox.md). Empty turns the inbox off. It needs TelegramOwner.
 	InboxIdentity string
+	// InboxT3URL is the public address of the T3 server that answers the inbox.
+	// With it, people of the inbox can pair the T3 Code app (/mobile).
+	InboxT3URL string
 	// ArtifactMaxBytes caps one artifact. Default DefaultArtifactMaxBytes.
 	ArtifactMaxBytes int64
 	// SweepInterval is how often expired pages are deleted. Default
@@ -133,10 +136,12 @@ type Server struct {
 	// claimable.
 	inboxNews chan struct{}
 	// inboxPolled is when the runner last asked for a job, or the start.
-	inboxPolled    time.Time
-	inboxMenus     map[int64]bool // people whose command menu is set; the poller's only
-	mInboxMessages *metrics.CounterVec
-	mInboxJobs     *metrics.CounterVec
+	inboxPolled time.Time
+	// inboxAccessPolled is the same for pair and unpair jobs.
+	inboxAccessPolled time.Time
+	inboxMenus        map[int64]bool // people whose command menu is set; the poller's only
+	mInboxMessages    *metrics.CounterVec
+	mInboxJobs        *metrics.CounterVec
 }
 
 func New(cfg Config) *Server {
@@ -331,6 +336,8 @@ func (s *Server) routes() {
 	s.handle("POST", "/v1/github/token", authenticated, s.handleGitHubToken)
 
 	s.handle("POST", "/v1/inbox/claim", authenticated, s.inboxRunner(s.handleInboxClaim))
+	s.handle("POST", "/v1/inbox/access/claim", authenticated, s.inboxRunner(s.handleInboxAccessClaim))
+	s.handle("POST", "/v1/inbox/jobs/{id}/access", authenticated, s.inboxRunner(s.handleInboxAccess))
 	s.handle("POST", "/v1/inbox/jobs/{id}/heartbeat", authenticated, s.inboxRunner(s.handleInboxHeartbeat))
 	s.handle("POST", "/v1/inbox/jobs/{id}/route", authenticated, s.inboxRunner(s.handleInboxRoute))
 	s.handle("POST", "/v1/inbox/jobs/{id}/thread", authenticated, s.inboxRunner(s.handleInboxThread))

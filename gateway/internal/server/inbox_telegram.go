@@ -18,8 +18,6 @@ import (
 // requests from others, and the owner's buttons.
 
 const (
-	inboxWelcome = "You can now use this bot. An AI agent answers your messages, and the bot's owner can read the conversation.\n\n" + inboxUsage
-
 	inboxUsage = `Write what you want, and an agent answers; it can take a few minutes. It can also build a web app and publish it at your own address.
 
 Your messages are sorted into threads by topic. Each answer starts with the name of its thread.
@@ -28,8 +26,9 @@ Your messages are sorted into threads by topic. Each answer starts with the name
 - /threads - your threads, with buttons to switch, or to go back to sorting.
 - /rename <name> - rename the thread you are in.
 - /apps - your apps and links, with buttons to remove them.
-
-I can only read text for now.`
+`
+	inboxUsageMobile = "- /mobile - use T3 Code on your phone.\n"
+	inboxUsageEnd    = "\nI can only read text for now."
 
 	inboxOwnerUsage = `
 
@@ -54,6 +53,17 @@ var inboxCommands = []provider.BotCommand{
 	{Command: "rename", Description: "Rename this thread: /rename <name>"},
 	{Command: "apps", Description: "Your apps and links, with buttons to remove them"},
 	{Command: "help", Description: "What the bot can do"},
+}
+
+func (s *Server) inboxUsage() string {
+	if s.inboxMobileOn() {
+		return inboxUsage + inboxUsageMobile + inboxUsageEnd
+	}
+	return inboxUsage + inboxUsageEnd
+}
+
+func (s *Server) inboxWelcome() store.InboxCompose {
+	return s.inboxNotice("You can now use this bot. " + s.inboxIntro())
 }
 
 var inboxPersonID = regexp.MustCompile(`^p_[0-9a-f]{16}$`)
@@ -103,7 +113,7 @@ func (s *Server) telegramInbox(ctx context.Context, bot TelegramBot, m *provider
 	}
 	switch telegramCommandName(m.Text) {
 	case "/start", "/help":
-		return reply("command", "An AI agent answers here, and the bot's owner can read the conversation.\n\n"+inboxUsage)
+		return reply("command", s.inboxIntro())
 	case "/threads":
 		r, err := s.inboxThreads(ctx, p)
 		if err != nil {
@@ -123,6 +133,14 @@ func (s *Server) telegramInbox(ctx context.Context, bot TelegramBot, m *provider
 			return false, err
 		}
 		return reply("command", fmt.Sprintf("“%s” is now “%s”.", c.Title, title))
+	case "/mobile":
+		if s.inboxMobileOn() {
+			text, err := s.inboxMobile(ctx, p)
+			if err != nil {
+				return false, err
+			}
+			return reply("command", text)
+		}
 	case "/apps":
 		users, err := s.st.ShareUsers(ctx, p.TelegramID)
 		if err != nil {
@@ -212,9 +230,13 @@ func (s *Server) inboxMenu(ctx context.Context, bot TelegramBot, telegramID int6
 		return
 	}
 	s.inboxMenus[telegramID] = true
+	last := len(inboxCommands) - 1
 	menu := inboxCommands
+	if s.inboxMobileOn() {
+		menu = slices.Concat(inboxCommands[:last], []provider.BotCommand{inboxMobileCommand}, inboxCommands[last:])
+	}
 	if telegramID == s.cfg.TelegramOwner {
-		menu = slices.Concat(inboxCommands[:len(inboxCommands)-1], []provider.BotCommand{inboxOwnerCommand}, telegramCommands)
+		menu = slices.Concat(menu[:len(menu)-1], []provider.BotCommand{inboxOwnerCommand}, telegramCommands)
 	}
 	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
 	defer cancel()
@@ -318,7 +340,7 @@ func (s *Server) telegramDecide(ctx context.Context, personID string, allow bool
 		s.mTelegramCommands.Inc("invalid")
 		return tgText("That button no longer works.")
 	}
-	p, err := s.st.DecideInboxRequest(ctx, personID, allow, s.now(), s.inboxNotice(inboxWelcome))
+	p, err := s.st.DecideInboxRequest(ctx, personID, allow, s.now(), s.inboxWelcome())
 	if errors.Is(err, store.ErrNotFound) {
 		s.mTelegramCommands.Inc("invalid")
 		return tgText("That button no longer works.")

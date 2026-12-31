@@ -69,6 +69,8 @@ var routeSamples = map[string][]string{
 	"POST /v1/github/token": {"/v1/github/token"},
 
 	"POST /v1/inbox/claim":                     {"/v1/inbox/claim"},
+	"POST /v1/inbox/access/claim":              {"/v1/inbox/access/claim"},
+	"POST /v1/inbox/jobs/{id}/access":          {"/v1/inbox/jobs/job_1/access"},
 	"POST /v1/inbox/jobs/{id}/heartbeat":       {"/v1/inbox/jobs/job_1/heartbeat"},
 	"POST /v1/inbox/jobs/{id}/route":           {"/v1/inbox/jobs/job_1/route"},
 	"POST /v1/inbox/jobs/{id}/thread":          {"/v1/inbox/jobs/job_1/thread"},

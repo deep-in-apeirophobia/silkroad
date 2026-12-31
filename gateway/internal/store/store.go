@@ -190,6 +190,7 @@ var migrations = []string{
 	-- Whose token link it is; an app names its user in the slug.
 	ALTER TABLE page_shares ADD COLUMN user_label TEXT NOT NULL DEFAULT '';`,
 	inboxSchema,
+	inboxPairSchema,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

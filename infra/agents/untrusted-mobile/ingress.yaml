@@ -1,0 +1,69 @@
+# https://t3.atrin.dev -> T3 in cluster-untrusted, for the T3 Code app.
+#
+# T3 itself decides who gets in: a session needs a one-time pairing code, and
+# without one T3 only names itself. In front of it, Cloudflare is the only
+# client Traefik accepts (TLSOption, as in apps/pages/public-origin-pull.yaml),
+# requests are limited per client, and only the paths the app uses are routed.
+# T3's web client, its MCP endpoint and the MCP sign-in pages stay on the
+# tailnet.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: t3-mobile
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: >-
+        Host(`t3.atrin.dev`) && (Path(`/.well-known/t3/environment`) ||
+        Path(`/oauth/token`) || Path(`/ws`) || PathPrefix(`/api/`))
+      # The URL of a WebSocket holds a ticket.
+      observability:
+        accessLogs: false
+      middlewares:
+        - name: t3-mobile-limit
+        - name: t3-mobile-https
+      services:
+        - name: t3
+          port: http
+  tls:
+    secretName: t3-mobile-tls
+    options:
+      name: t3-mobile-cloudflare
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: t3-mobile-limit
+spec:
+  rateLimit:
+    average: 30
+    period: 1s
+    burst: 60
+    # Only Cloudflare can connect, so the header is Cloudflare's.
+    sourceCriterion:
+      requestHeaderName: CF-Connecting-IP
+---
+# Without this the app pairs and then never connects. Traefik sends
+# `X-Forwarded-Proto: wss` with a WebSocket, but T3 0.1.15 only knows `https`
+# (apps/server/src/requestUrl.ts), takes the address for http:// and refuses the
+# app's proof, which is signed for https:// ("request_mismatch").
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: t3-mobile-https
+spec:
+  headers:
+    customRequestHeaders:
+      X-Forwarded-Proto: https
+---
+apiVersion: traefik.io/v1alpha1
+kind: TLSOption
+metadata:
+  name: t3-mobile-cloudflare
+spec:
+  minVersion: VersionTLS12
+  clientAuth:
+    secretNames:
+      - cloudflare-origin-pull-ca
+    clientAuthType: RequireAndVerifyClientCert

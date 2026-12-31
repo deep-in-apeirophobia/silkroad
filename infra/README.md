@@ -44,6 +44,7 @@ infra/
                                      t3-runtime.yaml (port and probes: how the image runs T3)
   agents/cluster-main/               namespace agents-main, environment.yaml, secret templates
   agents/cluster-untrusted/          namespace agents-untrusted, environment.yaml, secret template
+  agents/untrusted-mobile/           off: a public address for cluster-untrusted's T3
   agents/untrusted-recycle/          weekly recreation: CronJob, minimal Role, recycle.sh
   agents/main-keepalive/             CronJob, exec Role, keepalive.sh (usage windows)
   user-apps/                         the certificate of users' apps, which the gateway edits
@@ -222,6 +223,7 @@ there is no cleanup job.
 |---|---|
 | `default-deny` | nothing, ingress and egress, every pod in the namespace |
 | `t3-ingress` | TCP `http` from pods labelled `agent-platform/tailnet-proxy=agent-env` in namespace `tailscale` (the two T3 tailnet proxies, via ProxyClass `agent-env`) |
+| `t3-mobile`, `t3-mobile-acme` | only if `agents/untrusted-mobile` is on, in `agents-untrusted`: Traefik to T3, and to the certificate's solver pods |
 | `egress-dns` | UDP/TCP 53 to CoreDNS (`kube-system`, `k8s-app=kube-dns`) |
 | `egress-gateway` | TCP 8080 to the gateway pod in `agent-platform` |
 | `egress-internet` | `0.0.0.0/0` except the ranges below; no IPv6 |
@@ -1573,6 +1575,50 @@ have the inbox:
 **Stop one person:** `ap user rm telegram:<id>`, which also takes their apps and
 links down. **Turn it off:** remove both settings and push. After the weekly
 recreation nothing has to be done: threads go on with their recent history.
+
+### T3 Code on phones
+
+Lets the people of the Telegram inbox use the T3 Code app on `cluster-untrusted`,
+at `https://t3.atrin.dev`, with a code they get from the bot with `/mobile`. **Off.**
+Read "T3 Code on a phone" in [../docs/inbox.md](../docs/inbox.md) first. Everyone
+who pairs sees everyone's conversations, also those of people who only use
+Telegram, and your own threads on that server.
+
+To turn it on:
+
+1. **OWNER** Tell the people already on the list that others will be able to read
+   their conversations. The bot tells new ones, and says so in `/help`. Keep threads
+   you do not want to show them out of `cluster-untrusted`.
+2. **OWNER** Check the API key's spend limit: in the app nothing else limits what
+   someone uses.
+3. Pin gateway and agent-env images that have `/mobile`.
+4. **OWNER** In the Cloudflare zone `atrin.dev`, create a proxied A record `t3` for
+   `185.216.26.125`. Leave WebSockets on (Network settings) and bypass the cache for
+   the host. Authenticated Origin Pulls is on for the zone already. This comes
+   before step 5: `agents` is not Ready until the certificate is issued.
+5. Uncomment `untrusted-mobile` in `agents/kustomization.yaml`, push, and wait for
+   `kubectl -n agents-untrusted get certificate t3-mobile-tls`. **OWNER** Then set
+   SSL to Full (strict) for the host with a Configuration Rule, as for `share`.
+6. Check it from outside the tailnet:
+
+   ```sh
+   curl https://t3.atrin.dev/.well-known/t3/environment         # "label":"cluster-untrusted"
+   curl -o /dev/null -w '%{http_code}\n' https://t3.atrin.dev/   # 404
+   curl -k --resolve t3.atrin.dev:443:185.216.26.125 https://t3.atrin.dev/   # TLS error
+   ```
+
+7. Uncomment `AP_INBOX_MOBILE` in `agents/cluster-untrusted/environment.yaml` and
+   `AP_INBOX_T3_URL` in `apps/gateway/deployment.yaml`. The first restarts T3. The
+   log then says `ap inbox: pairing phones too`.
+8. **OWNER** Send `/mobile` to the bot and pair your own phone, off the tailnet.
+   Start a thread, then `ap user rm` yourself and see the app lose its connection.
+   No real phone and no Cloudflare were part of the tests.
+
+The weekly recreation signs every phone out and deletes the threads started in
+the app. Everyone needs a new code after it.
+
+**Turn it off:** comment the three places out again. Without the route nobody gets
+in, whatever sessions T3 still has.
 
 ### Step 5 (first half): observability
 

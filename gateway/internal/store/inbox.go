@@ -45,10 +45,17 @@ const (
 )
 
 // Job kinds and states. A job is active while leased and in retry while it
-// waits for its next attempt.
+// waits for its next attempt, or for its first if it was made before the
+// runner asked. Pair and unpair jobs give and end a person's access to T3 from
+// their phone (docs/inbox.md, "T3 Code on a phone").
 const (
-	JobRoute = "route"
-	JobRun   = "run"
+	JobRoute  = "route"
+	JobRun    = "run"
+	JobPair   = "pair"
+	JobUnpair = "unpair"
+
+	workKinds   = `('route', 'run')`
+	accessKinds = `('pair', 'unpair')`
 
 	jobActive    = "active"
 	jobRetry     = "retry"
@@ -71,6 +78,10 @@ const (
 	inboxNoticeEvery    = time.Hour
 	inboxRequestsPerDay = 5
 	inboxSharesPerDay   = 20
+	inboxPairsPerDay    = 10
+
+	// An unpair job is never given up. Its retries get rarer up to this.
+	inboxMaxRetryDelay = 10 * time.Minute
 
 	inboxMaxCandidates   = 10
 	inboxMaxHistory      = 20
@@ -150,6 +161,9 @@ const inboxSchema = `CREATE TABLE inbox_people (
 	CREATE INDEX messages_inbox ON messages (person_id) WHERE inbox <> '';
 	ALTER TABLE page_shares ADD COLUMN conversation_id TEXT NOT NULL DEFAULT '';`
 
+// inboxPairSchema: whether devices may be paired with T3 for a person.
+const inboxPairSchema = `ALTER TABLE inbox_people ADD COLUMN paired INTEGER NOT NULL DEFAULT 0;`
+
 type InboxPerson struct {
 	ID         string
 	TelegramID int64
@@ -161,6 +175,7 @@ type InboxPerson struct {
 	Pinned    string
 	newAfter  int64
 	noticedAt time.Time
+	paired    bool
 }
 
 type InboxConversation struct {
@@ -238,12 +253,12 @@ func insertMessages(ctx context.Context, tx *sql.Tx, msgs []Message, now time.Ti
 
 // ---- people ----
 
-const personCols = `id, telegram_id, name, status, created_at, new_after, noticed_at, pinned`
+const personCols = `id, telegram_id, name, status, created_at, new_after, noticed_at, pinned, paired`
 
 func scanPerson(row rowScanner) (InboxPerson, error) {
 	var p InboxPerson
 	var created, noticed int64
-	err := row.Scan(&p.ID, &p.TelegramID, &p.Name, &p.Status, &created, &p.newAfter, &noticed, &p.Pinned)
+	err := row.Scan(&p.ID, &p.TelegramID, &p.Name, &p.Status, &created, &p.newAfter, &noticed, &p.Pinned, &p.paired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
@@ -398,7 +413,8 @@ func (s *Store) DecideInboxRequest(ctx context.Context, personID string, allow b
 }
 
 // DenyInboxPerson takes away a person's access: waiting messages go, open
-// jobs lose their lease and nothing queued for them is sent. Their links are
+// jobs lose their lease and nothing queued for them is sent. If they ever asked
+// for a pairing code, an unpair job signs their devices out. Their links are
 // the caller's to revoke (InboxSharesToRevoke). It returns how many jobs of
 // each kind were cancelled.
 func (s *Store) DenyInboxPerson(ctx context.Context, telegramID int64, now time.Time) (map[string]int, error) {
@@ -408,7 +424,7 @@ func (s *Store) DenyInboxPerson(ctx context.Context, telegramID int64, now time.
 		if err != nil {
 			return err
 		}
-		for _, kind := range []string{JobRoute, JobRun} {
+		for _, kind := range []string{JobRoute, JobRun, JobPair} {
 			r, err := tx.ExecContext(ctx, `UPDATE inbox_jobs SET state = ?, finished_at = ?
 				WHERE person_id = ? AND kind = ? AND state IN ('active', 'retry')`, jobCancelled, ms(now), p.ID, kind)
 			if err != nil {
@@ -427,9 +443,64 @@ func (s *Store) DenyInboxPerson(ctx context.Context, telegramID int64, now time.
 				return err
 			}
 		}
-		return nil
+		if !p.paired {
+			return nil
+		}
+		if open, err := openAccessJobs(ctx, tx, p.ID); err != nil || open > 0 {
+			return err // an earlier removal's
+		}
+		return newAccessJob(ctx, tx, JobUnpair, p.ID, now)
 	})
 	return cancelled, err
+}
+
+// openAccessJobs counts a person's unfinished pair and unpair jobs.
+func openAccessJobs(ctx context.Context, q queryer, personID string) (int, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT count(*) FROM inbox_jobs
+		WHERE person_id = ? AND kind IN `+accessKinds+` AND state IN ('active', 'retry')`, personID).Scan(&n)
+	return n, err
+}
+
+func newAccessJob(ctx context.Context, tx *sql.Tx, kind, personID string, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO inbox_jobs (id, kind, person_id, state, attempt, due_at, created_at)
+		VALUES (?, ?, ?, ?, 0, ?, ?)`, "job_"+randomHex(8), kind, personID, jobRetry, ms(now), ms(now))
+	return err
+}
+
+// RequestInboxPairing makes a job that gets the person a pairing code. It
+// returns InboxAccepted, InboxDuplicate while an earlier code or a removal is
+// still being worked on, or InboxLimited.
+func (s *Store) RequestInboxPairing(ctx context.Context, personID string, now time.Time) (string, error) {
+	result := InboxAccepted
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		p, err := personByID(ctx, tx, personID)
+		if err != nil {
+			return err
+		}
+		if p.Status != PersonAllowed {
+			return ErrNotAllowed
+		}
+		if open, err := openAccessJobs(ctx, tx, p.ID); err != nil || open > 0 {
+			result = InboxDuplicate
+			return err
+		}
+		var today int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM inbox_jobs WHERE person_id = ? AND kind = ? AND created_at > ?`,
+			p.ID, JobPair, ms(now.Add(-24*time.Hour))).Scan(&today); err != nil {
+			return err
+		}
+		if today >= inboxPairsPerDay {
+			result = InboxLimited
+			return nil
+		}
+		// Before there is a code, so that no removal can miss it.
+		if _, err := tx.ExecContext(ctx, `UPDATE inbox_people SET paired = 1 WHERE id = ?`, p.ID); err != nil {
+			return err
+		}
+		return newAccessJob(ctx, tx, JobPair, p.ID, now)
+	})
+	return result, err
 }
 
 // InboxSendable reports whether an outbound inbox message may still go out:
@@ -661,7 +732,7 @@ func (s *Store) RenameInboxConversation(ctx context.Context, personID, title str
 func (s *Store) InboxLoad(ctx context.Context, personID string) (waiting, running int, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM inbox_messages WHERE person_id = ? AND job_id = ''),
-		(SELECT count(*) FROM inbox_jobs WHERE state = 'active')`, personID).Scan(&waiting, &running)
+		(SELECT count(*) FROM inbox_jobs WHERE state = 'active' AND kind IN `+workKinds+`)`, personID).Scan(&waiting, &running)
 	return waiting, running, err
 }
 
@@ -763,30 +834,11 @@ func (s *Store) ClaimInboxJob(ctx context.Context, runner string, now time.Time,
 		if paused, err := inboxPaused(ctx, tx); err != nil || paused {
 			return err
 		}
-		for {
-			j, err := scanJob(tx.QueryRowContext(ctx, `SELECT `+jobCols+` FROM inbox_jobs j
-				WHERE j.state IN ('active', 'retry') AND j.due_at <= ? ORDER BY j.due_at, j.seq LIMIT 1`, ms(now)))
-			if errors.Is(err, ErrNotFound) {
-				break
-			}
-			if err != nil {
-				return err
-			}
-			if j.state == jobActive && j.Attempt >= InboxMaxAttempts {
-				if err := giveUpJob(ctx, tx, j, "the runner's lease ran out", now, gaveUp(j)); err != nil {
-					return err
-				}
-				dead = append(dead, j)
-				continue
-			}
-			claim = &InboxClaim{Reclaimed: j.state == jobActive}
-			j.Attempt++
-			j.LeaseExpiresAt = now.Add(InboxLease)
-			if _, err := tx.ExecContext(ctx, `UPDATE inbox_jobs SET state = ?, attempt = ?, due_at = ? WHERE id = ?`,
-				jobActive, j.Attempt, ms(j.LeaseExpiresAt), j.ID); err != nil {
-				return err
-			}
-			claim.Job = j
+		var err error
+		if claim, dead, err = claimOpenJob(ctx, tx, workKinds, now, gaveUp); err != nil {
+			return err
+		}
+		if claim != nil {
 			return fillClaim(ctx, tx, claim, runner, now)
 		}
 		j, err := newJob(ctx, tx, now)
@@ -800,6 +852,63 @@ func (s *Store) ClaimInboxJob(ctx context.Context, runner string, now time.Time,
 		return nil, nil, err
 	}
 	return claim, dead, nil
+}
+
+// ClaimInboxAccess is ClaimInboxJob for pair and unpair jobs. The runner asks
+// for them apart from the rest, so that neither waits for an agent's turn, and
+// pausing the inbox does not stop a removal.
+func (s *Store) ClaimInboxAccess(ctx context.Context, now time.Time, gaveUp func(InboxJob) InboxCompose) (*InboxClaim, []InboxJob, error) {
+	var claim *InboxClaim
+	var dead []InboxJob
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		if claim, dead, err = claimOpenJob(ctx, tx, accessKinds, now, gaveUp); err != nil || claim == nil {
+			return err
+		}
+		claim.Person, err = personByID(ctx, tx, claim.Job.PersonID)
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return claim, dead, nil
+}
+
+// claimOpenJob leases the next job of these kinds that is due again, or returns
+// nil. It gives up those whose last attempt's lease ran out.
+func claimOpenJob(ctx context.Context, tx *sql.Tx, kinds string, now time.Time, gaveUp func(InboxJob) InboxCompose) (*InboxClaim, []InboxJob, error) {
+	var dead []InboxJob
+	for {
+		j, err := scanJob(tx.QueryRowContext(ctx, `SELECT `+jobCols+` FROM inbox_jobs j
+			WHERE j.kind IN `+kinds+` AND j.state IN ('active', 'retry') AND j.due_at <= ? ORDER BY j.due_at, j.seq LIMIT 1`, ms(now)))
+		if errors.Is(err, ErrNotFound) {
+			return nil, dead, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if j.state == jobActive && j.Attempt >= InboxMaxAttempts && j.Kind != JobUnpair {
+			if err := giveUpJob(ctx, tx, j, "the runner's lease ran out", now, gaveUp(j)); err != nil {
+				return nil, nil, err
+			}
+			dead = append(dead, j)
+			continue
+		}
+		if j.state == jobActive && j.Attempt == InboxMaxAttempts { // unpair
+			if err := tellAboutJob(ctx, tx, j, now, gaveUp(j)); err != nil {
+				return nil, nil, err
+			}
+		}
+		claim := &InboxClaim{Reclaimed: j.state == jobActive}
+		j.Attempt++
+		j.LeaseExpiresAt = now.Add(InboxLease)
+		if _, err := tx.ExecContext(ctx, `UPDATE inbox_jobs SET state = ?, attempt = ?, due_at = ? WHERE id = ?`,
+			jobActive, j.Attempt, ms(j.LeaseExpiresAt), j.ID); err != nil {
+			return nil, nil, err
+		}
+		claim.Job = j
+		return claim, dead, nil
+	}
 }
 
 // newJob makes a job for the message that has waited longest among those
@@ -927,7 +1036,7 @@ func jobHistory(ctx context.Context, tx *sql.Tx, j InboxJob) ([]InboxEntry, erro
 // past its time counts until someone else claims the job.
 func heldJob(ctx context.Context, tx *sql.Tx, id, kind string, attempt int) (InboxJob, InboxPerson, error) {
 	j, p, err := findJob(ctx, tx, id, kind)
-	if err == nil && (p.Status != PersonAllowed || j.state != jobActive || j.Attempt != attempt) {
+	if err == nil && ((p.Status != PersonAllowed && j.Kind != JobUnpair) || j.state != jobActive || j.Attempt != attempt) {
 		err = ErrLeaseLost
 	}
 	return j, p, err
@@ -951,15 +1060,20 @@ func finishJob(ctx context.Context, tx *sql.Tx, id, state, errMsg string, now ti
 }
 
 func giveUpJob(ctx context.Context, tx *sql.Tx, j InboxJob, errMsg string, now time.Time, compose InboxCompose) error {
+	if err := finishJob(ctx, tx, j.ID, jobFailed, errMsg, now); err != nil {
+		return err
+	}
+	return tellAboutJob(ctx, tx, j, now, compose)
+}
+
+// tellAboutJob queues compose's messages about a job.
+func tellAboutJob(ctx context.Context, tx *sql.Tx, j InboxJob, now time.Time, compose InboxCompose) error {
 	p, err := personByID(ctx, tx, j.PersonID)
 	if err != nil {
 		return err
 	}
 	c, err := conversationOf(ctx, tx, j.ConversationID, p.ID)
 	if err != nil {
-		return err
-	}
-	if err := finishJob(ctx, tx, j.ID, jobFailed, errMsg, now); err != nil {
 		return err
 	}
 	return insertMessages(ctx, tx, compose(p, c), now)
@@ -1057,22 +1171,49 @@ func (s *Store) CompleteInboxJob(ctx context.Context, id string, attempt int, re
 	return msgID, repeated, err
 }
 
+// FinishInboxAccess finishes a pair or unpair job and returns whose it was.
+func (s *Store) FinishInboxAccess(ctx context.Context, id, kind string, attempt int, now time.Time) (InboxPerson, error) {
+	var p InboxPerson
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		if _, p, err = heldJob(ctx, tx, id, kind, attempt); err != nil {
+			return err
+		}
+		if kind == JobUnpair {
+			if _, err := tx.ExecContext(ctx, `UPDATE inbox_people SET paired = 0 WHERE id = ?`, p.ID); err != nil {
+				return err
+			}
+		}
+		return finishJob(ctx, tx, id, jobDone, "", now)
+	})
+	return p, err
+}
+
 // FailInboxJob ends an attempt: the job is retried later, or after the last
 // attempt given up, which queues compose's messages. It reports whether it
-// was given up.
-func (s *Store) FailInboxJob(ctx context.Context, id string, attempt int, errMsg string, now time.Time, compose InboxCompose) (kind string, gaveUp bool, err error) {
+// was given up. An unpair job goes on being retried after those messages.
+func (s *Store) FailInboxJob(ctx context.Context, id string, attempt int, errMsg string, now time.Time, compose func(InboxJob) InboxCompose) (kind string, gaveUp bool, err error) {
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		j, _, err := heldJob(ctx, tx, id, "", attempt)
 		if err != nil {
 			return err
 		}
 		kind = j.Kind
-		if attempt >= InboxMaxAttempts {
+		delay := InboxRetryDelay
+		switch {
+		case kind == JobUnpair:
+			delay = min(time.Duration(attempt)*InboxRetryDelay, inboxMaxRetryDelay)
+			if attempt == InboxMaxAttempts {
+				if err := tellAboutJob(ctx, tx, j, now, compose(j)); err != nil {
+					return err
+				}
+			}
+		case attempt >= InboxMaxAttempts:
 			gaveUp = true
-			return giveUpJob(ctx, tx, j, errMsg, now, compose)
+			return giveUpJob(ctx, tx, j, errMsg, now, compose(j))
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE inbox_jobs SET state = ?, error = ?, due_at = ? WHERE id = ?`,
-			jobRetry, errMsg, ms(now.Add(InboxRetryDelay)), id)
+			jobRetry, errMsg, ms(now.Add(delay)), id)
 		return err
 	})
 	return kind, gaveUp, err
@@ -1204,7 +1345,7 @@ func (s *Store) SweepInbox(ctx context.Context, now time.Time) (int, error) {
 			`DELETE FROM inbox_jobs WHERE conversation_id IN ` + gone,
 			`DELETE FROM messages WHERE inbox <> '' AND conversation_id IN ` + gone,
 			`DELETE FROM inbox_messages WHERE conversation_id = '' AND created_at <= ?`,
-			`DELETE FROM inbox_jobs WHERE conversation_id = '' AND created_at <= ?`,
+			`DELETE FROM inbox_jobs WHERE conversation_id = '' AND created_at <= ? AND NOT (kind = 'unpair' AND state IN ('active', 'retry'))`,
 			`DELETE FROM messages WHERE inbox <> '' AND conversation_id = '' AND created_at <= ?`,
 			`DELETE FROM inbox_share_log WHERE created_at <= ?`,
 		} {

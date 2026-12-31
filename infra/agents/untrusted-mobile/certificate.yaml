@@ -1,0 +1,14 @@
+# From the node's ClusterIssuer (HTTP-01), like apps/pages/public-cert.yaml. The
+# DNS record must exist first: the Flux Kustomization "agents" waits until this
+# is Ready.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: t3-mobile-tls
+spec:
+  secretName: t3-mobile-tls
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt
+  dnsNames:
+    - t3.atrin.dev

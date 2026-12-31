@@ -14,3 +14,6 @@ resources:
   # Check, every 10 minutes, that keeps cluster-main's Claude and Codex 5-hour usage
   # windows started. Same layout as untrusted-recycle, for the same reason.
   - main-keepalive
+  # A public address for cluster-untrusted's T3, for the T3 Code app on the
+  # phones of the inbox's people. Off; infra/README.md, "T3 Code on phones".
+  # - untrusted-mobile
