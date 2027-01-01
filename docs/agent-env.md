@@ -130,6 +130,26 @@ Both run the same image. Differences are configuration only.
   copied too: pull requests, comments and their errors through the App
   (`docs/github-app.md`). Elsewhere it is removed.
 
+## Rules for agents
+
+`cluster-main` only; `cluster-untrusted` mounts neither file.
+
+- `infra/agents/cluster-main/AGENTS.md` holds the owner's rules for every agent
+  there. It is mounted at `/etc/agent-rules/AGENTS.md`. `providers.sh` links
+  `~/.agents/AGENTS.md` to it, and to that one file link `~/.claude/CLAUDE.md`,
+  `~/.claude-api/CLAUDE.md`, `~/.codex/AGENTS.md` and
+  `~/.config/opencode/AGENTS.md`. It creates only missing links: a file put in
+  place of any of them stays, and overrides the rules there.
+- `infra/agents/cluster-main/claude/` is mounted at `/etc/claude-code`, where
+  Claude Code reads managed settings. They add to the `settings.json` files on
+  the volume, which nothing here writes, and apply to both Claude homes. Their
+  one hook stops `pkill -f` and `pgrep -f` commands that match their own shell.
+- Both are ConfigMaps without a name suffix. A merged edit reaches the running
+  pod about a minute after Flux applies it and applies to new sessions, with no
+  restart.
+- Checked with a fake model API: a turn through T3 in each of the four provider
+  instances sends the rules once, and the hook runs in both Claude instances.
+
 ## Nix
 
 Agents get compilers, runtimes and test databases from Nix: `nix develop -c`
@@ -171,7 +191,10 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   from npm on a fresh volume, checks their SHA-512 digests and reuses
   `/data/provider-cache` across restarts. The weekly untrusted recycle
   clears this cache along with T3's database. The script adds missing T3
-  provider instances and preserves explicit settings.
+  provider instances and preserves explicit settings. OpenCode 2 comes from the
+  npm package `@opencode/cli`; `opencode-ai` stops at 1.x, which T3 supports
+  only in part. OpenCode 2 converts OpenCode 1's database on its first run, and
+  1.x cannot use it afterwards.
 - Each namespace has its own optional `agent-model` Secret. Use separate
   spend-limited credentials in `agents-untrusted`. OpenCode uses
   `OPENROUTER_API_KEY` and is restricted to OpenRouter by default.

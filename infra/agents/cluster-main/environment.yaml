@@ -28,6 +28,15 @@ spec:
             - name: github-ssh-config
               mountPath: /etc/ssh/ssh_config.d
               readOnly: true
+            # The owner's rules; base/providers.sh links each tool to them.
+            - name: agent-rules
+              mountPath: /etc/agent-rules
+              readOnly: true
+            # Where Claude Code reads managed settings, for both of its homes.
+            # They add to the settings.json files on the volume.
+            - name: claude-managed-settings
+              mountPath: /etc/claude-code
+              readOnly: true
           # 3.5 GiB of the 8 GB node (DESIGN.md, memory budget). No CPU limit:
           # memory is the scarce resource. The request is what the scheduler
           # reserves and what LimitedSwap scales this pod's swap by.
@@ -52,6 +61,12 @@ spec:
         - name: github-ssh-config
           configMap:
             name: github-ssh-config
+        - name: agent-rules
+          configMap:
+            name: agent-rules
+        - name: claude-managed-settings
+          configMap:
+            name: claude-managed-settings
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
