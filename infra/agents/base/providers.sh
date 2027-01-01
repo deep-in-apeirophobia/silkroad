@@ -33,11 +33,12 @@ not_installed() {
   echo "providers: could not install $1; continuing without it until the next restart" >&2
 }
 
-install_package @openai/codex/-/codex-0.178.0-linux-x64.tgz \
-  07ffab9d71aa0bae5324edbd3c4dfc4765bfabe7dd51ede5ffe10cb52b4c2f9976fb444758efbef14da7398333dba09821e5cee1bfe6e9e425b866e2f54a5bfa \
+install_package @openai/codex/-/codex-0.180.0-linux-x64.tgz \
+  27834356eb39a264c22bea2737e6bc28551c5e63f675d737141fc53e292b1907c8539789c8c67fe60bb96efa78f7ef696dbbf1d98c0ee950ccaa64fe6ab73242 \
   codex 3 package/vendor/x86_64-unknown-linux-musl/{bin,codex-path/rg,codex-resources/bwrap} || not_installed codex
-install_package opencode-linux-x64-baseline/-/opencode-linux-x64-baseline-1.19.6.tgz \
-  e75e22d5c8fc64672040a5e0dc4a807b6615579203ec42b7bba2ee22ab123e1a559d60f05a38897a363384e5876d1318a5f6d56ede831da6ecf4151bc079fbce \
+# OpenCode 2 is a different npm package from OpenCode 1 (opencode-ai).
+install_package @opencode/cli-linux-x64-baseline/-/cli-linux-x64-baseline-2.7.0.tgz \
+  562fba10e15ff0b79b9191cec1fd46c96e0510316af4727ff819fd82763d99ee84a954fb5f550a1c45bbe8ede1efe52281f4e9c657fcdebd07c1d1cf70468a43 \
   opencode 1 package/bin/opencode || not_installed opencode
 
 export PATH="$tools/bin:$tools/codex-path:$PATH"
@@ -93,5 +94,21 @@ jq --argjson subscription "$subscription" --argjson fallback "$fallback" '
     else . end
 ' "$source_file" > "$settings.tmp"
 mv "$settings.tmp" "$settings"
+
+# One rules file for all three tools, where the environment mounts one
+# (cluster-main). A file or link that is already there stays, so replacing any
+# of these links with a file on the volume overrides the rules for good.
+link_rules() {
+  local path=$1 target=$2
+  if [[ -e $path || -L $path ]]; then return; fi
+  mkdir -p "${path%/*}" && ln -s "$target" "$path" ||
+    echo "providers: could not link $path to the rules" >&2
+}
+if [[ -r /etc/agent-rules/AGENTS.md ]]; then
+  link_rules "$HOME/.agents/AGENTS.md" /etc/agent-rules/AGENTS.md
+  for path in .claude/CLAUDE.md .claude-api/CLAUDE.md .codex/AGENTS.md .config/opencode/AGENTS.md; do
+    link_rules "$HOME/$path" "$HOME/.agents/AGENTS.md"
+  done
+fi
 
 exec /opt/agent-env/entrypoint.sh "$@"

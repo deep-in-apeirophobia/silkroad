@@ -51,6 +51,9 @@ step "shellcheck"
 mapfile -t scripts < <(find "$INFRA" -name '*.sh' | sort)
 shellcheck "${scripts[@]}" || fail=1
 
+step "Claude Code hook of cluster-main"
+python3 "$INFRA/scripts/test_self_pkill.py" || fail=1
+
 step "kustomize build + kubeconform for every kustomization"
 while IFS= read -r k; do
   dir="$(dirname "$k")"
