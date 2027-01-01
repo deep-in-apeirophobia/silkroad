@@ -19,3 +19,9 @@ memorySwap:
 # environment, cluster-untrusted in particular, cannot exhaust the node's PIDs.
 # Applies to every pod; 4096 leaves room for parallel builds in cluster-main.
 podPidsLimit: 4096
+# When a container reaches its memory limit, kill one process, not all of
+# them. Without this the kubelet sets memory.oom.group=1 on cgroup v2, and one
+# oversized build in an agent environment takes T3 and every session with it.
+# Read when a container is created: running pods keep the old behaviour until
+# they are recreated.
+singleProcessOOMKill: true
