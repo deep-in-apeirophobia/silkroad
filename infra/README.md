@@ -198,7 +198,7 @@ which the Kubernetes API rejects. The gateway sees `sa:agents-main:agent` and
 `sa:agents-untrusted:agent`, created on first use and allowed to message only
 the owner. No gateway-side setup is needed.
 
-**T3 runtime values** (verified by the image work for T3 Code 0.1.15,
+**T3 runtime values** (verified by the image work for T3 Code 0.1.18,
 docs/agent-env.md) are in `agents/base/t3-runtime.yaml` and nowhere else: port
 3773 (as `containerPort` and `T3_PORT`) and the three probes on
 `GET /.well-known/t3/environment`, which answers JSON without login. There is
@@ -347,7 +347,7 @@ threat of hostile content in `cluster-untrusted`):
   - anyone who reads the one-time admin pairing token `t3 serve` prints at
     every start, within its 5 minutes. The entrypoint strips it from the pod
     log, so `kubectl logs` and a future log shipper (VictoriaLogs) never see
-    it. The redaction matches T3 0.1.15's output (`Token:`, `Pairing URL:`,
+    it. The redaction matches T3 0.1.18's output (`Token:`, `Pairing URL:`,
     `App link:` lines and the QR code); after a T3 upgrade, check the first
     `kubectl logs` for a token before pairing anything;
   - anyone with root on the node (the database and signing keys are under
@@ -812,7 +812,7 @@ gateway won't start without them.
 | gateway image | `ghcr.io/deep-in-apeirophobia/silkroad-gateway:REPLACE_ME_COMMIT_SHA` | name final; tag **placeholder** until CI has pushed from `main` (`apps/gateway/kustomization.yaml`) |
 | pages image | `ghcr.io/deep-in-apeirophobia/silkroad-pages:REPLACE_ME_COMMIT_SHA` | same (`apps/pages/kustomization.yaml`) |
 | agent-env image | `ghcr.io/deep-in-apeirophobia/silkroad-agent-env:REPLACE_ME_COMMIT_SHA` | name final: what `.github/workflows/image-agent-env.yml` pushes (`ghcr.io/${GITHUB_REPOSITORY,,}-agent-env`, full-SHA and `latest` tags, on main). Tag **placeholder** until CI has pushed (`agents/base/kustomization.yaml`) |
-| T3 Code, Claude Code, gh (inside agent-env) | `0.1.15`, `2.1.337`, `2.106.0` | pinned with checksums in `agent-env/Dockerfile`. Never move T3 back on an existing volume: its database migrates forward only |
+| T3 Code, Claude Code, gh (inside agent-env) | `0.1.18`, `2.1.358`, `2.106.0` | pinned with checksums in `agent-env/Dockerfile`. Never move T3 back on an existing volume: its database migrates forward only |
 | GitHub Actions | `actions/checkout` v7.0.1, `actions/setup-go` v7.1.0, `docker/setup-buildx-action` v4.4.1, `docker/login-action` v4.8.0, `docker/metadata-action` v6.2.0, `docker/build-push-action` v7.4.0 | latest releases on 2026-12-08, pinned by commit SHA (resolved with the GitHub API) |
 | VictoriaMetrics, vmauth | `docker.io/victoriametrics/victoria-metrics:v1.157.0@sha256:322a7a92…`, `docker.io/victoriametrics/vmauth:v1.157.0@sha256:f2691155…` | step 5; latest release two weeks old on 2026-12-08 (v1.158.0 is a day old; not used yet). Flags and scrape config checked against the v1.157.0 docs and tested with this image |
 | VictoriaLogs | `docker.io/victoriametrics/victoria-logs:v1.55.0@sha256:7bec543b…` | step 5; latest release on 2026-12-08; tested with this image |
@@ -1939,9 +1939,10 @@ and `etcd` are on the PATH, runs `scripts/test-confinement.sh`.
   the file to `/etc/rancher/k3s/kubelet-config.yaml` and
   `sudo systemctl restart k3s`.
 - **Upgrade T3 Code or Claude Code:** bump the version and checksum in
-  `agent-env/Dockerfile`, merge, and set the new full SHA as `newTag` in
-  `agents/base/kustomization.yaml`. Never set an older T3 than the volume has
-  run: its database migrates forward only. After the pods restart, re-run the
+  `agent-env/Dockerfile`, merge, copy the databases
+  ([../docs/agent-env.md](../docs/agent-env.md), "Upgrading T3 Code"), and set
+  the new full SHA as `newTag` in `agents/base/kustomization.yaml`. Never set
+  an older T3 than the volume has run: its database migrates forward only. After the pods restart, re-run the
   checks in step 13, item 7 (health endpoint and no token in the log), since
   both the probe path and the log redaction depend on T3's behaviour.
 
