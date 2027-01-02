@@ -2,7 +2,72 @@
 
 # agent-platform
 
-Created in [T3 Code](https://t3.codes).
+A small, single-node Kubernetes platform for coding agents. Agents message
+the owner, publish pages, keep artifacts, deploy small services and run as
+long-lived [T3 Code](https://t3.codes) environments. They do all of it
+through one CLI, `ap`, and one service, the **comms gateway**, which holds
+every credential and denies by default. Private things are reachable only on
+the owner's tailnet. Flux applies this repository to the cluster.
+
+**Documentation:** [docs/Home.md](docs/Home.md). It is also an Obsidian
+vault (open `docs/` as a vault) and is mirrored to the GitHub wiki.
+
+## How it fits together
+
+```mermaid
+flowchart TB
+    subgraph people["People"]
+        direction LR
+        owner(["Owner<br/>laptop, phone"])
+        ws(["Agents on a<br/>workstation"])
+        visitor(["Public visitor"])
+    end
+
+    tailnet{{"Tailnet<br/>private: being on it is the login"}}
+    cf["Cloudflare"]
+
+    subgraph node["VPS: one k3s node, reconciled by Flux"]
+        direction LR
+        agents["T3 agent environments<br/>cluster-main, cluster-untrusted"]
+        gateway["Comms gateway<br/>auth, grants, messages,<br/>pages, artifacts, deploys"]
+        pages["Pages servers<br/>tailnet + public"]
+        services["Agent services<br/>agent-service chart"]
+        obs["Metrics, logs,<br/>alerts, panel"]
+        data[("Garage S3<br/>Postgres")]
+    end
+
+    subgraph outside["Outside services"]
+        direction LR
+        providers["Telegram, email"]
+        github["GitHub<br/>repos, services repo,<br/>Actions and GHCR"]
+    end
+
+    owner & ws --> tailnet
+    visitor --> cf
+    tailnet -- "pair, browse" --> agents & pages & services & obs
+    tailnet -- "ap + API key" --> gateway
+    cf -- "share links" --> pages
+    cf -- "approved public hosts" --> services
+    agents & services -- "ap + ServiceAccount token" --> gateway
+    obs -- "crash-loop alert" --> gateway
+    gateway & pages --> data
+    gateway -- "notify the owner" --> providers
+    gateway -- "commit HelmRelease,<br/>mint 1-hour repo tokens" --> github
+    agents -- "branches, PRs" --> github
+    github -- "Flux pulls config,<br/>node pulls images" --> node
+```
+
+| Part | Source | What it does |
+|---|---|---|
+| Comms gateway | [`gateway/`](gateway/) | The only door: authenticates agents, applies grants, sends messages, stores pages and artifacts, deploys services by committing to Git, mints GitHub tokens |
+| `ap` CLI and skill | [`cli/`](cli/), [`skill/ap/`](skill/ap/) | What agents run. The same commands in the cluster and on a workstation |
+| Pages server | [`pages/`](pages/) | Read-only, serves published pages on the tailnet and share links in public |
+| Panel | [`panel/`](panel/) | Read-only owner dashboard |
+| Agent environment | [`agent-env/`](agent-env/) | T3 Code, Claude Code, gh, `ap` and Nix in one image |
+| Infrastructure | [`infra/`](infra/) | Node bootstrap, Flux layout, the `agent-service` chart, all manifests |
+
+Start with the [architecture overview](docs/architecture/Overview.md).
+Settled design decisions are in [DESIGN.md](DESIGN.md).
 
 ## ap on a workstation
 
