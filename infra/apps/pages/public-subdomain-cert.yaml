@@ -15,3 +15,4 @@ spec:
     name: letsencrypt
   dnsNames:
     - hello.tinyapps.atrin.dev
+    - workout-sender.tinyapps.atrin.dev
