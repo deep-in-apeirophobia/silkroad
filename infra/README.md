@@ -405,7 +405,8 @@ Platform pods (limits set here; the rest are upstream defaults):
 | untrusted-recycle Job (weekly, a minute) | 16Mi | 32Mi |
 | main-keepalive Job (every 10 minutes, seconds; the CLIs run inside t3-0) | 32Mi | 64Mi |
 
-Expected use at rest is around 1.4–1.8 GiB including the k3s server itself.
+This was estimated at 1.4–1.8 GiB at rest, k3s included. The node uses far more:
+see "Measured on france01" below.
 
 The whole node, with step 3 (DESIGN.md budget in the last column):
 
@@ -416,27 +417,74 @@ The whole node, with step 3 (DESIGN.md budget in the last column):
 | deployed services (step 4) | — | 1 GiB | 1 GB |
 | observability (step 5, see "Step 5: observability") | 184Mi | 400Mi | ~300–400 MiB, agreed with the owner |
 | `cluster-main` (`agents-main/t3`) | 2Gi | 3584Mi (3.5 GiB) | 3.5 GB |
-| `cluster-untrusted` (`agents-untrusted/t3`) | 768Mi | 1536Mi (1.5 GiB) | 1.5 GB |
+| `cluster-untrusted` (`agents-untrusted/t3`) | 768Mi | 2Gi | 2 GB |
 
 Measured for the agent-env image (under Docker, docs/agent-env.md): the T3
-server idles at about 210 MiB, so the two environments add about 420 MiB at
-rest and the node sits around 1.9–2.3 GiB. Each running Claude Code session
-adds its own memory on top; the requests (2Gi, 768Mi) are sized for work, not
-for idle, and the untrusted 1.5 GiB limit leaves room for a few concurrent
-sessions, not many. The image is about 1.13 GB on disk (about 490 MB
-compressed); both environments run the same tag, so the node stores it once.
-It counts against the image filesystem eviction threshold
-(`imagefs.available<10%`); keep at most one old tag around when upgrading.
+server idles at about 210 MiB. Each running Claude Code session adds its own
+memory on top; the requests (2Gi, 768Mi) are sized for work, not for idle. What
+the node really uses is under "Measured on france01" below.
+
+The image is about 1.13 GB on disk (about 490 MB compressed); both environments
+run the same tag, so the node stores it once. It counts against the image
+filesystem eviction threshold (`imagefs.available<10%`); keep at most one old tag
+around when upgrading.
 
 Limits add up to more than the 6.8 GiB allocatable once Flux's upstream 1Gi
 limits are counted; limits are ceilings, not reservations, and requests (about
-3.6 GiB) fit. Under memory pressure the kubelet evicts the pod furthest above
-its request first, which is `cluster-untrusted` by design (lowest request
-relative to its limit). With `LimitedSwap` each agent pod may swap in
-proportion to its request. Agent memory limits are set in
+3.6 GiB) fit. Under memory pressure the kubelet first evicts pods that are above
+their request, those with the lowest priority before the others. That is
+`cluster-untrusted` by design: PriorityClass `agents-untrusted` puts it below
+every other pod. While it is under its 768Mi, a pod over its own request goes
+first, usually `cluster-main`. An evicted pod starts again on the same volume.
+With `LimitedSwap` each agent pod may swap in proportion to its request, on top
+of its limit: 378Mi for `cluster-untrusted`. Agent memory limits are set in
 `agents/cluster-*/environment.yaml`.
 Lowering Flux's 1Gi limits is optional: after bootstrap, add a patch to
 `clusters/main/flux-system/kustomization.yaml`.
+
+**Measured on france01** (VictoriaMetrics, 14 days to 2026-12-31, working set;
+the node has 8326 MiB):
+
+| | Median | 99.9% | Peak |
+|---|---|---|---|
+| node | 5455 MiB | 6026 MiB | 6368 MiB |
+| node without `cluster-untrusted` | 5047 MiB | 5727 MiB | 6009 MiB |
+| outside pods: k3s, containerd, system, their file cache | 2817 MiB | 3974 MiB | 4366 MiB |
+| `cluster-main` | 1207 MiB | 2812 MiB | 3115 MiB |
+| `cluster-untrusted`, before the Telegram inbox | 410 MiB | 478 MiB | 806 MiB (start on a new volume) |
+
+The part outside pods is three times the 896Mi reserved for it, so requests that
+fit on paper do not prove that there is room. The PDS and knot in `atproto` came
+later and add about 120 MiB (limits: 2 GiB).
+
+`cluster-untrusted` with the inbox, on a laptop with the image's T3 and Claude
+Code, the real runner and a stand-in for the model that makes real tool calls
+(2026-12-31, working set):
+
+| Work | One agent | Two agents |
+|---|---|---|
+| a chat | 600 MiB | 838 MiB |
+| a page, ten tool calls | 792 MiB | 1122 MiB |
+| a web app: `npm install` and build through Nix | 1248 MiB | |
+| four pages, then two web apps, without a pause | 1585 MiB | 2161 MiB |
+
+T3 takes about 300 MiB, a working agent 150 and the `t3` command waiting for it
+100. An agent's process stays for 2 minutes after its answer, so messages in
+quick succession add up; the rows below the chats include such processes. The first `nix shell` on a new volume takes 610 MiB once,
+which would bring one agent's worst case to about 1.8 GiB (added up, not
+measured together).
+
+So 2 GiB holds one agent, and 1.5 GiB would not. Eviction starts when 7814 MiB
+are in use for 90 seconds. With `cluster-untrusted` at its full 2 GiB and today's
+`atproto`, the node would have passed that for 0.2% of those 14 days (about 20
+minutes); at 2.5 GiB, for 38%.
+
+Two agents at once need 3 GiB, and that needs a node with 16 GB: 5.0 GiB for
+everything but the two agent pods at its 99.9% level, 3.5 for `cluster-main`, 3
+for this pod, 0.5 for the threshold, and room for `atproto` to grow.
+
+To see whether the limit was reached since the pod started (`oom_kill`):
+`kubectl -n agents-untrusted exec t3-0 -- cat /sys/fs/cgroup/memory.events`.
 
 zram swap is capped at min(RAM/2, 4 GiB) with zstd. The kubelet uses
 `LimitedSwap`: only Burstable pods can swap, in proportion to their memory
@@ -1852,7 +1900,7 @@ The whole node with step 4 (replaces the step 3 table above):
 | platform pods, incl. 5 tailnet proxies and Postgres | ~1.0 GiB | ~1.7 GiB without Flux's 4 × 1Gi | |
 | deployed services | ≤ 1Gi | 1Gi (quota) | 1 GB |
 | `cluster-main` | 2Gi | 3584Mi | 3.5 GB |
-| `cluster-untrusted` | 768Mi | 1536Mi | 1.5 GB |
+| `cluster-untrusted` | 768Mi | 2Gi | 2 GB |
 
 The platform's share is now above the ~2 GB line when limits are counted
 (about 2.8 GiB with the reserved memory) and close to it by requests (about

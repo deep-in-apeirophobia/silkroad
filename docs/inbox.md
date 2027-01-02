@@ -348,7 +348,7 @@ conversation reference on `messages` and on `page_shares`, and the paused flag.
 |---|---|---|
 | gateway | `AP_INBOX_IDENTITY` | none: inbox off. `sa:agents-untrusted:agent` here |
 | pod | `AP_INBOX` | off; `1` makes the entrypoint start the runner and restart it if it exits |
-| pod | `AP_INBOX_CONCURRENCY` | `1`, for the pod's 1.5 GiB |
+| pod | `AP_INBOX_CONCURRENCY` | `1`, for the pod's 2 GiB |
 | pod | `AP_INBOX_PROVIDER`, `AP_INBOX_MODEL` | `claudeAgent`, `claude-sonnet-5-5` |
 | pod | `AP_INBOX_ROUTER_MODEL` | `haiku` |
 

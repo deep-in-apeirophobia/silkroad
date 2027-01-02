@@ -17,7 +17,7 @@ records decisions already made. Do not reopen them; raise a question instead.
   No offsite backup of service data. The gateway's own state (SQLite, secrets)
   is copied nightly to an offsite bucket.
 - Memory budget: ~2 GB platform, 1 GB deployed services, 3.5 GB main agent
-  environment, 1.5 GB untrusted agent environment. Enforce with pod limits.
+  environment, 2 GB untrusted agent environment. Enforce with pod limits.
   zram swap on the node.
 
 ## Comms gateway (Go, SQLite)

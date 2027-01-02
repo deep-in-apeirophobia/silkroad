@@ -52,7 +52,7 @@ For `infra/` to reconcile against:
 |---|---|---|
 | Namespace | `agents-main` | `agents-untrusted` |
 | Purpose | the owner's GitHub repos | inbound email, heavy browsing, the Telegram inbox |
-| Memory limit | 3.5 GiB | 1.5 GiB |
+| Memory limit | 3.5 GiB | 2 GiB |
 | GitHub credential | GitHub App tokens through the gateway: listed repos, one hour each ([github-app.md](github-app.md)). SSH key (`agent-github-ssh`): every repo the owner can push to | none |
 | Gateway identity | `sa:agents-main:agent` | `sa:agents-untrusted:agent` |
 | Comms | owner only, unless granted | owner only, plus replies to inbox conversations |
@@ -172,9 +172,11 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   an unpinned `nix shell` gives the same versions each time. To update it, set
   `rev` to a newer commit of the current NixOS release branch.
 - `max-jobs = 1` and `cores = 2` limit builds Nix does itself, not what a
-  project's own build tool starts. The pod's memory limit applies to both, and
-  reaching it kills every process in the pod, T3 included
-  (`memory.oom.group`).
+  project's own build tool starts. The pod's memory limit applies to both.
+  Reaching it kills the largest process in the pod, usually the tool that grew;
+  the agent sees `Killed` and goes on. `memory.oom.group` is 0 in both pods
+  (2026-12-31), so the rest survives. If T3 itself is the largest, the
+  container restarts.
 - Nothing cleans the store up. In the pod, `nix store gc` removes everything
   that is not in use by a profile or a `result` link; Nix itself is kept.
 
