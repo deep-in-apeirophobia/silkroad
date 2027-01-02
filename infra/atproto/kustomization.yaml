@@ -7,3 +7,6 @@ resources:
   - knot.enc.yaml
   - knot.yaml
   - public.yaml
+components:
+  # Telegram sign-in (docs/pds-login.md, "Rollout").
+  - ../../pds
