@@ -55,6 +55,7 @@ type Snapshot struct {
 	order   []ID
 	root    *dir
 	files   int
+	zip     *zlib.Writer // reused: each one takes about 1 MiB
 }
 
 type dir struct {
@@ -70,7 +71,7 @@ type file struct {
 func newDir() *dir { return &dir{dirs: map[string]*dir{}, files: map[string]file{}} }
 
 func NewSnapshot() *Snapshot {
-	return &Snapshot{objects: map[ID]object{}, root: newDir()}
+	return &Snapshot{objects: map[ID]object{}, root: newDir(), zip: zlib.NewWriter(nil)}
 }
 
 func (s *Snapshot) put(t objectType, data []byte) ID {
@@ -80,9 +81,9 @@ func (s *Snapshot) put(t objectType, data []byte) ID {
 	id := ID(hex.EncodeToString(h.Sum(nil)))
 	if _, ok := s.objects[id]; !ok {
 		var b bytes.Buffer
-		z := zlib.NewWriter(&b)
-		z.Write(data) // a bytes.Buffer takes everything
-		z.Close()
+		s.zip.Reset(&b)
+		s.zip.Write(data) // a bytes.Buffer takes everything
+		s.zip.Close()
 		s.objects[id] = object{t, len(data), b.Bytes()}
 		s.order = append(s.order, id)
 	}
@@ -159,9 +160,13 @@ func (s *Snapshot) tree(d *dir) ID {
 	return s.put(treeObject, b.Bytes())
 }
 
-// Commit adds a commit of tree. The same arguments always give the same
-// commit, so a push that is repeated changes nothing.
+// Commit adds a commit of tree, in place of an earlier one: the knot might
+// refuse a pack for a commit that nothing leads to and whose parent is gone.
 func (s *Snapshot) Commit(tree, parent ID, author, message string, at time.Time) ID {
+	if n := len(s.order) - 1; n >= 0 && s.objects[s.order[n]].typ == commitObject {
+		delete(s.objects, s.order[n])
+		s.order = s.order[:n]
+	}
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "tree %s\n", tree)
 	if parent != "" {
@@ -253,6 +258,10 @@ func parseRefs(r io.Reader) (map[string]ID, error) {
 	return refs, err
 }
 
+// ErrMissing means that the repository does not have the parent of a pushed
+// commit.
+var ErrMissing = errors.New("knot: the push builds on a commit that is gone")
+
 // parseReport reads what the server says about a push to ref.
 func parseReport(r io.Reader, ref string) error {
 	unpacked, updated := false, false
@@ -260,6 +269,8 @@ func parseReport(r io.Reader, ref string) error {
 		switch {
 		case line == "unpack ok":
 			unpacked = true
+		case line == "ng "+ref+" missing necessary objects":
+			return ErrMissing
 		case strings.HasPrefix(line, "unpack "), strings.HasPrefix(line, "ng "):
 			return fmt.Errorf("knot: the push was refused: %.200s", line)
 		case line == "ok "+ref:

@@ -26,7 +26,7 @@ import (
 type SourceRepos interface {
 	DID(ctx context.Context) (string, error)
 	Create(ctx context.Context, name string) (did string, err error)
-	CheckPrivate(ctx context.Context, name, did string) error
+	CheckPrivate(ctx context.Context, name, did, person string) (shared bool, err error)
 	Refs(ctx context.Context, name string) (map[string]knot.ID, error)
 	Push(ctx context.Context, name string, s *knot.Snapshot, ref string, old, new knot.ID) error
 	AddCollaborator(ctx context.Context, repo, account string) error
@@ -36,14 +36,19 @@ type SourceRepos interface {
 type AppSourceConfig struct {
 	// Repos is nil while the feature is off.
 	Repos SourceRepos
+	// ResolveHandle finds the DID of a handle, or bluesky.ErrNotFound.
+	ResolveHandle func(ctx context.Context, handle string) (did string, err error)
 	// SSHURL is where people reach the knot, such as ssh://git@knot.example.com:2222.
 	SSHURL string
 }
 
 const (
 	appSourceInterval = time.Minute
-	appSourceTimeout  = 2 * time.Minute // for one app
+	appSourceTimeout  = 5 * time.Minute // for one app; making a repository may take most of it
 	appSourceMaxRetry = time.Hour
+	// Someone keeps access until their removal succeeds.
+	appSourceRemovalRetry = 5 * time.Minute
+	appSourceMaxNames     = 3
 
 	mainBranch = "refs/heads/main"
 	// agentBranch takes the agent's versions once the person has pushed.
@@ -85,7 +90,10 @@ func (s *Server) RunAppSource(ctx context.Context) {
 	}
 }
 
+// syncAppSources changes access before the first app and after each one: a save
+// can take minutes, and someone may be waiting to be removed.
 func (s *Server) syncAppSources(ctx context.Context) {
+	s.syncSourceAccess(ctx)
 	prefix := s.cfg.InboxIdentity + "/"
 	objs, _, err := s.cfg.Artifacts.List(ctx, prefix+"inbox/", "")
 	if err != nil {
@@ -95,26 +103,35 @@ func (s *Server) syncAppSources(ctx context.Context) {
 	for _, o := range objs {
 		if m := appSourceKey.FindStringSubmatch(strings.TrimPrefix(o.Key, prefix)); m != nil && ctx.Err() == nil {
 			version := fmt.Sprintf("%d-%d", o.LastModified.UnixMilli(), o.Size)
-			s.trySource(ctx, o.Key, version, func(ctx context.Context) (string, error) {
+			s.trySource(ctx, o.Key, version, appSourceMaxRetry, func(ctx context.Context) (string, error) {
 				return s.saveAppSource(ctx, o, m[1], m[2], version)
 			})
+			s.syncSourceAccess(ctx)
 		}
 	}
+}
+
+func (s *Server) syncSourceAccess(ctx context.Context) {
 	changes, err := s.st.AppSourceAccessChanges(ctx)
 	if err != nil {
 		s.log.Error("app source: list access changes", "err", err)
 	}
 	for _, c := range changes {
 		if ctx.Err() == nil {
-			s.trySource(ctx, "access "+c.Name, c.Want, func(ctx context.Context) (string, error) {
+			maxRetry := appSourceMaxRetry
+			if c.Collaborator != "" && c.Collaborator != c.Want {
+				maxRetry = appSourceRemovalRetry
+			}
+			s.trySource(ctx, "access "+c.Name, c.Want, maxRetry, func(ctx context.Context) (string, error) {
 				return "access", s.changeSourceAccess(ctx, c)
 			})
 		}
 	}
 }
 
-// trySource runs f unless the same version failed a short while ago.
-func (s *Server) trySource(ctx context.Context, key, version string, f func(context.Context) (result string, err error)) {
+// trySource runs f unless the same version failed a short while ago. The wait
+// grows up to maxRetry.
+func (s *Server) trySource(ctx context.Context, key, version string, maxRetry time.Duration, f func(context.Context) (result string, err error)) {
 	failed, had := s.appSourceFailed[key]
 	if had && failed.version == version && s.now().Before(failed.until) {
 		return
@@ -135,7 +152,7 @@ func (s *Server) trySource(ctx context.Context, key, version string, f func(cont
 	result = "error"
 	wait := appSourceInterval
 	if had && failed.version == version {
-		wait = min(2*failed.wait, appSourceMaxRetry)
+		wait = min(2*failed.wait, maxRetry)
 	}
 	var bad *archiveError
 	switch {
@@ -205,7 +222,11 @@ func (s *Server) saveAppSource(ctx context.Context, o storage.Object, personID, 
 		if errors.Is(err, knot.ErrExists) {
 			// Made by a run that could not note it, and still empty or from
 			// before this database was restored. Not ours to guess: take the
-			// next name.
+			// next name. Each one is public for good, so only a few.
+			s.log.Error("app source: LEFTOVER repository on the knot, not in this database", "name", v.Name, "person", personID, "app", app)
+			if v.Attempt >= appSourceMaxNames {
+				return "", fmt.Errorf("%w; no more names are tried until %s is deleted on the knot", err, v.Name)
+			}
 			v.Attempt++
 			user, _, _ := strings.Cut(strings.TrimPrefix(v.Name, app+"-"), "-")
 			v.Name = fmt.Sprintf("%s-%s-%d", app, user, v.Attempt)
@@ -225,67 +246,98 @@ func (s *Server) saveAppSource(ctx context.Context, o storage.Object, personID, 
 		s.log.Info("app source: made a repository", "person", personID, "app", app, "name", v.Name, "repo", did)
 	}
 	// Each time: nobody would notice otherwise if this ever changed.
-	if err := repos.CheckPrivate(ctx, v.Name, v.Repo); err != nil {
+	shared, err := repos.CheckPrivate(ctx, v.Name, v.Repo, v.Collaborator)
+	if exposed := errors.Is(err, knot.ErrExposed); err == nil || exposed {
+		v.Readers = ""
+		if exposed {
+			v.Readers = store.SourceExposed
+		} else if shared {
+			v.Readers = store.SourceShared
+		}
+		err = errors.Join(err, s.st.PutAppSource(ctx, v)) // for /git
+	}
+	if err != nil {
 		return "", err
 	}
-
-	result := "unchanged"
-	if tree := snap.Tree(); string(tree) != v.Tree {
-		head, branch, err := s.pushSource(ctx, v, snap, tree, o.LastModified)
-		if err != nil {
-			return "", err
-		}
-		v.Tree, v.Head = string(tree), string(head)
-		result = "pushed"
-		if branch != mainBranch {
-			result = "pushed_branch"
-		}
+	result, err := s.pushSource(ctx, &v, snap, o.LastModified)
+	if err != nil {
+		return "", err
 	}
 	v.Saved = version
 	return result, s.st.PutAppSource(context.WithoutCancel(ctx), v)
 }
 
-// pushSource commits tree on main, or on a branch of the agent's own if main
-// has moved: the person's commits are never overwritten.
-func (s *Server) pushSource(ctx context.Context, v store.AppSource, snap *knot.Snapshot, tree knot.ID, at time.Time) (head knot.ID, branch string, err error) {
+// pushSource commits the files on main, or on a branch of the agent's own if
+// main has moved: the person's commits are never overwritten.
+func (s *Server) pushSource(ctx context.Context, v *store.AppSource, snap *knot.Snapshot, at time.Time) (result string, err error) {
 	repos := s.cfg.AppSource.Repos
+	tree := string(snap.Tree())
+	if tree == v.Tree && v.Pushing == "" {
+		return "unchanged", nil
+	}
 	refs, err := repos.Refs(ctx, v.Name)
 	if err != nil {
-		return "", "", err
+		return "", err
+	}
+	if p := knot.ID(v.Pushing); p != "" && (refs[mainBranch] == p || refs[agentBranch] == p) {
+		// The last push landed, but its answer got lost.
+		v.Head, v.Tree, v.Pushing, v.PushingTree = v.Pushing, v.PushingTree, "", ""
+		if tree == v.Tree {
+			return "unchanged", nil
+		}
+	}
+
+	last := knot.ID(v.Head)
+	branch, old, parent, result := mainBranch, last, last, "pushed"
+	if refs[mainBranch] != last {
+		branch, old, result = agentBranch, refs[agentBranch], "pushed_branch"
+		if old != "" {
+			parent = old // the person may have pushed here as well
+		}
 	}
 	verb := "Update "
 	if v.Head == "" {
 		verb = "Add "
 	}
-	commit := func(parent knot.ID) knot.ID {
-		return snap.Commit(tree, parent, "Telegram agent <telegram@"+s.cfg.ShareWildcardDomain+">", verb+v.App, at)
+	push := func(parent knot.ID) error {
+		head := snap.Commit(knot.ID(tree), parent, "Telegram agent <telegram@"+s.cfg.ShareWildcardDomain+">", verb+v.App, at)
+		v.Pushing, v.PushingTree = string(head), tree
+		if err := s.st.PutAppSource(ctx, *v); err != nil {
+			return err
+		}
+		if err := repos.Push(ctx, v.Name, snap, branch, old, head); err != nil {
+			return err
+		}
+		v.Head, v.Tree, v.Pushing, v.PushingTree = string(head), tree, "", ""
+		return nil
 	}
-	last := knot.ID(v.Head)
-	head = commit(last)
-	switch refs[mainBranch] {
-	case head:
-		return head, mainBranch, nil // pushed by a run that could not note it
-	case last:
-		return head, mainBranch, repos.Push(ctx, v.Name, snap, mainBranch, last, head)
+	err = push(parent)
+	if errors.Is(err, knot.ErrMissing) && old == "" {
+		// No branch has the last commit, and the knot has dropped it, or was
+		// restored from before it. main, if there is one, is at hand.
+		err = push(refs[mainBranch])
 	}
-	old := refs[agentBranch]
-	if old == head {
-		return head, agentBranch, nil
-	}
-	if old != "" && old != last {
-		head = commit(old) // the person pushed here as well
-	}
-	return head, agentBranch, repos.Push(ctx, v.Name, snap, agentBranch, old, head)
+	return result, err
 }
 
+// changeSourceAccess notes each step before it asks the knot. If the answer
+// gets lost, the account is still on record: added again while it is wanted,
+// and removed when it is not. Both can be repeated.
 func (s *Server) changeSourceAccess(ctx context.Context, c store.AppSourceAccessChange) error {
 	repos := s.cfg.AppSource.Repos
 	v := c.AppSource
-	if v.Collaborator != "" {
+	if v.Collaborator != "" && v.Collaborator != c.Want {
+		v.Confirmed = false
+		if err := s.st.PutAppSource(ctx, v); err != nil {
+			return err
+		}
 		if err := repos.RemoveCollaborator(ctx, v.Repo, v.Collaborator); err != nil {
 			return err
 		}
 		v.Collaborator = ""
+		if v.Readers == store.SourceShared {
+			v.Readers = "" // the knot drops what the account allowed
+		}
 		if err := s.st.PutAppSource(context.WithoutCancel(ctx), v); err != nil {
 			return err
 		}
@@ -293,16 +345,15 @@ func (s *Server) changeSourceAccess(ctx context.Context, c store.AppSourceAccess
 	if c.Want == "" {
 		return nil
 	}
-	// Noted first: if the answer gets lost, the account is still removed later.
-	v.Collaborator = c.Want
+	v.Collaborator, v.Confirmed = c.Want, false
 	if err := s.st.PutAppSource(ctx, v); err != nil {
 		return err
 	}
 	if err := repos.AddCollaborator(ctx, v.Repo, c.Want); err != nil {
-		v.Collaborator = ""
-		return errors.Join(err, s.st.PutAppSource(context.WithoutCancel(ctx), v))
+		return err
 	}
-	return nil
+	v.Confirmed = true
+	return s.st.PutAppSource(context.WithoutCancel(ctx), v)
 }
 
 // readSource reads a gzipped tar into a snapshot. Unlike a page (readSite), an
@@ -386,7 +437,9 @@ func (s *Server) telegramGit(ctx context.Context, p store.InboxPerson, text stri
 	case len(arg) > 253 || !blueskyHandle.MatchString(arg):
 		return "That is not a Bluesky handle. Send /git and your handle, such as /git alice.bsky.social.", nil
 	}
-	did, err := s.accountOfHandle(ctx, arg)
+	rctx, cancel := context.WithTimeout(ctx, handleTimeout)
+	defer cancel()
+	did, err := s.cfg.AppSource.ResolveHandle(rctx, arg)
 	if errors.Is(err, bluesky.ErrNotFound) {
 		return "There is no account with the handle " + arg + ".", nil
 	}
@@ -407,35 +460,23 @@ func (s *Server) telegramGit(ctx context.Context, p store.InboxPerson, text stri
 		"Then send /git for the addresses.", arg), nil
 }
 
-// accountOfHandle asks this platform's own accounts first: Bluesky may not know
-// a new one yet.
-func (s *Server) accountOfHandle(ctx context.Context, handle string) (string, error) {
-	u, err := s.st.PDSUser(ctx, handle)
-	if err == nil && u.DID != "" {
-		return u.DID, nil
-	}
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+func (s *Server) gitStatus(ctx context.Context, p store.InboxPerson) (string, error) {
+	list, err := s.st.AppSources(ctx, p.ID)
+	if err != nil {
 		return "", err
 	}
-	if s.cfg.Bluesky == nil {
-		return "", errors.New("no directory of handles")
+	warning := ""
+	for _, v := range list {
+		if v.Readers == store.SourceExposed {
+			warning += "\n\nNew versions of " + v.App + " are not saved, because someone else could read its repository. Tell the bot's owner."
+		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, handleTimeout)
-	defer cancel()
-	return s.cfg.Bluesky.ResolveHandle(ctx, handle)
-}
-
-func (s *Server) gitStatus(ctx context.Context, p store.InboxPerson) (string, error) {
 	did, handle, err := s.st.AppSourceAccess(ctx, p.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return "The source of your apps is saved in private Git repositories. " +
 			"To open them, send /git and your Bluesky handle, such as /git alice.bsky.social.\n\n" +
-			"No Bluesky account? Ask the bot's owner for an account.", nil
+			"No Bluesky account? Ask the bot's owner for an account." + warning, nil
 	}
-	if err != nil {
-		return "", err
-	}
-	list, err := s.st.AppSources(ctx, p.ID)
 	if err != nil {
 		return "", err
 	}
@@ -452,14 +493,17 @@ func (s *Server) gitStatus(ctx context.Context, p store.InboxPerson) (string, er
 	var b strings.Builder
 	for _, v := range list {
 		fmt.Fprintf(&b, "%s", v.App)
-		if v.Collaborator != did {
+		if v.Collaborator != did || !v.Confirmed {
 			b.WriteString(" (access follows in a few minutes)")
+		}
+		if v.Readers == store.SourceShared {
+			b.WriteString(" (also open to a service that " + handle + " allowed in Tangled; /git off ends that too)")
 		}
 		fmt.Fprintf(&b, "\n%s/%s/%s\n\n", strings.TrimRight(s.cfg.AppSource.SSHURL, "/"), owner, v.Name)
 	}
 	return fmt.Sprintf("%s can open these with git clone:\n\n%s"+
 		"The agent does not see what you push. After you push to main, its own changes go to the branch telegram, for you to merge.\n\n"+
-		"To stop access: /git off", handle, b.String()), nil
+		"To stop access: /git off%s", handle, b.String(), warning), nil
 }
 
 func (s *Server) wakeAppSource() {

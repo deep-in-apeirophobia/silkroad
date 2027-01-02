@@ -422,6 +422,9 @@ func (s *Store) DenyInboxPerson(ctx context.Context, telegramID int64, now time.
 			`DELETE FROM inbox_messages WHERE job_id = '' AND person_id = ?`,
 			`UPDATE messages SET status = 'failed', error = 'the person was denied', body = ''
 			 WHERE inbox <> '' AND status = 'queued' AND person_id = ?`,
+			// Allowed again, they start without it. app_sources still knows
+			// whom to remove from the knot.
+			`DELETE FROM app_source_access WHERE person_id = ?`,
 		} {
 			if _, err := tx.ExecContext(ctx, q, p.ID); err != nil {
 				return err

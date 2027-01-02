@@ -21,8 +21,21 @@ type fakeRepos struct {
 	pushes  []string
 	people  map[string][]string // by repository DID
 	exposed bool
+	shared  string           // the account that let a service read everything
 	fail    map[string]error // by method, until removed
-	lost    bool             // a push lands, but its answer does not arrive
+	lost    map[string]bool  // by method: the next call lands, but its answer does not arrive
+	gone    bool             // the next push finds that its parent is gone
+	onPush  func()
+}
+
+var errLost = errors.New("connection reset")
+
+func (f *fakeRepos) answer(method string) error {
+	if f.lost[method] {
+		delete(f.lost, method)
+		return errLost
+	}
+	return nil
 }
 
 func (f *fakeRepos) DID(context.Context) (string, error) { return "did:plc:platform", f.fail["did"] }
@@ -35,17 +48,17 @@ func (f *fakeRepos) Create(_ context.Context, name string) (string, error) {
 		return "", knot.ErrExists
 	}
 	f.refs[name] = map[string]knot.ID{}
-	return "did:plc:" + name, nil
+	return "did:plc:" + name, f.answer("create")
 }
 
-func (f *fakeRepos) CheckPrivate(_ context.Context, name, did string) error {
+func (f *fakeRepos) CheckPrivate(_ context.Context, name, did, person string) (bool, error) {
 	if did != "did:plc:"+name {
-		return errors.New("wrong repository")
+		return false, errors.New("wrong repository")
 	}
-	if f.exposed {
-		return knot.ErrExposed
+	if f.exposed || (f.shared != "" && f.shared != person) {
+		return false, knot.ErrExposed
 	}
-	return nil
+	return f.shared != "", nil
 }
 
 func (f *fakeRepos) Refs(_ context.Context, name string) (map[string]knot.ID, error) {
@@ -56,29 +69,40 @@ func (f *fakeRepos) Push(_ context.Context, name string, s *knot.Snapshot, ref s
 	if f.exposed {
 		return errors.New("pushed to a repository that is not private")
 	}
+	if f.onPush != nil {
+		f.onPush()
+	}
 	if f.refs[name][ref] != old {
 		return errors.New("stale")
 	}
+	if f.gone {
+		f.gone = false
+		return knot.ErrMissing
+	}
 	f.refs[name][ref] = new
 	f.pushes = append(f.pushes, fmt.Sprintf("%s %s %d", name, strings.TrimPrefix(ref, "refs/heads/"), s.Files()))
-	if f.lost {
-		f.lost = false
-		return errors.New("connection reset")
-	}
-	return nil
+	return f.answer("push")
 }
 
 func (f *fakeRepos) AddCollaborator(_ context.Context, repo, account string) error {
 	if err := f.fail["add"]; err != nil {
 		return err
 	}
-	f.people[repo] = append(f.people[repo], account)
-	return nil
+	if !slices.Contains(f.people[repo], account) {
+		f.people[repo] = append(f.people[repo], account)
+	}
+	return f.answer("add")
 }
 
 func (f *fakeRepos) RemoveCollaborator(_ context.Context, repo, account string) error {
+	if err := f.fail["remove"]; err != nil {
+		return err
+	}
 	f.people[repo] = slices.DeleteFunc(f.people[repo], func(a string) bool { return a == account })
-	return nil
+	if f.shared == account {
+		f.shared = ""
+	}
+	return f.answer("remove")
 }
 
 type sourceEnv struct {
@@ -88,9 +112,9 @@ type sourceEnv struct {
 }
 
 func newSourceEnv(t *testing.T) *sourceEnv {
-	e, _ := newPeopleEnv(t)
-	f := &fakeRepos{refs: map[string]map[string]knot.ID{}, people: map[string][]string{}, fail: map[string]error{}}
-	e.srv.cfg.AppSource = AppSourceConfig{Repos: f, SSHURL: "ssh://git@knot.test:2222"}
+	e, handles := newPeopleEnv(t)
+	f := &fakeRepos{refs: map[string]map[string]knot.ID{}, people: map[string][]string{}, fail: map[string]error{}, lost: map[string]bool{}}
+	e.srv.cfg.AppSource = AppSourceConfig{Repos: f, SSHURL: "ssh://git@knot.test:2222", ResolveHandle: handles.ResolveHandle}
 	e.fake.Now = func() time.Time { return e.clock }
 	e.allow(sara, "Sara")
 	p, err := e.st.InboxPersonByTelegram(t.Context(), sara)
@@ -118,6 +142,25 @@ func (e *sourceEnv) save(app string, entries ...tarEntry) {
 
 func (e *sourceEnv) sync() { e.srv.syncAppSources(e.t.Context()) }
 
+// later lets every wait pass and syncs.
+func (e *sourceEnv) later() {
+	e.clock = e.clock.Add(time.Hour)
+	e.sync()
+}
+
+func (e *sourceEnv) git(text string) string {
+	_, r := e.write(sara, text, 0)
+	return r
+}
+
+// people checks who can open the repository of garden.
+func (e *sourceEnv) people(want ...string) {
+	e.t.Helper()
+	if got := e.repos.people["did:plc:garden-1001"]; !slices.Equal(got, want) {
+		e.t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
 func (e *sourceEnv) pushed(want ...string) {
 	e.t.Helper()
 	if !slices.Equal(e.repos.pushes, want) {
@@ -143,7 +186,7 @@ func TestAppSourceCommits(t *testing.T) {
 	e.pushed("garden-1001 main 1", "garden-1001 main 2")
 
 	// The answer to a push gets lost: the next run finds its own commit.
-	e.repos.lost = true
+	e.repos.lost["push"] = true
 	e.save("garden", file("garden/index.html", "3"))
 	head := e.repos.refs["garden-1001"]["refs/heads/main"]
 	e.clock = e.clock.Add(time.Hour)
@@ -235,6 +278,217 @@ func TestAppSourceRefusesAndRetries(t *testing.T) {
 	e.sync()
 	if len(e.repos.pushes) != n {
 		t.Fatal(e.repos.pushes)
+	}
+}
+
+// The answer to a push gets lost, and the next version comes before the retry.
+func TestAppSourceLostPushThenNewVersion(t *testing.T) {
+	e := newSourceEnv(t)
+	e.publishApp("garden")
+	e.save("garden", file("index.html", "1"))
+	for _, v := range []string{"2", "3"} {
+		e.repos.lost["push"] = true
+		e.save("garden", file("index.html", v))
+	}
+	e.save("garden", file("index.html", "4"))
+	main := "garden-1001 main 1"
+	e.pushed(main, main, main, main)
+
+	// The person's own push still moves the agent off main.
+	e.repos.lost["push"] = true
+	e.save("garden", file("index.html", "5"))
+	hers := knot.ID(strings.Repeat("a", 40))
+	e.repos.refs["garden-1001"]["refs/heads/main"] = hers
+	e.save("garden", file("index.html", "6"))
+	e.pushed(main, main, main, main, main, "garden-1001 telegram 1")
+	if got := e.repos.refs["garden-1001"]["refs/heads/main"]; got != hers {
+		t.Fatal("main was overwritten", got)
+	}
+}
+
+// The knot dropped the last commit: the next one builds on main instead.
+func TestAppSourceMissingParent(t *testing.T) {
+	e := newSourceEnv(t)
+	e.publishApp("garden")
+	e.save("garden", file("index.html", "1"))
+	refs := e.repos.refs["garden-1001"]
+	hers := knot.ID(strings.Repeat("a", 40))
+	refs["refs/heads/main"] = hers
+	e.repos.gone = true
+	e.save("garden", file("index.html", "2"))
+	e.pushed("garden-1001 main 1", "garden-1001 telegram 1")
+	snap := knot.NewSnapshot()
+	snap.Add("index.html", []byte("2"), false)
+	want := snap.Commit(snap.Tree(), hers, "Telegram agent <telegram@"+e.srv.cfg.ShareWildcardDomain+">", "Update garden", e.clock)
+	if refs["refs/heads/telegram"] != want || refs["refs/heads/main"] != hers {
+		t.Fatal(refs, want)
+	}
+	e.save("garden", file("index.html", "3"))
+	if len(e.repos.pushes) != 3 || len(e.srv.appSourceFailed) != 0 {
+		t.Fatal(e.repos.pushes, e.srv.appSourceFailed)
+	}
+}
+
+func TestAppSourceStopsMakingNames(t *testing.T) {
+	e := newSourceEnv(t)
+	e.publishApp("garden")
+	e.repos.lost["create"] = true
+	e.save("garden", file("index.html", "1"))
+	for range 6 {
+		e.repos.lost["create"] = true
+		e.later()
+	}
+	if len(e.repos.refs) != appSourceMaxNames {
+		t.Fatal(e.repos.refs)
+	}
+	// The owner deletes the last one on the knot.
+	delete(e.repos.lost, "create")
+	delete(e.repos.refs, "garden-1001-3")
+	e.later()
+	e.pushed("garden-1001-3 main 1")
+}
+
+// Someone else can read the repository, or the person let a service do so.
+func TestAppSourceReaders(t *testing.T) {
+	e := newSourceEnv(t)
+	bob := "did:plc:" + bobDID
+	e.publishApp("garden")
+	e.git("/git " + bobHandle)
+	e.save("garden", file("index.html", "1"))
+	e.repos.shared = bob
+	e.save("garden", file("index.html", "2"))
+	e.pushed("garden-1001 main 1", "garden-1001 main 1")
+	if r := e.git("/git"); !strings.Contains(r, "a service that "+bobHandle+" allowed") {
+		t.Fatal(r)
+	}
+	e.git("/git off")
+	e.sync()
+	e.git("/git " + bobHandle)
+	e.sync()
+	if r := e.git("/git"); strings.Contains(r, "a service") {
+		t.Fatal(r)
+	}
+
+	e.repos.shared = "did:plc:someone"
+	e.save("garden", file("index.html", "3"))
+	e.pushed("garden-1001 main 1", "garden-1001 main 1")
+	if r := e.git("/git"); !strings.Contains(r, "New versions of garden are not saved") {
+		t.Fatal(r)
+	}
+	e.git("/git off")
+	if r := e.git("/git"); !strings.Contains(r, "New versions of garden are not saved") {
+		t.Fatal(r)
+	}
+	e.repos.shared = ""
+	e.later()
+	if r := e.git("/git"); strings.Contains(r, "not saved") || len(e.repos.pushes) != 3 {
+		t.Fatal(r, e.repos.pushes)
+	}
+}
+
+// The knot adds an account, but its answer gets lost.
+func TestGitAccessLostAdd(t *testing.T) {
+	bob, web := "did:plc:"+bobDID, "did:web:web.example.com"
+	for name, c := range map[string]struct {
+		then func(e *sourceEnv)
+		want []string
+	}{
+		"nothing": {func(e *sourceEnv) {}, []string{bob}},
+		"off":     {func(e *sourceEnv) { e.git("/git off") }, nil},
+		"another": {func(e *sourceEnv) { e.git("/git web.example.com") }, []string{web}},
+		"removed": {func(e *sourceEnv) {
+			e.must(204, e.do("DELETE", fmt.Sprintf("/v1/share-users/telegram:%d", sara), e.adminKey, nil))
+		}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSourceEnv(t)
+			e.publishApp("garden")
+			e.save("garden", file("index.html", "1"))
+			e.repos.lost["add"] = true
+			e.git("/git " + bobHandle)
+			e.sync()
+			e.people(bob)
+			if r := e.git("/git"); !strings.Contains(r, "access follows") {
+				t.Fatal(r)
+			}
+			c.then(e)
+			e.later()
+			e.people(c.want...)
+			if left, err := e.st.AppSourceAccessChanges(t.Context()); err != nil || len(left) != 0 {
+				t.Fatal(left, err)
+			}
+		})
+	}
+}
+
+// The gateway dies after it noted an account and before it asked the knot.
+func TestGitAccessNotedOnly(t *testing.T) {
+	e := newSourceEnv(t)
+	bob := "did:plc:" + bobDID
+	e.publishApp("garden")
+	e.save("garden", file("index.html", "1"))
+	e.git("/git " + bobHandle)
+	v, err := e.st.GetAppSource(t.Context(), e.person, "garden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Collaborator = bob
+	if err := e.st.PutAppSource(t.Context(), v); err != nil {
+		t.Fatal(err)
+	}
+	e.people()
+	e.sync()
+	e.people(bob)
+}
+
+func TestGitAccessRemoval(t *testing.T) {
+	e := newSourceEnv(t)
+	bob := "did:plc:" + bobDID
+	e.publishApp("garden")
+	e.git("/git " + bobHandle)
+	e.save("garden", file("index.html", "1"))
+	e.people(bob)
+
+	// Before the next version is saved, not after it.
+	e.git("/git off")
+	e.repos.onPush = func() { e.people() }
+	e.save("garden", file("index.html", "2"))
+	if len(e.repos.pushes) != 2 {
+		t.Fatal(e.repos.pushes)
+	}
+
+	// The knot is down for a day: the removal follows within minutes.
+	e.git("/git " + bobHandle)
+	e.sync()
+	e.repos.fail["remove"] = errors.New("busy")
+	e.git("/git off")
+	for range 24 {
+		e.later()
+	}
+	e.people(bob)
+	delete(e.repos.fail, "remove")
+	e.clock = e.clock.Add(appSourceRemovalRetry)
+	e.sync()
+	e.people()
+
+	// The answer to a removal gets lost, and the same account is wanted again.
+	e.git("/git " + bobHandle)
+	e.sync()
+	e.repos.lost["remove"] = true
+	e.git("/git off")
+	e.sync()
+	e.people()
+	e.git("/git " + bobHandle)
+	e.later()
+	e.people(bob)
+
+	// Removed and allowed again: they ask for access again.
+	e.must(204, e.do("DELETE", fmt.Sprintf("/v1/share-users/telegram:%d", sara), e.adminKey, nil))
+	e.allow(sara, "Sara")
+	e.sync()
+	e.people()
+	if r := e.git("/git"); !strings.Contains(r, "send /git and your Bluesky handle") {
+		t.Fatal(r)
 	}
 }
 

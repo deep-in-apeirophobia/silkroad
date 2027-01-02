@@ -32,6 +32,12 @@ const (
 	// An access token lasts two hours and signing in is rate limited.
 	sessionTTL = time.Hour
 	maxAnswer  = 1 << 20
+
+	createMethod = "org.tangled.repo.createRepo"
+	callTimeout  = time.Minute
+	// The knot finishes a create even if nobody waits for it, and the name and
+	// the public DID are then used up.
+	createTimeout = 4 * time.Minute
 )
 
 type Client struct {
@@ -41,8 +47,10 @@ type Client struct {
 	Account, Password string
 	HTTP              *http.Client
 
+	// mu is never held during a call: /git must not wait for a slow one.
 	mu      sync.Mutex
 	session session
+	did     string // of Account; it never changes
 	knotDID string
 }
 
@@ -65,6 +73,12 @@ func (e *statusError) Error() string {
 }
 
 func (c *Client) do(ctx context.Context, call, method, url, token, contentType string, body io.Reader, out any) error {
+	limit := callTimeout
+	if call == createMethod {
+		limit = createTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return err
@@ -117,11 +131,12 @@ func (c *Client) xrpc(ctx context.Context, base, method string, query url.Values
 
 func (c *Client) signIn(ctx context.Context) (session, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if time.Now().Before(c.session.until) {
-		return c.session, nil
+	s := c.session
+	c.mu.Unlock()
+	if time.Now().Before(s.until) {
+		return s, nil
 	}
-	var s session
+	s = session{}
 	if err := c.xrpc(ctx, c.PDSURL, "com.atproto.server.createSession", nil, "",
 		map[string]string{"identifier": c.Account, "password": c.Password}, &s); err != nil {
 		return session{}, err
@@ -130,32 +145,44 @@ func (c *Client) signIn(ctx context.Context) (session, error) {
 		return session{}, errors.New("knot: the PDS gave no session")
 	}
 	s.until = time.Now().Add(sessionTTL)
-	c.session = s
+	c.mu.Lock()
+	c.session, c.did = s, s.DID
+	c.mu.Unlock()
 	return s, nil
 }
 
 // DID is the account's DID, which is also the folder of its repositories.
 func (c *Client) DID(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	did := c.did
+	c.mu.Unlock()
+	if did != "" {
+		return did, nil
+	}
 	s, err := c.signIn(ctx)
 	return s.DID, err
 }
 
 func (c *Client) knot(ctx context.Context) (string, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.knotDID == "" {
-		var out struct {
-			DID string `json:"did"`
-		}
-		if err := c.xrpc(ctx, c.KnotURL, "org.tangled.knot.describeKnot", nil, "", nil, &out); err != nil {
-			return "", err
-		}
-		if !strings.HasPrefix(out.DID, "did:") {
-			return "", errors.New("knot: the knot did not say its DID")
-		}
-		c.knotDID = out.DID
+	did := c.knotDID
+	c.mu.Unlock()
+	if did != "" {
+		return did, nil
 	}
-	return c.knotDID, nil
+	var out struct {
+		DID string `json:"did"`
+	}
+	if err := c.xrpc(ctx, c.KnotURL, "org.tangled.knot.describeKnot", nil, "", nil, &out); err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(out.DID, "did:") {
+		return "", errors.New("knot: the knot did not say its DID")
+	}
+	c.mu.Lock()
+	c.knotDID = out.DID
+	c.mu.Unlock()
+	return out.DID, nil
 }
 
 // token has the PDS sign a token for one method. An empty audience is the knot.
@@ -204,7 +231,7 @@ func (c *Client) Create(ctx context.Context, name string) (string, error) {
 	var out struct {
 		DID string `json:"did"`
 	}
-	err := c.call(ctx, "", "org.tangled.repo.createRepo", nil,
+	err := c.call(ctx, "", createMethod, nil,
 		map[string]any{"name": name, "private": true, "defaultBranch": "main"}, &out)
 	var se *statusError
 	if errors.As(err, &se) && se.Status == http.StatusConflict {
@@ -217,35 +244,47 @@ func (c *Client) Create(ctx context.Context, name string) (string, error) {
 }
 
 // CheckPrivate asks for the repository without signing in, by its DID and by
-// its name, and returns ErrExposed unless both are refused and no outside
-// service is allowed to read it.
-func (c *Client) CheckPrivate(ctx context.Context, name, did string) error {
+// its name, and returns ErrExposed unless both are refused and nobody let an
+// outside service read it. Nobody except person, an added account: what it can
+// read, it can pass on anyway. shared says that it did.
+func (c *Client) CheckPrivate(ctx context.Context, name, did, person string) (shared bool, err error) {
 	owner, err := c.DID(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, path := range []string{did, owner + "/" + name} {
 		err := c.do(ctx, "an anonymous clone", http.MethodGet, c.KnotURL+"/"+path+"/info/refs?service=git-upload-pack", "", "", nil, nil)
 		var se *statusError
 		switch {
 		case err == nil:
-			return fmt.Errorf("%w: anyone can clone it", ErrExposed)
+			return false, fmt.Errorf("%w: anyone can clone it", ErrExposed)
 		case !errors.As(err, &se):
-			return err
+			return false, err
 		case se.Status != http.StatusUnauthorized && se.Status != http.StatusForbidden && se.Status != http.StatusNotFound:
-			return err // says nothing about who may read it
+			return false, err // says nothing about who may read it
 		}
 	}
 	var out struct {
-		Records []json.RawMessage `json:"records"`
+		Cursor  string `json:"cursor"`
+		Records []struct {
+			Value struct {
+				// The knot sets this to the account that made the entry.
+				Editor string `json:"x-tngl-editor"`
+			} `json:"value"`
+		} `json:"records"`
 	}
 	if err := c.call(ctx, did, "com.atproto.repo.listRecords", url.Values{"repo": {did}, "collection": {indexers}}, nil, &out); err != nil {
-		return err
+		return false, err
 	}
-	if len(out.Records) > 0 {
-		return fmt.Errorf("%w: %d outside services may read it (KNOT_SYNC_INDEXERS)", ErrExposed, len(out.Records))
+	for _, r := range out.Records {
+		if person == "" || r.Value.Editor != person {
+			return false, fmt.Errorf("%w: %q let an outside service read it (KNOT_SYNC_INDEXERS)", ErrExposed, r.Value.Editor)
+		}
 	}
-	return nil
+	if out.Cursor != "" {
+		return false, fmt.Errorf("%w: too many outside services may read it", ErrExposed)
+	}
+	return len(out.Records) > 0, nil
 }
 
 func (c *Client) gitURL(ctx context.Context, name string) (string, error) {

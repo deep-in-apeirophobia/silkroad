@@ -29,7 +29,7 @@ type fakeKnot struct {
 	sessions int
 	expired  bool // the PDS refuses the first session
 	public   bool
-	indexers []string
+	indexers []string // who added them
 	records  []string
 	tokens   map[string]string
 }
@@ -111,9 +111,9 @@ func newFakeKnot(t *testing.T) (*fakeKnot, *Client) {
 				reply(w, 403, map[string]string{"error": "Forbidden"})
 				return
 			}
-			var recs []map[string]string
-			for _, i := range f.indexers {
-				recs = append(recs, map[string]string{"uri": i})
+			var recs []map[string]any
+			for _, editor := range f.indexers {
+				recs = append(recs, map[string]any{"uri": "at://x", "value": map[string]string{"x-tngl-editor": editor}})
 			}
 			reply(w, 200, map[string]any{"records": recs})
 			return
@@ -212,6 +212,62 @@ func TestPushWithRealGit(t *testing.T) {
 	if got := f.git("rev-parse", "main"); got != string(second) {
 		t.Fatal(got)
 	}
+	// The parent is gone from the repository. The same files then go on top of
+	// another commit.
+	gone := s3.Commit(s3.Tree(), ID(strings.Repeat("a", 40)), "Agent <a@example.com>", "Gone", at)
+	if err := c.Push(ctx, "garden", s3, "refs/heads/telegram", "", gone); !errors.Is(err, ErrMissing) {
+		t.Fatal(err)
+	}
+	fourth := s3.Commit(s3.Tree(), second, "Agent <a@example.com>", "Again", at)
+	if err := c.Push(ctx, "garden", s3, "refs/heads/telegram", "", fourth); err != nil {
+		t.Fatal(err)
+	}
+	f.git("fsck", "--strict", "--full")
+	if got := f.git("rev-parse", "telegram^"); got != string(second) {
+		t.Fatal(got)
+	}
+}
+
+// /git must not wait for a slow knot or PDS.
+func TestDIDDoesNotWait(t *testing.T) {
+	arrived, release := make(chan bool, 2), make(chan bool)
+	hung := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { arrived <- true; <-release }))
+	defer hung.Close()
+	defer close(release)
+	_, c := newFakeKnot(t)
+	pds := c.PDSURL
+	for _, c := range []*Client{
+		{KnotURL: hung.URL, PDSURL: pds, Account: "apps.test", Password: "pw", HTTP: hung.Client()},
+		{KnotURL: pds, PDSURL: hung.URL, HTTP: hung.Client()},
+	} {
+		bg, stop := context.WithCancel(context.Background())
+		defer stop()
+		go c.Create(bg, "garden")
+		<-arrived
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		did, err := c.DID(ctx)
+		if c.PDSURL == pds && (did != platform || err != nil) {
+			t.Fatal(did, err)
+		}
+		if took := time.Since(start); took > 5*time.Second {
+			t.Fatal("waited", took)
+		}
+	}
+}
+
+func TestDIDIsCached(t *testing.T) {
+	f, c := newFakeKnot(t)
+	for range 2 {
+		if did, err := c.DID(context.Background()); did != platform || err != nil {
+			t.Fatal(did, err)
+		}
+		c.session = session{} // ran out
+	}
+	if f.sessions != 1 {
+		t.Fatal(f.sessions, "sign-ins")
+	}
 }
 
 func TestCheckPrivate(t *testing.T) {
@@ -220,19 +276,32 @@ func TestCheckPrivate(t *testing.T) {
 	if _, err := c.Create(ctx, "garden"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.CheckPrivate(ctx, "garden", repoDID); err != nil {
-		t.Fatal(err)
-	}
-	f.indexers = []string{"did:web:mirror"}
-	if err := c.CheckPrivate(ctx, "garden", repoDID); !errors.Is(err, ErrExposed) {
-		t.Fatal(err)
+	const sara = "did:plc:sara"
+	for _, c2 := range []struct {
+		indexers        []string
+		person          string
+		shared, exposed bool
+	}{
+		{nil, "", false, false},
+		{nil, sara, false, false},
+		{[]string{sara}, sara, true, false},
+		{[]string{platform}, "", false, true},
+		{[]string{platform}, sara, false, true},
+		{[]string{sara, platform}, sara, false, true},
+		{[]string{""}, "", false, true},
+	} {
+		f.indexers = c2.indexers
+		shared, err := c.CheckPrivate(ctx, "garden", repoDID, c2.person)
+		if shared != c2.shared || errors.Is(err, ErrExposed) != c2.exposed || (err != nil) != c2.exposed {
+			t.Fatal(c2, shared, err)
+		}
 	}
 	f.indexers, f.public = nil, true
-	if err := c.CheckPrivate(ctx, "garden", repoDID); !errors.Is(err, ErrExposed) {
+	if _, err := c.CheckPrivate(ctx, "garden", repoDID, sara); !errors.Is(err, ErrExposed) {
 		t.Fatal(err)
 	}
 	c.KnotURL = "http://127.0.0.1:1"
-	if err := c.CheckPrivate(ctx, "garden", repoDID); err == nil || errors.Is(err, ErrExposed) {
+	if _, err := c.CheckPrivate(ctx, "garden", repoDID, sara); err == nil || errors.Is(err, ErrExposed) {
 		t.Fatal(err)
 	}
 }

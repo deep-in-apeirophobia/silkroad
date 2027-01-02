@@ -551,11 +551,16 @@ func appSourceConfig(cfg config) (server.AppSourceConfig, error) {
 	case cfg.inboxIdentity == "":
 		return server.AppSourceConfig{}, errors.New("AP_APP_SOURCE_* needs the Telegram inbox (AP_INBOX_IDENTITY)")
 	}
-	return server.AppSourceConfig{SSHURL: cfg.sourceSSH, Repos: &knot.Client{
-		KnotURL: strings.TrimRight(cfg.sourceKnot, "/"), PDSURL: strings.TrimRight(cfg.sourcePDS, "/"),
-		Account: cfg.sourceAccount, Password: cfg.sourcePassword,
-		HTTP: &http.Client{Timeout: time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-	}}, nil
+	pds := strings.TrimRight(cfg.sourcePDS, "/")
+	// Without a time limit of its own: knot.Client sets one for each call.
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return server.AppSourceConfig{
+		SSHURL: cfg.sourceSSH,
+		Repos: &knot.Client{KnotURL: strings.TrimRight(cfg.sourceKnot, "/"), PDSURL: pds,
+			Account: cfg.sourceAccount, Password: cfg.sourcePassword, HTTP: client},
+		// The PDS knows its own accounts' handles and asks Bluesky for the rest.
+		ResolveHandle: (&bluesky.Client{BaseURL: pds, HTTP: client}).ResolveHandle,
+	}, nil
 }
 
 type objectStorage struct {
