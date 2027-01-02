@@ -248,7 +248,7 @@ that much later, and the waiting process holds about 150 MB. If the agent leaves
 background task behind, what it says after that task is not sent.
 
 If the job was claimed before (`attempt` over 1), the runner first looks for
-`[inbox <job id>]` in `t3 thread show`, and in the 5 newest threads of the
+`[inbox <job id>]` in `t3 thread show`, and in the 5 last created threads of the
 person's project if there is no `thread_id` or that thread cannot be used. If the message is there, it waits for that turn
 instead of sending it again, looking every 15 to 60 seconds, since no `t3` command
 waits for a turn that is already running. Background tasks may then hold a

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -311,7 +312,11 @@ func (t *t3CLI) show(ctx context.Context, thread string, messages int) (*t3Threa
 // findThread looks for the thread that a job started, among the project's
 // newest. It returns "" if there is none.
 func (t *t3CLI) findThread(ctx context.Context, dir, marker string) (string, error) {
-	var threads []t3Turn
+	type listed struct {
+		ThreadID  string    `json:"threadId"`
+		CreatedAt time.Time `json:"createdAt"`
+	}
+	var threads []listed
 	err := t.runJSON(ctx, "", &threads, "thread", "list", "--json", "--project="+dir)
 	var te *toolError
 	if errors.As(err, &te) && strings.Contains(te.detail, "No T3 Code project matches") {
@@ -320,6 +325,9 @@ func (t *t3CLI) findThread(ctx context.Context, dir, marker string) (string, err
 	if err != nil {
 		return "", err
 	}
+	// T3 lists what changed last first, and closing a session that was idle for
+	// two minutes, as long as a lease, is a change.
+	slices.SortStableFunc(threads, func(a, b listed) int { return b.CreatedAt.Compare(a.CreatedAt) })
 	for i, th := range threads {
 		if i == 5 {
 			break

@@ -106,6 +106,7 @@ type standinCall struct {
 
 type standinThread struct {
 	ID, Title, Project, Status string
+	Created                    time.Time
 	Pending, Runs, Polls       int
 	Archived                   bool
 	Error                      string
@@ -266,10 +267,10 @@ func standinT3(dir string, args []string) int {
 		st.Threads = append([]*standinThread{th}, st.Threads...)
 		return wait(th)
 	case "thread list":
-		list := []map[string]string{}
+		list := []map[string]any{}
 		for _, th := range st.Threads {
 			if th.Project == flags["--project"] {
-				list = append(list, map[string]string{"threadId": th.ID})
+				list = append(list, map[string]any{"threadId": th.ID, "createdAt": th.Created})
 			}
 		}
 		return out(list)
@@ -685,6 +686,21 @@ func TestInboxSecondAttemptDoesNotSendTwice(t *testing.T) {
 		}
 		if c := r.gw.find("thread"); len(c) != 1 || c[0].Body["thread_id"] != "mcp:7" || c[0].Body["attempt"] != 2.0 {
 			t.Errorf("thread = %v", c)
+		}
+	})
+	t.Run("started but never recorded, behind older threads that changed since", func(t *testing.T) {
+		r := newInboxRig(t)
+		th := sent("completed")
+		th.Project, th.Created = filepath.Join(r.people, "p_1"), time.Now()
+		th.Messages = append(th.Messages, t3Message{"assistant", "run:mcp:7:1", "reply 1"})
+		var all []*standinThread
+		for i := range 6 {
+			all = append(all, &standinThread{ID: fmt.Sprintf("mcp:1%d", i), Project: th.Project, Status: "completed", Created: th.Created.Add(-time.Hour)})
+		}
+		r.seed(append(all, th)...)
+		r.do(runJob(2, "null", ""))
+		if r.reply() != "reply 1" || len(r.calls("t3", "thread start")) != 0 {
+			t.Error("sent twice")
 		}
 	})
 	t.Run("started in place of an archived one, never recorded", func(t *testing.T) {
