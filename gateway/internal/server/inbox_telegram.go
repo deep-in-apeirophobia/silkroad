@@ -33,7 +33,7 @@ I can only read text for now.`
 
 	inboxOwnerUsage = `
 
-/inbox - people using the inbox and their jobs, with Pause and Resume.`
+/inbox - people using the inbox and their jobs, with Pause and Resume.` + peopleOwnerUsage
 
 	inboxMaxThreads = 10
 	inboxButtonText = 40 // characters
@@ -44,8 +44,6 @@ I can only read text for now.`
 	inboxBusy    = 15 * time.Second
 	inboxOffline = 2 * time.Minute
 )
-
-var inboxOwnerCommand = provider.BotCommand{Command: "inbox", Description: "Inbox people and jobs, pause and resume"}
 
 // inboxCommands is the menu of someone who may use the inbox.
 var inboxCommands = []provider.BotCommand{
@@ -214,7 +212,7 @@ func (s *Server) inboxMenu(ctx context.Context, bot TelegramBot, telegramID int6
 	s.inboxMenus[telegramID] = true
 	menu := inboxCommands
 	if telegramID == s.cfg.TelegramOwner {
-		menu = slices.Concat(inboxCommands[:len(inboxCommands)-1], []provider.BotCommand{inboxOwnerCommand}, telegramCommands)
+		menu = slices.Concat(inboxCommands[:len(inboxCommands)-1], inboxOwnerCommands, telegramCommands)
 	}
 	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
 	defer cancel()
@@ -334,11 +332,11 @@ func (s *Server) telegramDecide(ctx context.Context, personID string, allow bool
 	var text string
 	switch p.Status {
 	case store.PersonAllowed:
-		text = fmt.Sprintf("%s can use the inbox and publish apps. To stop that and take their apps down: ap user rm telegram:%d", who, p.TelegramID)
+		text = fmt.Sprintf("%s can use the inbox and publish apps. To stop that and take their apps down: /people", who)
 	case store.PersonDenied:
-		text = who + " was removed since. To allow them: ap user add telegram:" + fmt.Sprint(p.TelegramID)
+		text = who + " was removed since. To allow them: /allow " + fmt.Sprint(p.TelegramID)
 	default:
-		text = fmt.Sprintf("Ignored %s. To allow them later: ap user add telegram:%d", who, p.TelegramID)
+		text = fmt.Sprintf("Ignored %s. To allow them later: /allow %d", who, p.TelegramID)
 	}
 	return provider.TelegramReply{Text: text, Edit: m.MessageID}
 }
@@ -385,7 +383,7 @@ func (s *Server) telegramInboxStatus(ctx context.Context, edit int64) provider.T
 		}
 	}
 	if allowed == 0 {
-		b.WriteString("\nNobody is allowed yet: ap user add telegram:<numeric id> --name <name>")
+		b.WriteString("\nNobody is allowed yet. Add someone with /allow.")
 	}
 	r.Text = b.String()
 	return r

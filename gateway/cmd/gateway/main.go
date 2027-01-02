@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"agent-platform/gateway/internal/auth"
+	"agent-platform/gateway/internal/bluesky"
 	"agent-platform/gateway/internal/github"
 	"agent-platform/gateway/internal/kube"
 	"agent-platform/gateway/internal/pgdb"
@@ -349,6 +350,7 @@ func run(log *slog.Logger) error {
 		ShareCertificate:    shareCert,
 		TelegramOwner:       botOwner,
 		InboxIdentity:       cfg.inboxIdentity,
+		Bluesky:             bluesky.New(),
 		ArtifactMaxBytes:    objects.artifactMax,
 
 		Services: services,

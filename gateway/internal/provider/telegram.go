@@ -162,6 +162,8 @@ type TelegramUser struct {
 type TelegramChat struct {
 	ID   int64  `json:"id"`
 	Type string `json:"type"` // private, group, supergroup or channel
+	// FirstName is set in private chats, and chosen by the user.
+	FirstName string `json:"first_name"`
 }
 
 type TelegramMessage struct {
@@ -175,6 +177,25 @@ type TelegramMessage struct {
 	From            *TelegramUser    `json:"from"` // absent for channel posts
 	Chat            TelegramChat     `json:"chat"`
 	ReplyTo         *TelegramMessage `json:"reply_to_message"`
+	UsersShared     *UsersShared     `json:"users_shared"`
+	// ForwardOrigin and ViaBot are set when From sent on someone else's words.
+	ForwardOrigin *struct{} `json:"forward_origin"`
+	ViaBot        *struct{} `json:"via_bot"`
+}
+
+// Relayed reports whether the text may be someone else's than From's.
+func (m *TelegramMessage) Relayed() bool { return m.ForwardOrigin != nil || m.ViaBot != nil }
+
+// UsersShared is what a press on a RequestUsers button sends.
+type UsersShared struct {
+	RequestID int32        `json:"request_id"`
+	Users     []SharedUser `json:"users"`
+}
+
+type SharedUser struct {
+	ID        int64  `json:"user_id"`
+	FirstName string `json:"first_name"` // chosen by that user, as is LastName
+	LastName  string `json:"last_name"`
 }
 
 // TelegramEntity marks a span of a message's text. The gateway reads only
@@ -234,6 +255,20 @@ type TelegramReply struct {
 	// Edit replaces the text and buttons of this message instead of
 	// sending a new one.
 	Edit int64
+	// RequestUsers puts a button under the keyboard that lets the reader pick
+	// people, whose IDs the bot then gets as UsersShared. Private chats only.
+	// Ignored with Buttons: a message has one keyboard.
+	RequestUsers *RequestUsers
+	// RemoveKeyboard takes such a button away again.
+	RemoveKeyboard bool
+}
+
+// RequestUsers is a button that opens Telegram's own list of the reader's chats
+// and contacts.
+type RequestUsers struct {
+	ID   int32 // comes back in UsersShared
+	Text string
+	Max  int // people picked at once, at most 10
 }
 
 // Reply sends r, or edits the message r.Edit names.
@@ -248,6 +283,14 @@ func (t *Telegram) Reply(ctx context.Context, r TelegramReply) error {
 	kb := inlineKeyboard(r.Buttons)
 	if kb == nil && r.Edit != 0 {
 		kb = map[string]any{"inline_keyboard": [][]any{}}
+	}
+	if q := r.RequestUsers; kb == nil && q != nil {
+		kb = map[string]any{"resize_keyboard": true, "one_time_keyboard": true, "keyboard": [][]any{{map[string]any{
+			"text":          q.Text,
+			"request_users": map[string]any{"request_id": q.ID, "user_is_bot": false, "max_quantity": q.Max, "request_name": true},
+		}}}}
+	} else if kb == nil && r.RemoveKeyboard {
+		kb = map[string]any{"remove_keyboard": true}
 	}
 	if kb != nil {
 		body["reply_markup"] = kb
