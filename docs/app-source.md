@@ -27,11 +27,13 @@ gets any of this, and the agents' network still does not reach the knot.
 |---|---|
 | The person pushed to `main` | The agent's versions go to the branch `telegram`. The gateway never overwrites a commit. Once `main` is at the agent's last commit, it uses `main` again |
 | The app is removed with `/apps` | The repository stays, and new versions are still saved |
-| The owner removes the person | Their access ends within a few minutes. The repository stays |
+| The owner removes the person | Their access ends within a few minutes, and allowing them again does not bring it back: they send `/git` again. The repository stays |
+| The knot does not answer when access changes | It may or may not have done it. The gateway keeps the account on record, adds it again while it is wanted, and removes it when it is not |
 | The archive has `.git`, `node_modules`, `.venv`, `__pycache__` or links | Those are left out |
 | More than 16 MiB or 2000 files | That version is refused and logged; the artifact is still there |
 | The knot or PDS is down | The gateway tries again, at least once an hour |
-| The repository's name is taken | The next one is `<app>-<user label>-2` |
+| The repository's name is taken | The next one is `<app>-<user label>-2`, then `-3`, then no more: each new repository is public for good on `plc.directory`. The gateway logs `LEFTOVER repository`; delete it on the knot if nobody needs it |
+| The knot no longer has the agent's last commit | The next version goes to `telegram`, on top of `main` |
 
 The agent does not see what a person pushes. It goes on from its own copy.
 
@@ -47,7 +49,11 @@ The agent does not see what a person pushes. It goes on from its own copy.
 - **Before each push, the gateway tries to clone the repository without
   signing in, and reads its list of outside services.** If either shows that
   someone else could read it, it pushes nothing, logs `app source: exposed` and
-  counts it in `ap_gateway_app_sources_total{result="exposed"}`.
+  counts it in `ap_gateway_app_sources_total{result="exposed"}`. `/git` tells
+  the person. It tries again every hour.
+- One exception: a service that the person's own account let in, as Tangled
+  allows. That account can already read and copy everything, so saving goes on,
+  and `/git` says that the service can read it. `/git off` ends both.
 - Each repository has a DID on `plc.directory`. That is public and permanent:
   anyone can see that a repository was made on this knot, and when, but not its
   name, owner or contents. This is why only published apps get one.
@@ -109,7 +115,10 @@ All of this is the owner's to do, from a computer with `kubectl` and `sops`.
    sops encrypt -i gateway-app-source.enc.yaml
    ```
 
-6. Merge, and check with an app of your own:
+6. Merge. The gateway reads its settings only when it starts, so restart it once
+   Flux has applied the Secret:
+   `kubectl -n agent-platform rollout restart deploy/gateway`.
+7. Check with an app of your own:
    - `kubectl -n agent-platform logs deploy/gateway | grep 'app source'` says
      `made a repository`, with its name and DID, and no `exposed`.
    - Without signing in, this must fail with 401:
@@ -117,14 +126,31 @@ All of this is the owner's to do, from a computer with `kubectl` and `sops`.
    - Send `/git <your handle>` to the bot, wait a few minutes, send `/git`, and
      clone the address it gives.
 
-To switch it off, comment the file out again. The repositories stay.
+To switch it off, comment the file out again, merge, and restart the gateway the
+same way; until then it stays on. The repositories stay, and so does the access
+people have to them: nothing removes it while the feature is off.
 
 Someone without a Bluesky account can get one on the PDS: `ap pds user create`
 (`docs/pds-login.md`). They sign in to Tangled with a code from Telegram.
+
+## After a restore
+
+With either one, the agent's last commit and `main` may no longer match. New
+versions then go to `telegram` until `main` is moved there.
+
+- **The gateway's database, from an older backup.** It does not know the accounts
+  added since, so `/git off` does not remove them. Compare each repository's
+  collaborators on the knot with `app_sources.collaborator` in the database, and
+  remove the others on the knot. An app whose repository is newer than the backup
+  gets another one, `-2`; the log names the old one.
+- **The knot's volume, from an older backup.** Accounts removed since have access
+  again: remove them on the knot. An app whose repository is newer than the
+  backup fails with an `error` in the log; delete its row in `app_sources`, and it
+  gets a new repository.
 
 ## Tests
 
 `gateway/internal/knot` pushes to real Git over HTTP, behind a fake PDS and a
 stand-in for the knot's API. The API was written from the source of the deployed
-version, v1.21.0. **It has not run against a real knot yet**; step 6 is the first
+version, v1.21.0. **It has not run against a real knot yet**; step 7 is the first
 time.
