@@ -106,6 +106,10 @@ spec:
             # default), or the gateway does not start.
             - name: AP_INBOX_IDENTITY
               value: sa:agents-untrusted:agent
+            # Telegram sign-in codes (docs/pds-login.md): the one identity that may
+            # ask for them, the PDS in infra/atproto once pds/ is added to it.
+            - name: AP_PDS_LOGIN_IDENTITY
+              value: sa:atproto:pds
           envFrom:
             # AP_ADMIN_KEY_HASH, AP_OWNER_TELEGRAM_CHAT_ID, AP_TELEGRAM_BOT_TOKEN,
             # AP_OWNER_EMAIL, AP_EMAIL_FROM, AP_EMAIL_TOKEN, AP_EMAIL_PROVIDER
