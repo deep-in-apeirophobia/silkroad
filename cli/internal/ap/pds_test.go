@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -268,5 +269,12 @@ func TestPDSUserUsage(t *testing.T) {
 	f.env["AP_PDS_URL"] = "http://pds.example.com"
 	if r := f.run(createAlice...); r.code != ExitUsage || !strings.Contains(r.stderr, "https") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+func TestWithStderr(t *testing.T) {
+	_, err := exec.Command("sh", "-c", "echo no such context >&2; exit 1").Output()
+	if got := withStderr(err).Error(); got != "exit status 1: no such context" {
+		t.Errorf("got %q", got)
 	}
 }
