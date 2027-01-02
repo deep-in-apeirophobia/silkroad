@@ -43,6 +43,13 @@ Agent commands:
   ap page show <name>              show one page
   ap page rm <name>                delete a page
 
+  ap share <page> --conversation <id> [--ttl-days N | --app NAME [--replace]]
+                                   public link, 1-7 days, for the person of a Telegram
+                                   inbox conversation; the page name must start with
+                                   <id>-; --app: their own NAME.<user id>.<shares
+                                   domain> instead, which stays; --replace: also when
+                                   another of their pages is there
+
   ap artifact put <file|-> [<key>] store a file (stdin with -; key defaults to the file name)
   ap artifact get <key> [-o PATH]  fetch a file (default ./<base name>; -o DIR writes
                                    into DIR; -o - for stdout)
@@ -87,8 +94,12 @@ Agent commands:
   ap github credential <operation> git credential helper for https://github.com
                                    (needs credential.useHttpPath; see docs/github-app.md)
 
+  ap inbox run [--t3 PATH] [--claude PATH]
+                                   move Telegram inbox messages into T3 threads
+                                   (cluster-untrusted only; see docs/inbox.md)
+
 Owner commands (admin key required):
-  ap share <page> [--ttl-days N] [--slug NAME [--permanent [--subdomain]]] [--download]
+  ap share <page> [--ttl-days N] [--slug NAME [--permanent [--subdomain]]] [--user USER | --download]
                                    public link for this generation, 1-30 days (default 7);
                                    --slug: share.<domain>/NAME/ instead of a signed token,
                                    indexable and listed in the share host's sitemap;
@@ -98,8 +109,20 @@ Owner commands (admin key required):
                                    for installable and offline apps (service workers);
                                    --download: adding ?__zip_download to the link downloads
                                    the whole page as a zip, unlinked files included
+                                   --user: for a person the owner added, either an app at
+                                   NAME.<user id>.<shares domain> (with the three flags
+                                   above) or a link for at most 7 days. Agents of a shared
+                                   environment may run it: the user is asked in Telegram
+  ap user add <user> [--telegram ID] [--name NAME]
+                                   let telegram:<id> or bluesky:did:plc:<id> write to
+                                   agents through the Telegram bot and have apps;
+                                   --telegram: a Bluesky user's own Telegram account
+  ap user list
+  ap user rm <user>                stop both, and take their apps and links down
   ap share list [<page>]           list active links and IDs
   ap share revoke <share-id>       disable a public link
+  ap inbox users                   list people, requests, and queued and running work
+  ap inbox pause | resume          stop or restart handing out messages
   ap identity create <name> [--kind agent|admin|ci]
   ap identity list
   ap identity revoke <name>
@@ -180,6 +203,7 @@ type cmd struct {
 	// stdoutIsData is set when stdout carries a download or a credential, so --json errors
 	// are written to stderr instead.
 	stdoutIsData bool
+	inboxTiming  *inboxTiming // tests only
 }
 
 // Run executes ap with args (excluding the program name) and returns the
@@ -218,6 +242,10 @@ func run(args []string, c *cmd) int {
 		err = c.publish(rest)
 	case "share":
 		err = c.share(rest)
+	case "user":
+		err = c.sub("user", rest, map[string]func([]string) error{
+			"add": c.userAdd, "list": c.userList, "ls": c.userList, "rm": c.userRm,
+		})
 	case "page":
 		err = c.sub("page", rest, map[string]func([]string) error{
 			"list": c.pageList, "ls": c.pageList, "show": c.pageShow, "rm": c.pageRm,
@@ -240,6 +268,10 @@ func run(args []string, c *cmd) int {
 	case "secret":
 		err = c.sub("secret", rest, map[string]func([]string) error{
 			"set": c.secretSet, "rm": c.secretRm, "list": c.secretList, "ls": c.secretList,
+		})
+	case "inbox":
+		err = c.sub("inbox", rest, map[string]func([]string) error{
+			"users": c.inboxUsers, "pause": c.inboxPause, "resume": c.inboxResume, "run": c.inboxRun,
 		})
 	case "github":
 		err = c.sub("github", rest, map[string]func([]string) error{

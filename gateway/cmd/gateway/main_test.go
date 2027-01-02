@@ -138,13 +138,13 @@ func TestGitHubAppConfig(t *testing.T) {
 }
 
 func TestParseViewers(t *testing.T) {
-	got, err := parseViewers(" sa:agent-platform:panel, dashboard ,")
+	got, err := parseIdentities(" sa:agent-platform:panel, dashboard ,")
 	if err != nil || strings.Join(got, ",") != "sa:agent-platform:panel,dashboard" {
 		t.Fatal(got, err)
 	}
 	for _, v := range []string{"admin", "sa:x", "Panel", "a b"} {
-		if _, err := parseViewers(v); err == nil {
-			t.Errorf("parseViewers(%q) accepted", v)
+		if _, err := parseIdentities(v); err == nil {
+			t.Errorf("parseIdentities(%q) accepted", v)
 		}
 	}
 }
@@ -168,6 +168,25 @@ func TestTelegramCommandsOwner(t *testing.T) {
 		bot, owner, err := telegramCommands(config{ownerChat: c.chat, ownerTGUser: c.user, tgCommands: c.mode}, tg, log)
 		if (err != nil) != c.err || owner != c.want || (bot != nil) != (c.want != 0) {
 			t.Error(c, owner, err)
+		}
+	}
+}
+
+func TestCheckInbox(t *testing.T) {
+	for _, c := range []struct {
+		identity string
+		commands bool
+		ok       bool
+	}{
+		{"", false, true},
+		{"sa:agents-untrusted:agent", true, true},
+		{"inbox-runner", true, true},
+		{"sa:agents-untrusted:agent", false, false},
+		{"admin", true, false},
+		{"sa:x", true, false},
+	} {
+		if err := checkInbox(c.identity, c.commands); (err == nil) != c.ok {
+			t.Error(c, err)
 		}
 	}
 }

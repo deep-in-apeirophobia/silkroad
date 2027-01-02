@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: agent-model
+    namespace: agents-untrusted
+type: Opaque
+stringData:
+    ANTHROPIC_API_KEY: ENC[AES256_GCM,data:cAbxddlaWOIVa3FRw+EDhX5OpPsSwYz+kxcQiwyAKEYDyTGAiEjQVday4oZ7pu6dYSX6WpZMR3Bk392EKmteYocUMesERE7n6LUif+8oqUMgwIwjzVpO0dMsgSsRrfNEQV3FB798nWiCcw==,iv:DCnTc9zZVGYZqcfjrz8K+kAitqOSP5ta4JBqPycPYok=,tag:+a47Ptcsrncu3KUZ0t66Eg==,type:str]
+    CLAUDE_CODE_OAUTH_TOKEN: ""
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBVRDBKVWtTcGdHYmNqUTl1
+            Y0xxd2lMSko4SU9mTlgzWjhoOFFkVGN5S0FRClVNVGdrSytpSUxDSVhNUWdBMWRV
+            b3NUZUVZSDd1WU5UNjQ0UUw0ZEtLSjQKLS0tIEZmUmRTNlFIbnBmL1FpSEZrcFZk
+            bWZGSFZCU25RaFZuVXh0aEM5NkdxQVUKfjAaDRGHTzDY9uN6lw+quPmjG+95oyNC
+            srylj5g73nRBpJZs08tELzGMvRuKa7RiOVC0Iwtao4Y/5ZrRJC8ODA==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1ntqk2s76xcdde8tnnpu46rycg5sml4jy2etrulns380z00wmsglqk40ydf
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-30T09:46:09Z"
+    mac: ENC[AES256_GCM,data:tJZHcFE6fFhp/sWzuMePUz0Hoj5JbtTIs5Ad3VPZay2zGoSLHQEdpQQGdGJiAc5CB87MfpM1IQ+1J0vnmtm816Q7FCLqu2pXnulo9S7xNGzzept6pil7zQE2Ihm2RiYLhDfun2BENQ4BrNtSN2rhsN4oXlTGGLuxHjnyMM1xVaA=,iv:KxqZxKJx6YKHZHMJkgrVl8/mrU+Q7rCAlTxts5RV5xc=,tag:h02vDos56BpU8/8EjR0AJQ==,type:str]
+    version: 3.13.3

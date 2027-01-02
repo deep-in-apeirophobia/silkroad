@@ -10,6 +10,8 @@ resources:
   - public-ingress.yaml
   - public-subdomain-ingress.yaml
   - public-subdomain-cert.yaml
+  - public-user-ingress.yaml
+  - public-user-cert.yaml
   - public-cert.yaml
   - public-origin-pull.yaml
 # S3 credentials come from Secret garage-credentials (apps/garage).
@@ -31,4 +33,4 @@ images:
   # digest with `digest:`.
   - name: pages
     newName: ghcr.io/deep-in-apeirophobia/silkroad-pages
-    newTag: 328ae7fba10d9622bb6bdc347131665b0cab4b96
+    newTag: 3a9dff6627e116523265610ba178ea85a2dcb4d4

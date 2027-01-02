@@ -1,0 +1,13 @@
+# Makes cluster-untrusted the first pod the kubelet evicts for memory, once it
+# uses more than its request. The kubelet looks at pods over their request
+# first, then at priority, and only then at how far over they are. Without this
+# class cluster-main, which is often further over its request, would go first
+# (infra/README.md, "Memory budget"). Every other pod has priority 0 or more.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: agents-untrusted
+value: -10
+globalDefault: false
+preemptionPolicy: Never
+description: cluster-untrusted, evicted before every other pod.

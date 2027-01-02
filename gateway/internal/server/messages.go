@@ -414,6 +414,10 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	views := make([]messageListView, 0, len(msgs))
 	for _, m := range msgs {
 		body, cut := truncateUTF8(m.Body, listedBodyBytes)
+		if m.Inbox != "" && id.IsViewer() {
+			// Private conversations are for the owner, not the panel.
+			m.Subject, body, cut = "", "", false
+		}
 		views = append(views, messageListView{
 			ID: m.ID, Identity: m.Identity, Channel: m.Channel, To: m.Recipient, Subject: m.Subject,
 			Body: body, Truncated: cut, ThreadURL: m.ThreadURL, Status: m.Status, Error: m.Error,
@@ -482,6 +486,14 @@ func (s *Server) render(m store.Message) provider.Message {
 		}
 	}
 	pm := provider.Message{To: m.Address, Subject: subject, Body: body, Link: m.ThreadURL}
+	if m.Inbox != "" {
+		// Part of its text comes from outside, so pages it links get no
+		// Share buttons.
+		if m.Inbox == store.InboxRequest {
+			pm.Buttons = inboxRequestButtons(m.PersonID)
+		}
+		return pm
+	}
 	if m.ToOwner && m.Channel == "telegram" && s.telegramButtons(m.Address) {
 		pm.Buttons = shareButtons(s.linkedPages(subject+"\n"+body, nil), "p")
 	}
@@ -491,6 +503,21 @@ func (s *Server) render(m store.Message) provider.Message {
 // attempt makes one delivery attempt and records the outcome. It returns
 // the new status and error text.
 func (s *Server) attempt(ctx context.Context, m store.Message) (string, string) {
+	if m.Inbox != "" {
+		// The person may have been denied since the message was claimed.
+		ok, err := s.st.InboxSendable(ctx, m.ID)
+		if err != nil {
+			s.log.Error("check inbox message", "id", m.ID, "err", err)
+			return store.StatusQueued, "" // due again when its lease runs out
+		}
+		if !ok {
+			const msg = "the person was denied"
+			if err := s.st.RecordAttempt(context.WithoutCancel(ctx), m.ID, store.StatusFailed, msg, "", s.now(), s.now()); err != nil {
+				s.log.Error("record attempt", "id", m.ID, "err", err)
+			}
+			return store.StatusFailed, msg
+		}
+	}
 	attempts := m.Attempts + 1
 	status, errMsg, providerID := store.StatusSent, "", ""
 	next := s.now()

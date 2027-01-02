@@ -80,6 +80,7 @@ type config struct {
 	ownerChat      string
 	ownerTGUser    string
 	tgCommands     string
+	inboxIdentity  string
 	emailProvider  string
 	emailToken     string
 	emailFrom      string
@@ -99,6 +100,8 @@ type config struct {
 	shareBaseURL    string
 	shareKey        string
 	shareWildcard   string
+	shareRequesters string
+	shareCert       string
 	artifactMax     string
 
 	servicesRepo     string
@@ -136,6 +139,7 @@ func loadConfig() config {
 		ownerChat:      get("AP_OWNER_TELEGRAM_CHAT_ID", ""),
 		ownerTGUser:    get("AP_OWNER_TELEGRAM_USER_ID", ""),
 		tgCommands:     get("AP_TELEGRAM_COMMANDS", "on"),
+		inboxIdentity:  get("AP_INBOX_IDENTITY", ""),
 		emailProvider:  get("AP_EMAIL_PROVIDER", "postmark"),
 		emailToken:     get("AP_EMAIL_TOKEN", ""),
 		emailFrom:      get("AP_EMAIL_FROM", ""),
@@ -155,6 +159,8 @@ func loadConfig() config {
 		shareBaseURL:    get("AP_SHARE_BASE_URL", ""),
 		shareKey:        get("AP_SHARE_KEY", ""),
 		shareWildcard:   get("AP_SHARE_WILDCARD_DOMAIN", ""),
+		shareRequesters: get("AP_SHARE_USER_IDENTITIES", ""),
+		shareCert:       get("AP_SHARE_USER_CERTIFICATE", ""),
 		artifactMax:     get("AP_ARTIFACT_MAX_BYTES", ""),
 
 		servicesRepo:     get("AP_SERVICES_REPO", ""),
@@ -219,6 +225,9 @@ func run(log *slog.Logger) error {
 		if bot, botOwner, err = telegramCommands(cfg, tg, log); err != nil {
 			return err
 		}
+	}
+	if err := checkInbox(cfg.inboxIdentity, bot != nil); err != nil {
+		return err
 	}
 	if cfg.emailToken != "" {
 		// A display name is fine here: "Agents <agents@example.com>".
@@ -298,12 +307,20 @@ func run(log *slog.Logger) error {
 	}
 
 	var cluster kube.Cluster
+	var shareCert kube.CertificateNames
 	if auth.InClusterAvailable() {
 		c, err := kube.InCluster()
 		if err != nil {
 			return fmt.Errorf("kubernetes API: %w", err)
 		}
 		cluster = c
+		if cfg.shareCert != "" {
+			shareCert = c.Certificate(cfg.shareCert)
+		}
+	}
+	requesters, err := parseIdentities(cfg.shareRequesters)
+	if err != nil {
+		return fmt.Errorf("AP_SHARE_USER_IDENTITIES: %w", err)
 	}
 	services, err := servicesConfig(cfg, cluster, log)
 	if err != nil {
@@ -313,9 +330,9 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	viewers, err := parseViewers(cfg.viewerIdentities)
+	viewers, err := parseIdentities(cfg.viewerIdentities)
 	if err != nil {
-		return err
+		return fmt.Errorf("AP_VIEWER_IDENTITIES: %w", err)
 	}
 	pdsLogin, err := pdsLoginConfig(cfg, bot, viewers)
 	if err != nil {
@@ -344,7 +361,10 @@ func run(log *slog.Logger) error {
 		ShareBaseURL:        cfg.shareBaseURL,
 		ShareKey:            cfg.shareKey,
 		ShareWildcardDomain: cfg.shareWildcard,
+		ShareRequesters:     requesters,
+		ShareCertificate:    shareCert,
 		TelegramOwner:       botOwner,
+		InboxIdentity:       cfg.inboxIdentity,
 		ArtifactMaxBytes:    objects.artifactMax,
 
 		Services: services,
@@ -399,7 +419,7 @@ func run(log *slog.Logger) error {
 	log.Info("gateway listening", "addr", ln.Addr().String(), "db", cfg.dbPath, "channels", channels,
 		"default_channel", defaultChannel, "sa_auth", reviewer != nil, "storage", objects.pages != nil,
 		"services", services.Repo != nil, "cluster", cluster != nil, "postgres", services.Databases != nil,
-		"viewers", len(viewers), "telegram_commands", bot != nil, "pds_login", pdsLogin.Identity != "",
+		"viewers", len(viewers), "telegram_commands", bot != nil, "inbox", cfg.inboxIdentity != "", "pds_login", pdsLogin.Identity != "",
 		"github_app", githubApp.App != nil, "github_app_repositories", len(githubApp.Installations))
 
 	select {
@@ -408,6 +428,7 @@ func run(log *slog.Logger) error {
 	case <-ctx.Done():
 	}
 	log.Info("shutting down")
+	srv.BeginShutdown()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	err = httpSrv.Shutdown(shutCtx)
@@ -417,6 +438,20 @@ func run(log *slog.Logger) error {
 	<-sweeperDone
 	<-botDone
 	return err
+}
+
+// checkInbox validates AP_INBOX_IDENTITY. The inbox reads its messages from
+// the bot's command poller.
+func checkInbox(identity string, commands bool) error {
+	switch {
+	case identity == "":
+		return nil
+	case !viewerRE.MatchString(identity) || identity == auth.BootstrapAdminName:
+		return fmt.Errorf("AP_INBOX_IDENTITY %q is not an identity name (sa:<namespace>:<serviceaccount> or an API-key identity, not admin)", identity)
+	case !commands:
+		return errors.New("AP_INBOX_IDENTITY needs the Telegram bot commands: AP_TELEGRAM_BOT_TOKEN, AP_TELEGRAM_COMMANDS=on and the owner's private chat or AP_OWNER_TELEGRAM_USER_ID")
+	}
+	return nil
 }
 
 // telegramCommands decides whether the bot answers the owner's commands and
@@ -687,8 +722,9 @@ func githubAppConfig(cfg config, log *slog.Logger) (server.GitHubConfig, error) 
 	return out, nil
 }
 
-// parseViewers parses AP_VIEWER_IDENTITIES.
-func parseViewers(v string) ([]string, error) {
+// parseIdentities parses a list of identity names (AP_VIEWER_IDENTITIES,
+// AP_SHARE_USER_IDENTITIES).
+func parseIdentities(v string) ([]string, error) {
 	var out []string
 	for _, n := range strings.Split(v, ",") {
 		n = strings.TrimSpace(n)
@@ -696,7 +732,7 @@ func parseViewers(v string) ([]string, error) {
 			continue
 		}
 		if !viewerRE.MatchString(n) || n == auth.BootstrapAdminName {
-			return nil, fmt.Errorf("AP_VIEWER_IDENTITIES: %q is not an identity name (sa:<namespace>:<serviceaccount> or an API-key identity, not admin)", n)
+			return nil, fmt.Errorf("%q is not an identity name (sa:<namespace>:<serviceaccount> or an API-key identity, not admin)", n)
 		}
 		out = append(out, n)
 	}

@@ -97,6 +97,11 @@ Callers see their own; `admin` and `viewer` see all, including the
 gateway's own notices (identity `gateway`). Added for the panel
 (`docs/panel-observability.md`).
 
+Messages of the Telegram inbox (`docs/inbox.md`) are listed too, with `to` set
+to `inbox:<conversation or person id>` instead of a Telegram ID. Replies carry
+the inbox identity, notices the identity `gateway`. `viewer` gets inbox
+messages with an empty `body` and no `subject`.
+
 ## GET /v1/whoami
 
 `{"name", "kind", "grants": [{"channel", "to"}]}`.
@@ -118,6 +123,13 @@ gateway's own notices (identity `gateway`). Added for the panel
 - `GET /v1/grants?identity=` (also `viewer`) returns `{"grants": [{"identity", "channel",
   "to"}]}`; without `identity`, all grants.
 
+## Telegram inbox
+
+`/v1/inbox/...` is specified in `docs/inbox.md`. The job and share calls are
+for the identity in `AP_INBOX_IDENTITY` only, the rest for `admin` only.
+`viewer` cannot read any of it. Its error codes are `lease_lost` (`409`) and
+`inbox_unavailable` (`400`, no inbox configured).
+
 ## Health
 
 `GET /healthz` (no auth) and `GET /metrics` (Prometheus format, no auth,
@@ -138,6 +150,9 @@ cluster-internal only).
   `docs/pages-api.md`.
 - `AP_PDS_LOGIN_IDENTITY`: enables Telegram sign-in codes for the PDS and names
   the only identity that may use them. See `docs/pds-login.md`.
+- `AP_INBOX_IDENTITY`: the identity that answers the Telegram inbox
+  (`docs/inbox.md`), for example `sa:agents-untrusted:agent`. Not set: no inbox.
+  Needs the bot commands above to be on; the gateway refuses to start otherwise.
 - `AP_OWNER_EMAIL` (one address, or several separated by commas: an owner
   email goes to all of them), `AP_EMAIL_FROM`, `AP_EMAIL_PROVIDER` (`postmark` |
   `smtp`), `AP_EMAIL_TOKEN` (Postmark server token or SMTP password).

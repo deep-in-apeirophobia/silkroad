@@ -51,6 +51,9 @@ step "shellcheck"
 mapfile -t scripts < <(find "$INFRA" -name '*.sh' | sort)
 shellcheck "${scripts[@]}" || fail=1
 
+step "Claude Code hook of cluster-main"
+python3 "$INFRA/scripts/test_self_pkill.py" || fail=1
+
 step "kustomize build + kubeconform for every kustomization"
 while IFS= read -r k; do
   dir="$(dirname "$k")"
@@ -174,10 +177,10 @@ else
             or (.securityContext.capabilities.add // []) != []
             or .resources.limits.memory == null) | "container \(.name) security context or limit") ]
     | .[] | "\($obj): \(.)"' 
-  check "memory limits match docs/agent-env.md (3.5 GiB main, 1.5 GiB untrusted)" '
+  check "memory limits match docs/agent-env.md (3.5 GiB main, 2 GiB untrusted)" '
     select(.kind == "StatefulSet" and .metadata.name == "t3")
     | {ns: .metadata.namespace, mem: .spec.template.spec.containers[0].resources.limits.memory}
-    | select((.ns == "agents-main" and .mem != "3584Mi") or (.ns == "agents-untrusted" and .mem != "1536Mi"))
+    | select((.ns == "agents-main" and .mem != "3584Mi") or (.ns == "agents-untrusted" and .mem != "2Gi"))
     | "\(.ns): \(.mem)"'
   # shellcheck disable=SC2016  # $ns is a jq variable
   check "T3 probes use /.well-known/t3/environment (T3 answers any other path with 200)" '
@@ -197,6 +200,16 @@ else
     | select(any(.spec.template.spec.containers[].env[]?; .name | IN("GH_TOKEN", "AGENT_GITHUB_APP"))
         or any(.spec.template.spec.volumes[]?; .secret.secretName == "agent-github-ssh"))
     | .metadata.namespace'
+  check "the Telegram inbox (AP_INBOX) in agents-untrusted only" '
+    select(agent_ns and .kind == "StatefulSet" and .metadata.namespace != "agents-untrusted")
+    | select(any(.spec.template.spec.containers[].env[]?; .name | startswith("AP_INBOX")))
+    | .metadata.namespace'
+  check "the certificate of users' apps is not in apps, whose readiness agents and observability wait for" '
+    select(.kind == "Certificate" and .metadata.name == "pages-public-user-tls") | "\(.kind) \(.metadata.name)"'
+  check "the gateway gives inbox jobs to sa:agents-untrusted:agent only" '
+    select(.kind == "Deployment" and .metadata.name == "gateway")
+    | .spec.template.spec.containers[].env[]?
+    | select(.name == "AP_INBOX_IDENTITY" and .value != "sa:agents-untrusted:agent") | .value'
   for ns in agents-main agents-untrusted; do
     check "$ns: default deny for ingress and egress" '
       [.[] | select(.kind == "NetworkPolicy" and .metadata.namespace == "'"$ns"'"

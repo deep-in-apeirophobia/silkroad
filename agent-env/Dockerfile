@@ -26,8 +26,8 @@ ENV CURL="curl -fsSL --retry 8 --retry-all-errors --connect-timeout 20"
 # T3 Code standalone server for Linux x64: a Node single-executable `t3`
 # plus its web client and native modules. Checksum from the release's
 # SHA256SUMS. https://github.com/pingdotgg/t3code/releases
-ARG T3_VERSION=0.1.15
-ARG T3_SHA256=ea80913cdfb6c823614cac110dc86b32dc7a9fb3369cedacea029ef08414e7a4
+ARG T3_VERSION=0.1.18
+ARG T3_SHA256=f0e117ca1fd9319a6161db432f99db7f51ef26d59e1efdb5dd3001eab97f75b2
 RUN $CURL -o /tmp/t3.tgz \
       "https://github.com/pingdotgg/t3code/releases/download/v${T3_VERSION}/t3-${T3_VERSION}-linux-x64.tar.gz" \
  && echo "${T3_SHA256}  /tmp/t3.tgz" | sha256sum -c - \
@@ -38,8 +38,8 @@ RUN $CURL -o /tmp/t3.tgz \
 
 # Claude Code native binary, from the platform package npm installs for
 # @anthropic-ai/claude-code. Checksum is the registry's dist.integrity (sha512).
-ARG CLAUDE_CODE_VERSION=2.1.337
-ARG CLAUDE_CODE_INTEGRITY=sha512-Wce/AADPVSsX4txVsbtajQ8dHgqUZo5JP6DskT91BUHEMsnzlO4oodZMXpc8skllMfIdj6s3sd6ClGQ6ebnOAg==
+ARG CLAUDE_CODE_VERSION=2.1.358
+ARG CLAUDE_CODE_INTEGRITY=sha512-hJzq7K+oWwLZAe6VlpCAvk2WE3ZQKybzSveBE3a+9VD5ICQHkoc+J5wu1aiabJuTafMImHES9i9CQYI6LfF1KA==
 RUN $CURL -o /tmp/claude.tgz \
       "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-${CLAUDE_CODE_VERSION}.tgz" \
  && expected="$(echo "${CLAUDE_CODE_INTEGRITY#sha512-}" | base64 -d | od -An -tx1 -v | tr -d ' \n')" \

@@ -383,9 +383,13 @@ func (s *Server) handleDeletePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sctx := context.WithoutCancel(ctx)
-	err = s.removeHoldingShares(sctx, name)
+	err = s.removeHoldingShares(sctx, name, id.IsAdmin())
+	var held []string
 	if err == nil {
-		err = s.removePage(sctx, name, nil)
+		held, err = s.st.HeldGenerations(sctx, name, s.now())
+	}
+	if err == nil {
+		err = s.removePage(sctx, name, held)
 	}
 	if err != nil {
 		var se storageFailure
@@ -620,15 +624,14 @@ func (s *Server) sweepOrphans(ctx context.Context) {
 	}
 }
 
-// RunSweeper deletes expired pages every interval until ctx is done.
+// RunSweeper deletes expired pages and old inbox conversations every
+// interval until ctx is done.
 func (s *Server) RunSweeper(ctx context.Context) {
-	if s.cfg.Pages == nil {
-		return
-	}
 	t := time.NewTicker(s.cfg.SweepInterval)
 	defer t.Stop()
 	for {
 		s.SweepPages(ctx)
+		s.SweepInbox(ctx)
 		select {
 		case <-ctx.Done():
 			return

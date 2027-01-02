@@ -1,14 +1,14 @@
 # agent-env
 
 The image for the in-cluster T3 Code environments (`cluster-main`,
-`cluster-untrusted`): T3 Code 0.1.15 running headless with `t3 serve`, Claude
+`cluster-untrusted`): T3 Code 0.1.18 running headless with `t3 serve`, Claude
 Code, git, gh, the `ap` CLI and its skill. The contract with `infra/`, and the
 facts about T3 Code behind it, are in [docs/agent-env.md](../docs/agent-env.md).
 
-Size: about 1.13 GB on disk, about 490 MB compressed. T3 Code (465 MB: a
-Node single-executable, its web client and native modules) and Claude Code
-(409 MB, a single native binary) are most of it; Debian, git, gh and the small
-tools are the rest. Idle memory is about 210 MiB.
+Size: about 1.13 GB on disk, about 520 MB compressed. T3 Code (a Node
+single-executable, its web client and native modules) and Claude Code (a single
+native binary) are most of it; Debian, Nix, git, gh and the small tools are the
+rest. Idle memory is about 230 MiB.
 
 ## Files
 
@@ -16,7 +16,7 @@ tools are the rest. Idle memory is about 210 MiB.
 |---|---|
 | `Dockerfile` | Multi-stage build. Downloads are pinned by version and checksum. |
 | `Dockerfile.dockerignore` | Limits the root build context to what the image uses. |
-| `entrypoint.sh` | Prepares `/data`, installs the skill, starts `t3 serve` with pairing secrets removed from its output. |
+| `entrypoint.sh` | Prepares `/data`, installs the skill, starts the inbox runner if asked to and `t3 serve` with pairing secrets removed from its output. |
 | `settings.json` | T3 server settings seeded on first start: worktree cleanup, linked environments on. |
 
 ## Build
@@ -40,9 +40,9 @@ To upgrade a component, change its version and checksum build args together
 (`T3_VERSION`/`T3_SHA256` from the release's `SHA256SUMS`,
 `CLAUDE_CODE_VERSION`/`CLAUDE_CODE_INTEGRITY` from
 `npm view @anthropic-ai/claude-code-linux-x64@<v> dist.integrity`,
-`GH_VERSION`/`GH_SHA256` from the release's checksums file). Never move T3
-back to an older version on an existing volume; its database migrates forward
-only.
+`GH_VERSION`/`GH_SHA256` from the release's checksums file). Before you deploy a
+new T3, copy its database, and never move T3 back on the same one: see
+"Upgrading T3 Code" in [docs/agent-env.md](../docs/agent-env.md).
 
 CI: `.github/workflows/image-agent-env.yml` builds on pull requests and pushes
 `ghcr.io/<owner>/<repo>-agent-env:<sha>` and `:latest` on main.
@@ -82,6 +82,10 @@ Then pair with it as below, using `http://127.0.0.1:3773` as the address.
 | `CLAUDE_CODE_OAUTH_TOKEN` | unset | Claude Code credential (subscription token from `claude setup-token`). |
 | `AGENT_GITHUB_APP` | unset | `1` makes `git` (over HTTPS) and `gh` use GitHub App tokens from the gateway ([docs/github-app.md](../docs/github-app.md)). `cluster-main` only. |
 | `AGENT_GITHUB_OWNER` | unset | With `AGENT_GITHUB_APP=1`: `gh auth token` and `gh auth status` get a token for every repository of this owner, so that T3 Code's own GitHub features work for them. Needs an `owner/*` entry on the gateway. |
+| `AP_INBOX` | unset | `1` also runs `ap inbox run`, the runner of the Telegram inbox ([docs/inbox.md](../docs/inbox.md)). `cluster-untrusted` only. |
+| `AP_INBOX_CONCURRENCY` | `1` | Inbox jobs at once. Each needs a Claude Code process of over 200 MB and a waiting `t3` of about 150 MB. |
+| `AP_INBOX_PROVIDER`, `AP_INBOX_MODEL` | `claudeAgent`, `claude-sonnet-5-5` | T3 provider instance and model of new inbox threads. |
+| `AP_INBOX_ROUTER_MODEL` | `haiku` | Claude model that sorts a message into a conversation. |
 | `AP_GATEWAY_URL` | `http://gateway.agent-platform.svc.cluster.local:8080` | Gateway for `ap`. Leave unset in the cluster. |
 | `AP_SA_TOKEN_FILE` | `/var/run/secrets/agent-platform/token` | ServiceAccount token `ap` presents. Leave unset in the cluster. |
 | `AP_API_KEY` | unset | API key for `ap` outside the cluster (local testing). |
@@ -115,7 +119,10 @@ On every start:
    configured. Change it with `git config --global` in the pod; the change is
    kept on the volume. With `AGENT_GITHUB_APP=1`, also points git at
    `ap github credential` for `https://github.com`, again on every start.
-7. Runs `t3 serve --host $T3_HOST --port $T3_PORT --base-dir /data/t3
+7. With `AP_INBOX=1`, starts `ap inbox run` in the background and starts it
+   again 15 seconds after it exits. It waits for T3 by itself and cannot stop it.
+   Its log lines begin with `ap inbox:` and hold IDs, no message text.
+8. Runs `t3 serve --host $T3_HOST --port $T3_PORT --base-dir /data/t3
    --no-browser` in `/data/repos`, with its output passed through a filter
    that removes the startup pairing token, URL and QR code.
 
@@ -145,7 +152,7 @@ namespace `agents-main` or `agents-untrusted`.
 
 A paired device stays signed in while it is used at least once every 30 days.
 Pairing survives pod restarts. It does not survive losing `/data`, so after
-each weekly recreate of `cluster-untrusted`, remove the old entry on each
+each recreate of `cluster-untrusted`, remove the old entry on each
 device and pair again from step 1.
 
 To see or revoke devices:

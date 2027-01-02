@@ -44,14 +44,18 @@ func (s *Server) slugLock(slug string) func() { return s.pageLocks.lock("slug/" 
 func validSlug(v string) bool { return pageName.MatchString(v) && !reservedPageName(v) }
 
 // validSubdomain reports whether a slug can also be a host name: no trailing
-// hyphen, and not read as punycode.
+// hyphen, and no "--" in third place, which marks encoded names (xn--). Let's
+// Encrypt refuses those, and one refused name holds up a whole certificate.
 func validSubdomain(slug string) bool {
-	return validSlug(slug) && !strings.HasSuffix(slug, "-") && !strings.HasPrefix(slug, "xn--")
+	return validSlug(slug) && !strings.HasSuffix(slug, "-") && (len(slug) < 4 || slug[2:4] != "--")
 }
 
 type shareView struct {
 	store.Share
 	URL string `json:"url,omitempty"`
+	// Conversation is the inbox conversation it was made in, Person whose it is.
+	Conversation string `json:"conversation,omitempty"`
+	Person       string `json:"person,omitempty"`
 }
 
 func (s *Server) shareJSON(v store.Share) shareView {
@@ -59,17 +63,17 @@ func (s *Server) shareJSON(v store.Share) shareView {
 		if s.cfg.ShareWildcardDomain == "" { // turned off since: no host serves it
 			return shareView{Share: v}
 		}
-		return shareView{v, "https://" + v.Slug + "." + s.cfg.ShareWildcardDomain + "/"}
+		return shareView{Share: v, URL: "https://" + v.Slug + "." + s.cfg.ShareWildcardDomain + "/"}
 	}
 	base := strings.TrimRight(s.cfg.ShareBaseURL, "/") + "/"
 	if v.Slug != "" {
-		return shareView{v, base + v.Slug + "/"}
+		return shareView{Share: v, URL: base + v.Slug + "/"}
 	}
 	payload := v.ID + "." + strconv.FormatInt(v.ExpiresAt.Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(s.cfg.ShareKey))
 	mac.Write([]byte(payload))
 	token := payload + "." + hex.EncodeToString(mac.Sum(nil))
-	return shareView{v, base + token + "/"}
+	return shareView{Share: v, URL: base + token + "/"}
 }
 
 func (s *Server) sharingConfigured() bool {
@@ -139,7 +143,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if b && !validSubdomain(slug) {
-			writeError(w, 400, "invalid_request", "a subdomain slug must not end with - or start with xn--", "")
+			writeError(w, 400, "invalid_request", "a subdomain slug must not end with - or have -- as its third and fourth characters", "")
 			return
 		}
 		subdomain = b
@@ -152,6 +156,24 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		download = b
+	}
+	var user shareSubject
+	if q.Has("user") {
+		var ok bool
+		if user, ok = parseShareSubject(q.Get("user")); !ok {
+			writeError(w, 400, "invalid_request", "user must be telegram:<numeric id> or bluesky:did:plc:<id>", "")
+			return
+		}
+		// Permanent and named addresses of a user are only ever under their
+		// own subdomain, not on the share host.
+		if download {
+			writeError(w, 400, "invalid_request", "download is not available for a user's app or link", "")
+			return
+		}
+		if !subdomain && (slug != "" || days > maxUserLinkDays) {
+			writeError(w, 400, "invalid_request", fmt.Sprintf("a user gets either an app (slug, permanent=true and subdomain=true) or a link without a slug for at most %d days", maxUserLinkDays), "")
+			return
+		}
 	}
 	subcommand := name == "list" || name == "revoke"
 	flags := ""
@@ -170,9 +192,15 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if download {
 		flags += " --download"
 	}
+	if user.label != "" {
+		flags += " --user " + user.subject
+	}
 	cmd := "ap share " + name + flags
 	if subcommand {
 		cmd = "ap share" + flags + " -- " + name
+	}
+	if user.label != "" && s.handleUserShareRequest(w, r, name, slug, days, user) {
+		return
 	}
 	if !s.shareAdmin(w, r, cmd) || !s.sharingReady(w) {
 		return
@@ -181,10 +209,24 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "storage_unavailable", "subdomain shares are not configured on this gateway (AP_SHARE_WILDCARD_DOMAIN)", "")
 		return
 	}
-	v, err := s.createShare(context.WithoutCancel(r.Context()), shareRequest{Page: name, Days: days, Slug: slug, Permanent: permanent, Subdomain: subdomain, Download: download})
+	req := shareRequest{Page: name, Days: days, Slug: slug, Permanent: permanent, Subdomain: subdomain, Download: download}
+	var v store.Share
+	var err error
+	if user.label != "" {
+		q := store.ShareRequest{Label: user.label, Page: name, Days: days}
+		if subdomain {
+			q.Slug, q.Days = slug+"."+user.label, 0
+		}
+		v, err = s.createUserShare(context.WithoutCancel(r.Context()), q, shareRequest{})
+	} else {
+		v, err = s.createShare(context.WithoutCancel(r.Context()), req)
+	}
+	var refused shareRefusal
 	var se storageFailure
 	var taken slugInUse
 	switch {
+	case errors.As(err, &refused):
+		writeError(w, 409, "conflict", refused.Error(), "")
 	case errors.As(err, &se):
 		s.storageError(w, "share_put", err)
 	case errors.Is(err, errPageBusy):
@@ -217,7 +259,20 @@ type shareRequest struct {
 	Subdomain bool
 	// Download lets visitors fetch the whole page as a zip.
 	Download bool
+	// Generation, if set, is the only one that may be shared: what a user saw
+	// when they were asked.
+	Generation string
+	User       string // the label of the user a token link is for
+	// Conversation is set for a share made by the inbox identity Owner, who
+	// must own the page (else errNotPageOwner).
+	Conversation string
+	Owner        string
+	// Replace lets the slug move here from another page. Only for a user's
+	// app, whose slug is that user's alone.
+	Replace bool
 }
+
+var errNotPageOwner = errors.New("not the page's owner")
 
 // errPageBusy means something else, most likely a publish, still held the
 // page after shareLockWait.
@@ -231,7 +286,8 @@ const shareLockWait = 2 * time.Second
 
 // createShare links the page's current generation for req.Days, capped at
 // the page's expiry. It returns store.ErrNotFound for a missing or expired
-// page and errPageBusy while it is being published. The caller has checked that the owner asked for it.
+// page and errPageBusy while it is being published. The caller has checked that the owner asked for it,
+// or for the inbox that the page is named after its conversation.
 func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share, error) {
 	unlock, ok := s.pageLocks.tryLockFor(req.Page, shareLockWait)
 	if !ok {
@@ -245,6 +301,20 @@ func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share
 	if err != nil {
 		return store.Share{}, err
 	}
+	if req.Generation != "" && req.Generation != p.Generation {
+		return store.Share{}, shareRefusal(fmt.Sprintf("page %q changed after the request; ask again", req.Page))
+	}
+	if req.Conversation != "" {
+		if p.Owner != req.Owner {
+			return store.Share{}, errNotPageOwner
+		}
+		if req.Slug == "" {
+			// Checked again with the insert; here it saves the bucket write.
+			if err := s.st.InboxShareAllowed(ctx, req.Conversation, s.now()); err != nil {
+				return store.Share{}, err
+			}
+		}
+	}
 	var expires *time.Time
 	if !req.Permanent {
 		t := s.now().Add(time.Duration(req.Days) * 24 * time.Hour)
@@ -257,17 +327,21 @@ func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share
 	var id [16]byte
 	rand.Read(id[:])
 	v := store.Share{ID: hex.EncodeToString(id[:]), Page: req.Page, Generation: p.Generation, ExpiresAt: expires,
-		Slug: req.Slug, HoldsGeneration: req.Permanent, Subdomain: req.Subdomain, Download: req.Download}
+		Slug: req.Slug, HoldsGeneration: req.Permanent, Subdomain: req.Subdomain, Download: req.Download, User: req.User, ConversationID: req.Conversation}
 	data, _ := json.Marshal(v)
 	if req.Slug != "" {
-		return v, s.putSlugShare(ctx, v, data)
+		return v, s.putSlugShare(ctx, v, data, req.Replace)
 	}
 	// Publish before listing the ID: a concurrent revoke must never be
 	// followed by a late Put. No signed URL exists until both writes succeed.
 	if err := s.cfg.Pages.Put(ctx, shareKey(v.ID), bytes.NewReader(data), int64(len(data))); err != nil {
 		return v, storageFailure{err}
 	}
-	if err := s.st.AddShare(ctx, v); err != nil {
+	add := s.st.AddShare
+	if v.ConversationID != "" {
+		add = func(ctx context.Context, v store.Share) error { return s.st.AddInboxShare(ctx, v, s.now()) }
+	}
+	if err := add(ctx, v); err != nil {
 		if cleanup := s.cfg.Pages.Delete(ctx, shareKey(v.ID)); cleanup != nil {
 			s.log.Error("rollback share", "err", cleanup)
 		}
@@ -279,7 +353,7 @@ func (s *Server) createShare(ctx context.Context, req shareRequest) (store.Share
 // putSlugShare writes the row before the bucket record, the reverse of a
 // token share. Anyone can guess a slug URL, so a record must never outlive
 // its row; the slug lock keeps revocations and the sweep out meanwhile.
-func (s *Server) putSlugShare(ctx context.Context, v store.Share, data []byte) error {
+func (s *Server) putSlugShare(ctx context.Context, v store.Share, data []byte, replace bool) error {
 	unlock := s.slugLock(v.Slug)
 	defer unlock()
 	old, err := s.st.ShareBySlug(ctx, v.Slug)
@@ -288,8 +362,8 @@ func (s *Server) putSlugShare(ctx context.Context, v store.Share, data []byte) e
 		err = s.st.AddShare(ctx, v)
 	case err != nil:
 		return err
-	case old.Page == v.Page:
-		// Sharing the same page again replaces its link (a new expiry, or
+	case old.Page == v.Page || replace:
+		// Sharing the same page again (or another, with replace) replaces its link (a new expiry, or
 		// the generation published since). The rows swap at once, so the
 		// old link can be put back if the new record cannot be written.
 		err = s.st.ReplaceShare(ctx, old.ID, v)
@@ -360,11 +434,21 @@ func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 	// the owner sees it; viewers (the panel) get those records without it.
 	// A slug URL is public by design, so viewers get it too.
 	admin := identityFrom(r.Context()).IsAdmin()
+	names := map[string]string{}
+	if admin {
+		if names, err = s.st.ShareNames(r.Context()); err != nil {
+			s.internalError(w, "list share owners", err)
+			return
+		}
+	}
 	views := make([]shareView, len(shares))
 	for i, v := range shares {
 		views[i] = shareView{Share: v}
 		if s.sharingConfigured() && (admin || v.Slug != "") {
 			views[i] = s.shareJSON(v)
+		}
+		if admin {
+			views[i].Conversation, views[i].Person = v.ConversationID, names[v.ID]
 		}
 	}
 	writeJSON(w, 200, map[string]any{"shares": views})
@@ -439,6 +523,7 @@ func (s *Server) sweepShares(ctx context.Context) {
 			s.log.Error("sweep: delete share", "err", err)
 		}
 	}
+	s.revokeDeniedShares(ctx)
 	// Also catches slug shares made stale by a republish, page expiry or
 	// deletion, which change no share row.
 	s.writeSitemap(ctx)
@@ -460,7 +545,9 @@ func (s *Server) holdGenerations(ctx context.Context, p store.Page) ([]string, e
 		return nil, err
 	}
 	for _, v := range holding {
-		if v.ExpiresAt != nil || v.Generation == current || v.Slug == "" {
+		// A user's app stays on the version they approved: the page belongs to
+		// an identity they share with others, who could republish it.
+		if v.ExpiresAt != nil || v.Generation == current || v.Slug == "" || isUserSlug(v.Slug) {
 			continue
 		}
 		// Counted from the republish, also when the sweep finishes the
@@ -492,13 +579,17 @@ func (s *Server) expireHeldShare(ctx context.Context, v store.Share, exp time.Ti
 }
 
 // removeHoldingShares revokes the page's permanent shares when the page is
-// deleted on purpose; expiry alone leaves them serving.
-func (s *Server) removeHoldingShares(ctx context.Context, page string) error {
+// deleted on purpose; expiry alone leaves them serving. Users' shares go only
+// if the owner deletes the page: other users' agents could delete it too.
+func (s *Server) removeHoldingShares(ctx context.Context, page string, users bool) error {
 	holding, err := s.st.HoldingShares(ctx, page)
 	if err != nil {
 		return err
 	}
 	for _, v := range holding {
+		if isUserSlug(v.Slug) && !users {
+			continue
+		}
 		if err := s.removeShare(ctx, v); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
@@ -545,7 +636,7 @@ func (s *Server) sweepSlugRecords(ctx context.Context) {
 	// failed outright gets its record once storage is back.
 	slugs := map[string]bool{}
 	for _, o := range objs {
-		if slug, ok := strings.CutSuffix(strings.TrimPrefix(o.Key, "slugs/"), ".json"); ok && validSlug(slug) {
+		if slug, ok := strings.CutSuffix(strings.TrimPrefix(o.Key, "slugs/"), ".json"); ok && (validSlug(slug) || isUserSlug(slug)) {
 			slugs[slug] = true
 		}
 	}

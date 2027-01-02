@@ -15,7 +15,7 @@ import (
 
 const (
 	aliceDID    = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
-	bobDID      = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"
+	pdsBobDID      = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"
 	aliceHandle = "alice.pds.example.com"
 	aliceTG     = 777
 )
@@ -224,7 +224,7 @@ func TestPDSLinksDoNotOpenOwnerCommands(t *testing.T) {
 	if got := e.bot.all(); len(got) != n+1 || got[n].ChatID != tgOwner {
 		t.Fatal(got)
 	}
-	e.press(e.invite("me.pds.example.com", bobDID, tgOwner).str("link"), tgOwner, tgOwner, "private")
+	e.press(e.invite("me.pds.example.com", pdsBobDID, tgOwner).str("link"), tgOwner, tgOwner, "private")
 	if e.status("me.pds.example.com") != "active" {
 		t.Fatal(e.status("me.pds.example.com"))
 	}
@@ -239,7 +239,7 @@ func TestPDSLinkConflicts(t *testing.T) {
 	if r := e.invite("other.pds.example.com", aliceDID, 999); r.code != 409 {
 		t.Fatal("one DID, two handles:", r.raw)
 	}
-	if r := e.do("PUT", "/v1/pds/users/"+aliceHandle+"/did", e.adminKey, map[string]string{"did": bobDID}); r.code != 409 {
+	if r := e.do("PUT", "/v1/pds/users/"+aliceHandle+"/did", e.adminKey, map[string]string{"did": pdsBobDID}); r.code != 409 {
 		t.Fatal("DID replaced:", r.raw)
 	}
 	for _, b := range []map[string]any{
@@ -255,7 +255,7 @@ func TestPDSLinkConflicts(t *testing.T) {
 	}
 	// A pending link does not count as verified.
 	e.invite("bob.pds.example.com", "", 1)
-	if r := e.do("PUT", "/v1/pds/users/bob.pds.example.com/did", e.adminKey, map[string]string{"did": bobDID}); r.code != 409 {
+	if r := e.do("PUT", "/v1/pds/users/bob.pds.example.com/did", e.adminKey, map[string]string{"did": pdsBobDID}); r.code != 409 {
 		t.Fatal(r.raw)
 	}
 }
@@ -337,7 +337,7 @@ func TestPDSLoginThrottle(t *testing.T) {
 	if e.start(aliceDID, binding1).code != 429 || len(e.bot.codes) != pdsStartsPerHour {
 		t.Fatal("no hourly limit")
 	}
-	if e.start(bobDID, binding1).code != 200 {
+	if e.start(pdsBobDID, binding1).code != 200 {
 		t.Fatal("one account's limit hit another")
 	}
 	e.clock = e.clock.Add(time.Hour)
@@ -365,11 +365,11 @@ func TestPDSLoginsAreIndependent(t *testing.T) {
 func TestPDSLoginUnlinkedLooksTheSame(t *testing.T) {
 	e := newPDSEnv(t)
 	e.linkAlice()
-	a, b := e.start(aliceDID, binding1), e.start(bobDID, binding1)
+	a, b := e.start(aliceDID, binding1), e.start(pdsBobDID, binding1)
 	if a.code != b.code || len(a.str("challenge")) != len(b.str("challenge")) || len(a.body) != len(b.body) {
 		t.Fatal(a.raw, b.raw)
 	}
-	if len(e.bot.codes) != 1 || e.start(bobDID, binding1).code != 429 {
+	if len(e.bot.codes) != 1 || e.start(pdsBobDID, binding1).code != 429 {
 		t.Fatal("differs")
 	}
 }
