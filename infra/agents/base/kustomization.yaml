@@ -36,4 +36,4 @@ images:
   # image, so the node stores it (about 1.1 GB) once.
   - name: agent-env
     newName: ghcr.io/deep-in-apeirophobia/silkroad-agent-env
-    newTag: cc22e15d2e90fc08764c323f34de9a76169cb400
+    newTag: 3a9dff6627e116523265610ba178ea85a2dcb4d4
