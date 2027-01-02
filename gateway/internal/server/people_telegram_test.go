@@ -180,7 +180,7 @@ func TestAllowSomeoneIgnoredOrRemoved(t *testing.T) {
 	if e.status(sara) != store.PersonAllowed {
 		t.Fatal(e.status(sara))
 	}
-	e.pressed(e.pressed(e.say("/people"), "Remove Sara Smith (1001)"), "Remove")
+	e.pressed(e.pressed(e.say("/people"), "Remove (no name) (1001)"), "Remove")
 	if e.status(sara) != store.PersonDenied || e.list() != "" {
 		t.Fatal(e.status(sara), e.list())
 	}
@@ -216,13 +216,13 @@ func TestAllowBluesky(t *testing.T) {
 		t.Fatal(e.list())
 	}
 	// The owner's two accounts are one person.
-	e.say("/allow me")
+	e.say("/allow me Atrin")
 	e.say("/allow new.example.com me")
 	if e.list() != bob+"=555 telegram:555=555" || e.status(1003) != store.PersonDenied {
 		t.Fatal(e.list())
 	}
 	p := e.say("/people")
-	if strings.Count(p.Text, "555") != 1 || len(p.Buttons) != 2 || len(p.Buttons[1]) != 1 {
+	if !strings.Contains(p.Text, "Atrin (555), Bluesky new.example.com") || len(p.Buttons) != 2 || len(p.Buttons[1]) != 1 {
 		t.Fatal(p)
 	}
 

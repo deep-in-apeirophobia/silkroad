@@ -419,10 +419,12 @@ func (s *Server) telegramRemovePerson(ctx context.Context, p listedPerson, m *pr
 	// First, and whatever happens to their apps: an entry that cannot be removed
 	// would keep the inbox open for the others.
 	err := s.closeInbox(ctx, p.telegramID())
+	left := p.entries[0].Label // what Remove has to name if this fails
 	for _, u := range p.entries {
 		if err != nil {
 			break
 		}
+		left = u.Label
 		if _, err = s.removeShareUser(ctx, u.Label); errors.Is(err, store.ErrNotFound) {
 			err = nil
 		}
@@ -434,7 +436,7 @@ func (s *Server) telegramRemovePerson(ctx context.Context, p listedPerson, m *pr
 			Edit: m.MessageID,
 			Text: fmt.Sprintf("Could not remove %s completely: some of their apps or links may still be online. Press Remove again.", p.name),
 			Buttons: [][]provider.Button{{
-				{Text: "Remove", Data: string(btnPersonRemove) + p.entries[0].Label},
+				{Text: "Remove", Data: string(btnPersonRemove) + left},
 			}},
 		}
 	}
