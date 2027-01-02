@@ -82,8 +82,25 @@ requires `chat.type == "private"` and `chat.id == from.id`.
 
 - `ap user add telegram:<id> --name <name>` (or a Bluesky user with
   `--telegram <id>`), `ap user rm <user>` and `ap inbox users` are owner commands.
+- The owner can do the same in their own chat with the bot, before the person has
+  written to it:
+  - `/allow` opens Telegram's picker for the owner's chats and contacts, up to 10
+    people at once. The bot gets their IDs and names. The button works once, for
+    10 minutes.
+  - `/allow <Telegram ID> [name]`, or `/allow me`.
+  - `/allow <Bluesky handle or DID> [Telegram ID or me] [name]`. The gateway looks
+    the handle up once at `public.api.bsky.app` and stores the DID. Without a
+    Telegram account they cannot write to the bot; the answer offers a picker for
+    it. `/allow <own handle> me` puts the owner's two accounts together.
+  - `/people` lists everyone, with Remove buttons that ask first. Entries with the
+    same Telegram account are one person there and go together, while `ap user rm`
+    removes one entry.
+
+  A bot cannot write to someone who never pressed Start. They get the welcome only
+  if they did, and otherwise learn the same from `/start`.
 - When someone unknown sends `/start`, the owner gets their display name and
-  numeric ID with Allow and Ignore buttons. Allow does what `ap user add` does. Each person can trigger this once,
+  numeric ID with Allow and Ignore buttons. Allow does what `ap user add` does, and
+  `/allow` also works for someone ignored or removed. Each person can trigger this once,
   and at most 5 people a day in total. The sender gets one line saying the
   request was sent. Anything else from unknown people is dropped, unstored and
   unanswered.
@@ -102,7 +119,7 @@ lists the 10 latest open ones with buttons to switch, `/rename <name>` renames t
 pinned conversation or else the latest, `/apps` lists their apps and links with
 Remove buttons, `/help`. Commands for the owner, added to the current
 ones: `/inbox` lists people with their queued and running jobs, and has Pause
-and Resume buttons. While paused, messages are queued and not claimed.
+and Resume buttons; `/people` and `/allow` are under "People". While paused, messages are queued and not claimed.
 
 Version 1 is text only. A message without text gets "I can only read text for
 now". Edits are ignored.
