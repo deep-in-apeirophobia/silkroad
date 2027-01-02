@@ -76,6 +76,9 @@ each link was made under.
 The PDS requires a password and an email address. `create` sets a random
 password and shows it to nobody.
 
+The name also goes into the addresses of the person's apps ("Names" in
+`docs/pages-api.md`) and stays there for good, so choose it with them.
+
 Opening the link gives no other access to the bot. Who may write to an agent or
 have apps is a separate list (`docs/inbox.md`), and being on that list does not
 link an account here.

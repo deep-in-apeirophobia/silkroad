@@ -80,6 +80,26 @@ func (s *Store) ListPDSUsers(ctx context.Context) ([]PDSUser, error) {
 	return out, rows.Err()
 }
 
+// PDSHandles lists the handles of the accounts that telegramUser signs in to,
+// oldest first.
+func (s *Store) PDSHandles(ctx context.Context, telegramUser int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT handle FROM pds_users
+		WHERE telegram_user = ? AND did IS NOT NULL AND verified_at IS NOT NULL ORDER BY verified_at, handle`, telegramUser)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
 func nullString(v string) any {
 	if v == "" {
 		return nil

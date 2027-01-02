@@ -47,6 +47,10 @@ type Config struct {
 	// ShareWildcardDomain is the parent of subdomain shares,
 	// https://<slug>.<ShareWildcardDomain>/. Empty: they cannot be created.
 	ShareWildcardDomain string
+	// PDSHandleDomain is the domain of the PDS's own handles. Users with an
+	// account there get apps at <app>.<name>.<ShareWildcardDomain>, for the
+	// handle <name>.<PDSHandleDomain>. Empty: no one new gets a name.
+	PDSHandleDomain string
 	// ShareRequesters are the identities whose agents may ask a user to
 	// approve a share at <app>.<user>.<ShareWildcardDomain>.
 	ShareRequesters []string

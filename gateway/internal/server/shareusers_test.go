@@ -549,3 +549,84 @@ func TestUserLink(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// link gives telegramUser the verified PDS account handle.
+func (e *userEnv) link(handle string, telegramUser int64) {
+	e.t.Helper()
+	now, exp := e.srv.now(), e.srv.now().Add(time.Hour)
+	u := store.PDSUser{Handle: handle, DID: "did:plc:" + handle, TelegramUser: telegramUser, LinkHash: handle, LinkExpires: &exp, CreatedAt: now}
+	if err := e.srv.st.PutPendingPDSUser(e.t.Context(), u); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.srv.st.VerifyPDSUser(e.t.Context(), handle, telegramUser, now); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestUserShareName(t *testing.T) {
+	e := newUserEnv(t)
+	e.srv.cfg.PDSHandleDomain = "pds.example.com"
+	publish := func(page, app, url string) {
+		t.Helper()
+		approve, _ := e.request(page, app) // checks that the question shows the same address
+		if r, _ := e.tap(alice, approve); !strings.Contains(r.Text, url) {
+			t.Fatal(r)
+		}
+	}
+	publish("site", "old", "https://old.1234567.apps.example.com/")
+
+	// Not hers: no account on this PDS, someone else's, and names that look like
+	// another user's label or that a certificate cannot have.
+	e.link("alice.example.net", alice)
+	e.link("carol.pds.example.com", 999)
+	e.link("7654321.pds.example.com", alice)
+	e.link(bobDID+".pds.example.com", alice)
+	e.link("xn--a.pds.example.com", alice)
+	publish("site", "test", "https://test.1234567.apps.example.com/")
+	if msg := e.tg.messages(); !strings.Contains(msg[len(msg)-1].Body, "contains your user id") {
+		t.Fatal(msg[len(msg)-1].Body)
+	}
+
+	e.link("alice.pds.example.com", alice)
+	e.cert.names = nil
+	publish("site", "test", "https://test.alice.apps.example.com/")
+	if msg := e.tg.messages(); strings.Contains(msg[len(msg)-1].Body, "user id") || strings.Contains(msg[len(msg)-1].Body, "1234567") {
+		t.Fatal(msg[len(msg)-1].Body)
+	}
+	// The record is where it was, so the old address still works, and the app
+	// from before is on the certificate under the name as well.
+	if b, ok := e.fake.Object("pages", nameKey("alice")); !ok || !strings.Contains(string(b), `"user":"1234567"`) || !e.live(aliceApp) {
+		t.Fatal(string(b))
+	}
+	for _, app := range []string{"old", "test"} {
+		if !slices.Contains(e.cert.names, app+".alice.apps.example.com") {
+			t.Fatal(e.cert.names)
+		}
+	}
+	e.srv.handleTelegramUpdate(t.Context(), e.bot, tgMessage("/apps", alice, alice, "private", e.clock))
+	r := e.bot.all()[len(e.bot.all())-1]
+	if !strings.Contains(r.Text, "https://old.alice.apps.example.com/") || strings.Contains(r.Text, "1234567") {
+		t.Fatal(r.Text)
+	}
+
+	// The name stays hers when she loses the handle, and when she is removed.
+	ctx := t.Context()
+	if err := e.srv.st.DeletePDSUser(ctx, "alice.pds.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	publish("site", "test", "https://test.alice.apps.example.com/")
+	if r := e.do("DELETE", "/v1/share-users/telegram:1234567", e.adminKey, nil); r.code != 204 {
+		t.Fatal(r.raw)
+	}
+	if e.live(aliceApp) {
+		t.Fatal("still public")
+	}
+	e.link("alice.pds.example.com", 888)
+	name, err := e.srv.appNameFor(ctx, store.ShareUser{Label: "888", TelegramID: 888})
+	if err != nil || name != "" {
+		t.Fatal(name, err)
+	}
+	if name, err = e.srv.appNameFor(ctx, store.ShareUser{Label: "999", TelegramID: 999}); err != nil || name != "carol" {
+		t.Fatal(name, err)
+	}
+}

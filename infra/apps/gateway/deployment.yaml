@@ -57,8 +57,12 @@ spec:
             # "Subdomain shares", lists the other places that name the domain.
             - name: AP_SHARE_WILDCARD_DOMAIN
               value: tinyapps.atrin.dev
+            # Users with an account <name>.<this> on the PDS get apps at
+            # <app>.<name>.<the domain above>, others at their user id.
+            - name: AP_PDS_HANDLE_DOMAIN
+              value: pds.atrin.dev
             # Agents of these identities may ask a user registered with
-            # `ap user add` to approve <app>.<user id>.<the domain above>
+            # `ap user add` to approve <app>.<user>.<the domain above>
             # (infra/README.md, "Users' apps").
             - name: AP_SHARE_USER_IDENTITIES
               value: sa:agents-untrusted:agent

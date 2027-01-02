@@ -26,6 +26,8 @@ type current struct {
 	Subdomain bool `json:"subdomain"`
 	// Download (share records only): visitors may fetch the page as a zip.
 	Download bool `json:"download"`
+	// User (people/<name>.json only) is the user label that the name is for.
+	User string `json:"user"`
 
 	key string // the object this was read from
 }

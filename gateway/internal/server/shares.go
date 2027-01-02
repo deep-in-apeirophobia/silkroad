@@ -63,7 +63,7 @@ func (s *Server) shareJSON(v store.Share) shareView {
 		if s.cfg.ShareWildcardDomain == "" { // turned off since: no host serves it
 			return shareView{Share: v}
 		}
-		return shareView{Share: v, URL: "https://" + v.Slug + "." + s.cfg.ShareWildcardDomain + "/"}
+		return shareView{Share: v, URL: "https://" + s.slugHost(v.Slug) + "/"}
 	}
 	base := strings.TrimRight(s.cfg.ShareBaseURL, "/") + "/"
 	if v.Slug != "" {

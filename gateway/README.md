@@ -85,6 +85,7 @@ rotate it, change the env var and restart. Keys created through
 | `AP_TELEGRAM_COMMANDS` | `on` | `off` stops polling the bot for commands (needed if anything else reads its updates) |
 | `AP_TELEGRAM_API_URL` | Telegram's | a fake or local Bot API server for tests; must be a loopback IP address, since the token goes there |
 | `AP_PDS_LOGIN_IDENTITY` | none | the PDS's identity, e.g. `sa:atproto:pds`; enables Telegram sign-in codes for the PDS (`docs/pds-login.md`) and needs the bot to answer commands |
+| `AP_PDS_HANDLE_DOMAIN` | none | domain of the PDS's own handles, e.g. `pds.example.com`; people with an account there get apps at `<app>.<name>.<AP_SHARE_WILDCARD_DOMAIN>` ("Names" in `docs/pages-api.md`) |
 | `AP_INBOX_IDENTITY` | none | identity that answers the Telegram inbox, e.g. `sa:agents-untrusted:agent`; enables the inbox and needs bot commands |
 | `AP_EMAIL_PROVIDER` | `postmark` | `postmark` or `smtp` |
 | `AP_EMAIL_TOKEN` | none | Postmark server token, or the SMTP password; enables the `email` channel |

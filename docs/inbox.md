@@ -303,7 +303,8 @@ ap share <conversation-id>-<slug> --conversation <conversation-id> --app <app>
 
 The second line prints a public link, valid for 7 days (`--ttl-days 1..7`). The
 third puts the page at the person's own address,
-`https://<app>.<user id>.<AP_SHARE_WILDCARD_DOMAIN>/`, until they remove it. The
+`https://<app>.<user>.<AP_SHARE_WILDCARD_DOMAIN>/`, until they remove it. `<user>`
+is their name on the PDS, or their user id if they have no account there. The
 agent puts the address in its reply.
 
 `POST /v1/inbox/conversations/{id}/shares` with `{"page", "ttl_days"}` or

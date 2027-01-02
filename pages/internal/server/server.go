@@ -101,7 +101,7 @@ func New(cfg Config) *Server {
 		s.wildcard = cfg.WildcardDomains
 		lookups := m.Counter("ap_pages_share_lookups_total", "Share record cache lookups.", "result")
 		s.shares = &currentCache{
-			key:        func(key string) string { return key }, // shares/<id>.json or slugs/<slug>.json
+			key:        func(key string) string { return key }, // shares/<id>.json, slugs/<slug>.json or people/<name>.json
 			store:      countingStore{s},
 			ttl:        cfg.CacheTTL,
 			maxEntries: cfg.MaxCacheEntries,

@@ -124,7 +124,7 @@ func TestUserShare(t *testing.T) {
 		h.expectBody("https://"+host+".shares.example.com/", 404, "404 not found\n")
 	}
 	for _, k := range h.store.requested() {
-		if strings.Contains(k, "alice") || strings.Contains(k, "a.b") {
+		if strings.Contains(k, "test.alice") || strings.Contains(k, "a.b") {
 			t.Fatal("looked up", k)
 		}
 	}
@@ -132,6 +132,32 @@ func TestUserShare(t *testing.T) {
 	h.store.del("slugs/test.123456")
 	h.clock.advance(5 * time.Second)
 	if w := h.workerRequest("https://test.123456.shares.example.com/sw.js"); w.Body.String() != retiredWorker {
+		t.Fatal(w.Code, w.Body)
+	}
+}
+
+func TestUserShareByName(t *testing.T) {
+	h := subdomainHarness(t)
+	h.store.put("slugs/test.123456.json", appRecord)
+	h.store.put("people/alice.json", `{"user":"123456","generation":"1"}`)
+	h.store.put("people/mallory.json", `{"user":"../x","generation":"1"}`)
+	h.store.put("people/ewvi7nxzyoun6zhxrhs64oiz.json", `{"user":"123456","generation":"1"}`)
+	h.expectBody("https://test.alice.shares.example.com/", 200, "report")
+	h.expectBody("https://test.123456.shares.example.com/", 200, "report") // still
+	for _, host := range []string{"alice", "other.alice", "test.bob", "test.mallory", "test.ali--", "a.test.alice",
+		"test.ewvi7nxzyoun6zhxrhs64oiz"} { // looks like a label, so it is one
+		h.expectBody("https://"+host+".shares.example.com/", 404, "404 not found\n")
+	}
+	h.expectBody("https://share.example.com/test.alice/", 404, "404 not found\n")
+	// An outage of the name's record is not a revocation either.
+	h.clock.advance(5 * time.Second)
+	h.store.fail = errors.New("offline")
+	if w := h.workerRequest("https://test.alice.shares.example.com/sw.js"); w.Code != 404 {
+		t.Fatal(w.Code)
+	}
+	h.store.fail = nil
+	h.store.del("slugs/test.123456")
+	if w := h.workerRequest("https://test.alice.shares.example.com/sw.js"); w.Body.String() != retiredWorker {
 		t.Fatal(w.Code, w.Body)
 	}
 }

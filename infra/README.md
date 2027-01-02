@@ -1058,9 +1058,10 @@ route, as in `apps/pages/public-ingress.yaml`.
 
 People on your list can write to agents through the Telegram bot ("Telegram
 inbox" below) and publish through `cluster-untrusted`: each app at its own
-host `https://<app>.<user id>.tinyapps.atrin.dev/`, and links on
+host `https://<app>.<user>.tinyapps.atrin.dev/`, and links on
 `share.atrin.dev` for at most 7 days (`docs/pages-api.md`, "Users' shares").
-They only need Telegram, not the tailnet or T3. To let someone in:
+They only need Telegram, not the tailnet or T3. `<user>` is their Telegram id, or
+`alice` for someone with an account `alice.pds.atrin.dev`. To let someone in:
 
 - They send `/start` to the bot, and you press Allow. Or
 - you send the bot `/allow` and pick them, or `/allow <Telegram ID or Bluesky

@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -55,6 +57,7 @@ var (
 	// The DID, not the handle: a handle can pass to someone else.
 	blueskySubject = regexp.MustCompile(`^bluesky:did:plc:([a-z2-7]{24})$`)
 	userLabel      = regexp.MustCompile(`^([1-9][0-9]{0,18}|[a-z2-7]{24})$`)
+	appName        = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
 func parseShareSubject(v string) (shareSubject, bool) {
@@ -73,6 +76,18 @@ func parseShareSubject(v string) (shareSubject, bool) {
 func isUserSlug(slug string) bool {
 	app, label, ok := strings.Cut(slug, ".")
 	return ok && validSubdomain(app) && userLabel.MatchString(label)
+}
+
+// validAppName reports whether name can stand in for a user label in an
+// address. One that looks like a label could be somebody else's.
+func validAppName(name string) bool {
+	return appName.MatchString(name) && validSubdomain(name) && !userLabel.MatchString(name)
+}
+
+// isUserHost is isUserSlug for the address, which may have a name in it.
+func isUserHost(host string) bool {
+	app, name, ok := strings.Cut(host, ".")
+	return isUserSlug(host) || (ok && validSubdomain(app) && validAppName(name))
 }
 
 // shareRefusal is a reason, fit for the user, why a share was not made.
@@ -358,7 +373,7 @@ func (s *Server) handleUserShareRequest(w http.ResponseWriter, r *http.Request, 
 	}
 	out := map[string]any{"status": "approval_required", "user": u.subject, "expires_at": rfc3339(req.CreatedAt.Add(shareRequestTTL))}
 	if q.Slug != "" { // a link has no address before it exists
-		out["url"] = s.hostURL(q.Slug)
+		out["url"] = s.askedURL(ctx, q.Slug, user)
 	}
 	writeJSON(w, http.StatusAccepted, out)
 	return true
@@ -385,8 +400,13 @@ func (s *Server) askUser(w http.ResponseWriter, r *http.Request, q store.ShareRe
 	}
 	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
 	defer cancel()
+	url := s.askedURL(ctx, q.Slug, user)
+	contains := ""
+	if strings.Contains(url, "."+q.Label+".") {
+		contains = ", and the address contains your user id"
+	}
 	what := fmt.Sprintf("An agent asks to publish an app in your name.\n\nPublic address: %s\n"+
-		"Anyone on the internet could open it, and the address contains your user id. It stays until you remove it.", s.hostURL(q.Slug))
+		"Anyone on the internet could open it%s. It stays until you remove it.", url, contains)
 	if q.Slug == "" {
 		what = fmt.Sprintf("An agent asks to make a public link for you.\n\nAnyone with the link could open the page, for %d days at most.", q.Days)
 	}
@@ -411,8 +431,77 @@ func (s *Server) askUser(w http.ResponseWriter, r *http.Request, q store.ShareRe
 	return q, true
 }
 
-func (s *Server) hostURL(slug string) string {
+// slugHost is the host of a subdomain share. Everything else knows a user's app
+// by its slug, <app>.<user label>; only the address has their name, if they
+// have one. The pages server finds the label in nameKey.
+func (s *Server) slugHost(slug string) string {
+	if app, label, ok := strings.Cut(slug, "."); ok {
+		name, err := s.st.AppName(context.Background(), label)
+		if err != nil {
+			s.log.Error("get a user's app name", "err", err)
+		} else if name != "" {
+			slug = app + "." + name
+		}
+	}
+	return slug + "." + s.cfg.ShareWildcardDomain
+}
+
+func nameKey(name string) string { return "people/" + name + ".json" }
+
+// appNameFor returns the name of user in addresses, or the one they get with
+// their next app: the first part of their handle on the PDS. "" if none.
+func (s *Server) appNameFor(ctx context.Context, user store.ShareUser) (name string, err error) {
+	if name, err = s.st.AppName(ctx, user.Label); err != nil || name != "" {
+		return name, err
+	}
+	if s.cfg.PDSHandleDomain == "" || user.TelegramID == 0 {
+		return "", nil
+	}
+	handles, err := s.st.PDSHandles(ctx, user.TelegramID)
+	if err != nil {
+		return "", err
+	}
+	for _, h := range handles {
+		name, ok := strings.CutSuffix(h, "."+s.cfg.PDSHandleDomain)
+		if !ok || !validAppName(name) {
+			continue
+		}
+		if label, err := s.st.AppNameLabel(ctx, name); err != nil {
+			return "", err
+		} else if label == "" {
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
+// askedURL is the address an app gets if user approves it.
+func (s *Server) askedURL(ctx context.Context, slug string, user store.ShareUser) string {
+	name, err := s.appNameFor(ctx, user)
+	if app, _, _ := strings.Cut(slug, "."); err == nil && name != "" {
+		slug = app + "." + name
+	}
 	return "https://" + slug + "." + s.cfg.ShareWildcardDomain + "/"
+}
+
+// giveAppName makes user's apps reachable at their name, including those from
+// before they had one. The caller holds shareUserMu.
+func (s *Server) giveAppName(ctx context.Context, user store.ShareUser) error {
+	name, err := s.appNameFor(ctx, user)
+	if err != nil || name == "" {
+		return err
+	}
+	// The record first: no address is shown before it works. Also when they
+	// have the name already, in case the record was lost. The pages server
+	// takes no record without a generation.
+	data, _ := json.Marshal(map[string]string{"user": user.Label, "generation": "1"})
+	if err := s.cfg.Pages.Put(ctx, nameKey(name), bytes.NewReader(data), int64(len(data))); err != nil {
+		return storageFailure{err}
+	}
+	if err := s.st.AddAppName(ctx, name, user.Label); err != nil && !errors.Is(err, store.ErrExists) {
+		return err
+	}
+	return nil
 }
 
 // createUserShare makes the app or link q asks for. q.Generation, if set, is
@@ -465,6 +554,9 @@ func (s *Server) createUserShare(ctx context.Context, q store.ShareRequest, inbo
 	if apps >= maxUserShares {
 		return store.Share{}, shareRefusal(fmt.Sprintf("a user can have %d apps; remove one first", maxUserShares))
 	}
+	if err := s.giveAppName(ctx, user); err != nil {
+		return store.Share{}, err
+	}
 	if err := s.ensureCertName(ctx, q.Slug); err != nil {
 		return store.Share{}, err
 	}
@@ -486,7 +578,7 @@ func (s *Server) ensureCertName(ctx context.Context, slug string) error {
 		s.mKubeErrors.Inc("get_certificate")
 		return fmt.Errorf("read the users' certificate: %w", err)
 	}
-	host := slug + "." + s.cfg.ShareWildcardDomain
+	host := s.slugHost(slug)
 	if slices.Contains(names, host) {
 		return nil
 	}
@@ -509,7 +601,7 @@ func (s *Server) ensureCertName(ctx context.Context, slug string) error {
 	needed := []string{host}
 	for _, v := range live {
 		if isUserSlug(v.Slug) && v.Slug != slug {
-			needed = append(needed, v.Slug+"."+s.cfg.ShareWildcardDomain)
+			needed = append(needed, s.slugHost(v.Slug))
 		}
 	}
 	// Every live name, so that this also repairs a certificate that was
@@ -525,8 +617,8 @@ func (s *Server) ensureCertName(ctx context.Context, slug string) error {
 	want := add(slices.Clone(names))
 	if len(want) > maxCertNames {
 		want = add(slices.DeleteFunc(names, func(n string) bool {
-			slug, ok := strings.CutSuffix(n, "."+s.cfg.ShareWildcardDomain)
-			return ok && isUserSlug(slug)
+			h, ok := strings.CutSuffix(n, "."+s.cfg.ShareWildcardDomain)
+			return ok && isUserHost(h)
 		}))
 	}
 	if len(want) > maxCertNames {

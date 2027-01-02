@@ -6,7 +6,7 @@
 #
 # Let's Encrypt allows 100 names here and 50 new certificates a week for all of
 # atrin.dev; every added name is a new certificate, and the gateway stops at 20
-# a week. The names, and so the user ids, are public in certificate
+# a week. The names, with user ids or PDS names in them, are public in certificate
 # transparency logs.
 #
 # Who may change it: apps/pages/public-user-cert.yaml.
