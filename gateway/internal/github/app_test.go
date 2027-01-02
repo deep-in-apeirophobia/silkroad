@@ -79,7 +79,7 @@ func TestAppRepoToken(t *testing.T) {
 	}
 	want := map[string]any{
 		"repositories": []any{"repo"},
-		"permissions":  map[string]any{"actions": "read", "checks": "read", "contents": "write", "issues": "write", "pull_requests": "write"},
+		"permissions":  map[string]any{"actions": "read", "checks": "read", "contents": "write", "issues": "write", "pull_requests": "write", "workflows": "write"},
 	}
 	if !reflect.DeepEqual(body, want) {
 		t.Errorf("request body %v", body)
