@@ -139,14 +139,16 @@ func (c *cmd) pdsUserLink(args []string) error {
 		return err
 	}
 	if exists {
-		// A PDS resolves handles hosted elsewhere too.
-		exists, err = pds.hosts(did)
+		// A PDS resolves handles hosted elsewhere too, and for those takes the
+		// word of whoever runs the handle's domain. Only the account can say
+		// that the handle is its own.
+		exists, err = pds.owns(did, handle)
 		if err != nil {
 			return err
 		}
 	}
 	if !exists {
-		return localf("%s has no account on %s", handle, pds.base)
+		return localf("%s is not the handle of an account on %s", handle, pds.base)
 	}
 	u, err := c.linkTelegram(cl, map[string]any{"handle": handle, "did": did, "telegram_user_id": *telegram}, *timeout)
 	if err != nil {
@@ -160,18 +162,14 @@ func (c *cmd) pdsUserUnlink(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := exactArgs("pds user unlink", pos, "handle"); err != nil {
-		return err
-	}
-	pds, err := c.pds()
-	if err != nil {
-		return err
-	}
-	handle, err := pds.fullHandle(pos[0])
-	if err != nil {
+	if err := exactArgs("pds user unlink", pos, "handle or DID"); err != nil {
 		return err
 	}
 	cl, err := c.client()
+	if err != nil {
+		return err
+	}
+	handle, err := c.linkedAs(cl, pos[0])
 	if err != nil {
 		return err
 	}
@@ -186,6 +184,51 @@ func (c *cmd) pdsUserUnlink(args []string) error {
 	fmt.Fprintf(c.stdout, "unlinked %s\n", handle)
 	fmt.Fprintln(c.stderr, "Sessions that are already signed in stay signed in.")
 	return nil
+}
+
+// linkedAs returns the handle under which the gateway keeps the account that
+// who, a handle or DID, names now. Handles change, and can pass to someone else.
+func (c *cmd) linkedAs(cl *Client, who string) (string, error) {
+	data, err := cl.Do(http.MethodGet, "/v1/pds/users", nil)
+	if err != nil {
+		return "", err
+	}
+	var users []pdsUser
+	if err := decodeList(data, "users", &users); err != nil {
+		return "", err
+	}
+	did := ""
+	if strings.HasPrefix(who, "did:") {
+		did = who
+	} else {
+		pds, err := c.pds()
+		if err != nil {
+			return "", err
+		}
+		if who, err = pds.fullHandle(who); err != nil {
+			return "", fmt.Errorf("%w; try the full handle or the DID from: ap pds user list", err)
+		}
+		// Without the PDS, go by the handle it was linked as: a link may have
+		// to end now.
+		if did, _, err = pds.resolve(who); err != nil {
+			fmt.Fprintf(c.stderr, "Could not ask the PDS whose handle %s is now (%v).\n", who, err)
+		}
+	}
+	for _, u := range users {
+		if did != "" && u.DID == did {
+			return u.Handle, nil
+		}
+	}
+	for _, u := range users {
+		if u.Handle != who {
+			continue
+		}
+		if did != "" && u.DID != "" {
+			return "", localf("%s is now the handle of %s, which is not linked. The link made under that name is for %s; to end it: ap pds user unlink %s", who, did, u.DID, u.DID)
+		}
+		return u.Handle, nil
+	}
+	return "", localf("%s is not linked to a Telegram user; see: ap pds user list", who)
 }
 
 func (c *cmd) pdsUserList(args []string) error {
@@ -406,14 +449,20 @@ func (p *pdsClient) resolve(handle string) (did string, exists bool, err error) 
 	return out.DID, err == nil, err
 }
 
-// hosts reports whether the account's repository is on this PDS.
-func (p *pdsClient) hosts(did string) (bool, error) {
-	err := p.call(context.Background(), http.MethodGet, "com.atproto.sync.getLatestCommit?did="+url.QueryEscape(did), nil, "", nil)
+// owns reports whether did is an account on this PDS whose handle is handle.
+// The PDS answers this call only for its own accounts, and compares the handle
+// with the account's DID document.
+func (p *pdsClient) owns(did, handle string) (bool, error) {
+	var out struct {
+		Handle  string `json:"handle"`
+		Correct bool   `json:"handleIsCorrect"`
+	}
+	err := p.call(context.Background(), http.MethodGet, "com.atproto.repo.describeRepo?repo="+url.QueryEscape(did), nil, "", &out)
 	var pe *pdsError
 	if errors.As(err, &pe) && (pe.status == http.StatusBadRequest || pe.status == http.StatusNotFound) {
 		return false, nil
 	}
-	return err == nil, err
+	return err == nil && out.Correct && strings.EqualFold(out.Handle, handle), err
 }
 
 // createAccount makes the account with a one-use invite. The PDS insists on

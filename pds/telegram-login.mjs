@@ -91,7 +91,18 @@ function install(pds, { gateway, tokenFile }) {
   })
   app.post(`${API}start`, api(start))
   app.post(`${API}verify`, api(verify))
-  app.use(pds.app)
+  const stock = pds.app
+  app.use(stock)
+  // The PDS's XRPC server patches listen on its own app to also take the
+  // WebSockets of com.atproto.sync.subscribeRepos, through which the network
+  // gets every post. So that app must open the port; this one only answers the
+  // ordinary requests.
+  app.listen = (...args) => {
+    const server = stock.listen(...args)
+    server.removeAllListeners('request')
+    server.on('request', app)
+    return server
+  }
   pds.app = app
 
   // showPage answers with the Telegram form if this navigation would
@@ -393,6 +404,7 @@ function sendPage(res, data) {
   :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   [role=alert] { color: var(--bad); margin: .75rem 0 0; }
   [role=alert]:empty { display: none; }
+  .note { margin: 1rem 0 0; font-size: .875rem; }
   footer { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); text-align: center; }
   a { color: var(--accent); }
   [hidden] { display: none; }
@@ -412,6 +424,7 @@ function sendPage(res, data) {
     <button>Sign in</button>
     <button type="button" class="plain" id="again">Start over</button>
   </form>
+  <p class="note">This browser then stays signed in for 7 days. On a shared computer, use a private window.</p>
   <p role="alert" id="error"></p>
   <footer><a id="password" href="#">Use a password instead</a></footer>
 </main>

@@ -16,6 +16,10 @@ Status: built and tested locally. Nothing is deployed.
 5. The PDS records a normal device session. Its own consent page and token
    endpoint do the rest.
 
+The module must also leave `com.atproto.sync.subscribeRepos` alone, the
+WebSocket through which Bluesky gets every post. Nothing on the sign-in page
+shows it when that breaks, so the end-to-end test opens it.
+
 A browser that is signed in is not asked again for 7 days (the PDS's own
 limit), so a second app in the same browser goes straight to consent. An app
 that sends `prompt=login` gets a new code each time.
@@ -64,11 +68,17 @@ public record. If someone else opens it, the bot refuses and tells them their
 own numeric ID, which is also a way for a person to find it. The link works
 once, for 24 hours. If `create` stops halfway, run it again.
 
+`link` only takes the handle that the account itself has: anyone can point a
+domain of theirs at someone else's account. `unlink` also takes a DID, and finds
+an account whose handle has changed since. `ap pds user list` shows the handle
+each link was made under.
+
 The PDS requires a password and an email address. `create` sets a random
 password and shows it to nobody.
 
-This link is the only thing the bot accepts from anyone but the owner. Linked
-people get no reply to `/share` or any other command.
+Opening the link gives no other access to the bot. Who may write to an agent or
+have apps is a separate list (`docs/inbox.md`), and being on that list does not
+link an account here.
 
 ## Protections
 
@@ -183,10 +193,22 @@ Each step can be undone on its own.
    The PDS restarts once. It gets our image, a ServiceAccount, a gateway token
    and network rules to the gateway and to mail servers.
 6. On `pds.atrin.dev`, sign in to a real app with a code, on a computer and on
-   an iPhone. Check that an existing session still works.
+   an iPhone. Check that an existing session still works, and that the network
+   can still follow the PDS. This must print `101`:
+
+   ```sh
+   curl -sN -m 5 --http1.1 -o /dev/null -w '%{http_code}\n' -H 'Connection: Upgrade' \
+     -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: c2lsa3JvYWQtdGVzdC0wMQ==' \
+     https://pds.atrin.dev/xrpc/com.atproto.sync.subscribeRepos
+   ```
 7. Create the first passwordless account.
 
-To go back, remove the line from step 5. Sessions stay valid, and password
+Do not undo step 1 by reverting it. Flux would stop managing the PDS and the
+knot, and leave them running (`deletionPolicy` in
+`infra/clusters/main/atproto.yaml`). Taking a single file out of
+`infra/atproto/kustomization.yaml` does delete what is in it, except volumes.
+
+To go back from the sign-in, remove the line from step 5. Sessions stay valid, and password
 accounts get their form back. Passwordless accounts then need the module back,
 or a password set by the owner, for their next sign-in.
 

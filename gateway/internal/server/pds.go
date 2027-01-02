@@ -196,7 +196,12 @@ func (s *Server) handleCreatePDSUser(w http.ResponseWriter, r *http.Request) {
 		LinkHash: sha256Hex(token), LinkExpires: &expires, CreatedAt: now}
 	err = s.st.PutPendingPDSUser(ctx, u)
 	if errors.Is(err, store.ErrExists) {
-		writeError(w, http.StatusConflict, "conflict", "that handle or DID is already linked to a Telegram user", "")
+		name := req.Handle
+		if old, err := s.st.PDSUserByDID(ctx, req.DID); err == nil {
+			name = old.Handle // the account had another handle then
+		}
+		writeError(w, http.StatusConflict, "conflict",
+			fmt.Sprintf("that account is already linked to a Telegram user, as %s; run `ap pds user unlink` first", name), "")
 		return
 	}
 	if err != nil {
@@ -324,6 +329,7 @@ type pdsLogins struct {
 
 type pdsChallenge struct {
 	did      string // empty: the account is not linked, and no code matches
+	telegram int64  // whom the code was for
 	binding  string
 	codeHash [sha256.Size]byte
 	expires  time.Time
@@ -389,25 +395,25 @@ func (l *pdsLogins) sent(id string, msg pdsMessage) bool {
 
 // check spends one attempt. The challenge is gone after a match or the last
 // attempt; over is its message to delete then.
-func (l *pdsLogins) check(id, binding, code string, now time.Time) (did string, over []pdsMessage) {
+func (l *pdsLogins) check(id, binding, code string, now time.Time) (did string, telegram int64, over []pdsMessage) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	c, ok := l.open[id]
 	if !ok || !now.Before(c.expires) {
-		return "", nil // the sweep deletes the message
+		return "", 0, nil // the sweep deletes the message
 	}
 	c.attempts++
 	got := pdsCodeHash(id, code)
 	match := subtle.ConstantTimeCompare(got[:], c.codeHash[:]) &
 		subtle.ConstantTimeCompare([]byte(binding), []byte(c.binding))
 	if match == 1 {
-		did = c.did
+		did, telegram = c.did, c.telegram
 	}
 	if did != "" || c.attempts >= pdsMaxAttempts {
 		delete(l.open, id)
 		over = []pdsMessage{c.msg}
 	}
-	return did, over
+	return did, telegram, over
 }
 
 func (l *pdsLogins) drop(gone func(*pdsChallenge) bool) (over []pdsMessage) {
@@ -492,7 +498,7 @@ func (s *Server) handlePDSLoginStart(w http.ResponseWriter, r *http.Request) {
 	id := hex.EncodeToString(raw)
 	c := &pdsChallenge{binding: req.Binding, codeHash: pdsCodeHash(id, code), expires: now.Add(pdsCodeTTL)}
 	if u.Active() {
-		c.did = u.DID
+		c.did, c.telegram = u.DID, u.TelegramUser
 	}
 	if !s.pdsLogins.add(id, c) {
 		s.log.Error("pds login: too many sign-ins in progress")
@@ -547,8 +553,19 @@ func (s *Server) handlePDSLoginVerify(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	did, over := s.pdsLogins.check(req.Challenge, req.Binding, req.Code, s.now())
+	did, telegram, over := s.pdsLogins.check(req.Challenge, req.Binding, req.Code, s.now())
 	s.forgetPDSMessages(over)
+	if did != "" {
+		// An unlink in the middle of handlePDSLoginStart misses its code.
+		u, err := s.st.PDSUserByDID(r.Context(), did)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.internalError(w, "PDS user lookup", err)
+			return
+		}
+		if !u.Active() || u.TelegramUser != telegram {
+			did = ""
+		}
+	}
 	if did == "" {
 		s.mPDSLogins.Inc("wrong")
 		writeError(w, http.StatusUnprocessableEntity, "invalid_code", "the code is wrong, used or expired", "")

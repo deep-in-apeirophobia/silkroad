@@ -360,6 +360,29 @@ test('ap pds user create: verified Telegram user first, then the account', async
   assert.ok(plc.has(u[0].did))
 })
 
+// The network gets every post through this. XRPC's WebSockets are easy to lose
+// when something is put in front of the PDS's app.
+test('subscribeRepos still streams', async () => {
+  const first = await new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port: 3000, path: '/xrpc/com.atproto.sync.subscribeRepos?cursor=0',
+      headers: { host: HOST, connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': randomBytes(16).toString('base64') },
+    })
+    req.setTimeout(10_000, () => req.destroy(new Error('no message')))
+    req.on('response', (res) => reject(new Error(`HTTP ${res.statusCode}, no WebSocket`)))
+    req.on('error', reject)
+    req.on('upgrade', (res, socket, head) => {
+      const got = (data) => (socket.destroy(), resolve({ status: res.statusCode, data }))
+      if (head.length) return got(head)
+      socket.once('data', got)
+      socket.on('error', reject)
+    })
+    req.end()
+  })
+  assert.equal(first.status, 101)
+  assert.equal(first.data[0], 0x82, 'a whole binary message')
+})
+
 test('OAuth: a code signs in, then the stock consent page and tokens', async () => {
   main = new Browser()
   app = new App()

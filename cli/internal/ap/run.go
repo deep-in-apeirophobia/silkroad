@@ -151,7 +151,7 @@ Owner commands (admin key required):
                                    Run it again to continue one that stopped
   ap pds user link <handle> --telegram-id N [--timeout D]
                                    the same for an account that exists
-  ap pds user unlink <handle>      stop codes for an account (lost or stolen Telegram)
+  ap pds user unlink <handle|DID>  stop codes for an account (lost or stolen Telegram)
   ap pds user list
 
 Every command accepts --json for machine-readable output.
