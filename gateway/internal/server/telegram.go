@@ -148,6 +148,8 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u pr
 	}
 	if m.UsersShared != nil && s.inboxConfigured() && s.fromTelegramOwner(m.From.ID, m.Chat) {
 		s.telegramReply(ctx, bot, s.telegramPicked(ctx, m.UsersShared))
+		return nil
+	}
 	// Before the inbox, which would take "/start <link>" from a stranger for a
 	// request to be let in.
 	if s.linkPDSUser(ctx, m) {
