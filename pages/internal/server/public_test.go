@@ -162,3 +162,35 @@ func TestPublicRobotsAndSitemap(t *testing.T) {
 	h.expectBody("/robots.txt", 404, "404 not found\n")
 	h.expectBody("/sitemap.xml", 404, "404 not found\n")
 }
+
+// Every public response needs the policy: one without it would be a document
+// on the shared origin that could register a service worker.
+func TestPublicHeadersOnEveryResponse(t *testing.T) {
+	h := publicHarness(t)
+	h.store.put("slugs/report.json", testRecord)
+	h.store.put("sitemap.xml", "<urlset></urlset>")
+	for _, c := range []struct {
+		method, path string
+		code         int
+	}{
+		{"GET", "/healthz", 200},
+		{"GET", "/robots.txt", 200},
+		{"GET", "/sitemap.xml", 200},
+		{"GET", "/metrics", 404},
+		{"GET", "/", 404},
+		{"GET", "/unknown/", 404},
+		{"GET", "/report/missing", 404},
+		{"POST", "/report/", 404},
+		{"GET", "/report", 301},
+		{"GET", "/" + testToken, 301},
+		{"HEAD", "/report/", 200},
+	} {
+		t.Run(c.method+" "+c.path, func(t *testing.T) {
+			w := h.do(c.method, c.path)
+			if w.Code != c.code {
+				t.Fatalf("code = %d, want %d", w.Code, c.code)
+			}
+			expectPublicOrigin(t, w.Header())
+		})
+	}
+}

@@ -305,7 +305,10 @@ that its `--repo` is right, handle it as in "On `grant_required`" below, then
 deploy again. The owner also creates the DNS record. From then on every deploy
 must be a commit on that repository's default branch, as for protected
 services. Use a public service, not a shared page, for an app that needs
-private storage, a service worker or installation.
+private storage, a service worker or installation. Shared pages and other
+services on the same domain can set cookies for the parent domain and send
+same-site requests, so name session cookies `__Host-...` and check `Origin` or
+`Sec-Fetch-Site` on requests that change state.
 
 **Other commands.** `ap status` lists your services; `ap status thing` shows
 one (status, message, URL, in-cluster URL, spec). `ap logs thing [--tail 200]
