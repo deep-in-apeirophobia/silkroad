@@ -61,20 +61,24 @@ spec:
               path: /healthz
               port: http
             periodSeconds: 10
-            timeoutSeconds: 2
+            timeoutSeconds: 5
+          # Patient: while the node is starved of CPU, a healthy server can take
+          # seconds to answer, and a restart only costs more CPU.
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
             initialDelaySeconds: 10
             periodSeconds: 20
-            timeoutSeconds: 2
-            failureThreshold: 3
+            timeoutSeconds: 10
+            failureThreshold: 6
           # Part of the ~2 GB platform budget (DESIGN.md). Files are streamed
           # from Garage, not held in memory.
           resources:
             requests:
-              cpu: 10m
+              # Its share when the node is short of CPU, as much as an agent
+              # environment. There is no limit.
+              cpu: 100m
               memory: 24Mi
             limits:
               memory: 64Mi
