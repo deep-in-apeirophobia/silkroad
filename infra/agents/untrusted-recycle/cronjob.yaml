@@ -1,4 +1,4 @@
-# Recreates cluster-untrusted weekly: scale StatefulSet t3 to 0, wait until pod
+# Recreates cluster-untrusted, weekly unless suspended (below): scale StatefulSet t3 to 0, wait until pod
 # t3-0 and PVC data-t3-0 are gone, scale back to 1 (recycle.sh). Any running
 # agent task is killed.
 #
@@ -18,8 +18,10 @@ metadata:
   labels:
     app.kubernetes.io/name: untrusted-recycle
 spec:
-  # Set to true to disable the weekly recreation.
-  suspend: false
+  # Paused for a trial, to be reviewed on 2027-02-01. A Job made by hand (above)
+  # still runs. What builds up meanwhile, and which signs end the pause:
+  # infra/README.md, "Weekly recreation of cluster-untrusted".
+  suspend: true
   # Mondays 04:00 UTC.
   schedule: "0 4 * * 1"
   timeZone: Etc/UTC

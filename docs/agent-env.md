@@ -25,7 +25,7 @@ For `infra/` to reconcile against:
    Exact steps under [Linking](#linking).
 3. **Pairing survives restarts but not a new `/data`.** Sessions live in the
    SQLite database under `/data/t3`. `cluster-untrusted` must be re-paired
-   after each weekly recreate. There is no way to keep the pairing without
+   after each recreate (the weekly schedule is paused). There is no way to keep the pairing without
    keeping the database, which holds the threads the recreate is meant to
    destroy.
 4. **No secrets in logs, by redaction.** `t3 serve` prints a one-time admin
@@ -56,8 +56,8 @@ For `infra/` to reconcile against:
 | GitHub credential | GitHub App tokens through the gateway: listed repos, one hour each ([github-app.md](github-app.md)). SSH key (`agent-github-ssh`): every repo the owner can push to | none |
 | Gateway identity | `sa:agents-main:agent` | `sa:agents-untrusted:agent` |
 | Comms | owner only, unless granted | owner only, plus replies to inbox conversations |
-| Lifetime | long-lived | pod and volume recreated on a schedule |
-| Pairing | once; lasts while used at least every 30 days | again after every recreate |
+| Lifetime | long-lived | pod and volume recreated weekly (paused) or by hand |
+| Pairing | once; lasts while used at least every 30 days | the same, and again after every recreate |
 
 Both run the same image. Differences are configuration only.
 
@@ -368,8 +368,9 @@ Not used, and why:
   unless "Also link back" is ticked (`docs/user/remote-access.md`). Whether a link lets
   the linked side start work on the owner's machine is not documented and
   was not tested; unlink `cluster-untrusted` if that matters to you.
-- `cluster-untrusted` is recreated weekly: the pod and its `/data` volume are
-  deleted and recreated. Its pairing does not survive (see
+- `cluster-untrusted` can be recreated, weekly or by hand: the pod and its `/data`
+  volume are deleted and recreated. The weekly schedule is paused
+  (`infra/README.md`, "Weekly recreation of cluster-untrusted"). Its pairing does not survive (see
   [Linking](#linking)); the owner re-pairs after each recreate. Its
   environment ID changes too.
 - Upgrading T3 means a new image. A foreground `t3 serve` never updates

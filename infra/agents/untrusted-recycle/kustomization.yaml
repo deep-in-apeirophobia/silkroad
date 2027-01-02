@@ -3,8 +3,8 @@
 # ServiceAccount live in agent-platform, the Role and RoleBinding in
 # agents-untrusted, and a namespace transformer would move them all.
 #
-# To disable the schedule: set `suspend: true` in cronjob.yaml (or remove
-# "- untrusted-recycle" from ../kustomization.yaml; Flux prunes it).
+# The schedule is paused with `suspend: true` in cronjob.yaml. Keep this entry in
+# ../kustomization.yaml: a wipe by hand starts from the CronJob.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

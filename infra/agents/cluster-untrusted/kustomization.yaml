@@ -1,7 +1,7 @@
 # cluster-untrusted: inbound email and heavy browsing (docs/agent-env.md). This
 # is where agents read hostile content; it is the platform's security boundary.
 # No GitHub credential, no reach into the cluster, and the pod and its volume
-# are recreated weekly (../untrusted-recycle).
+# are recreated by ../untrusted-recycle (weekly; paused, see its cronjob.yaml).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: agents-untrusted

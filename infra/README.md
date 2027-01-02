@@ -6,7 +6,7 @@ Step 2: Garage (S3) for pages and artifacts, the read-only pages server on the
 tailnet, NetworkPolicies for namespace `agent-platform`, and image builds on
 GitHub Actions (`../.github/workflows`). Step 3: the two T3 Code environments
 `cluster-main` and `cluster-untrusted` on the tailnet, fenced by
-NetworkPolicies, with `cluster-untrusted` recreated weekly. Decisions come from
+NetworkPolicies, with `cluster-untrusted` recreated weekly (paused). Decisions come from
 [../DESIGN.md](../DESIGN.md), [../docs/gateway-api.md](../docs/gateway-api.md),
 [../docs/pages-api.md](../docs/pages-api.md) and
 [../docs/agent-env.md](../docs/agent-env.md).
@@ -44,7 +44,7 @@ infra/
                                      t3-runtime.yaml (port and probes: how the image runs T3)
   agents/cluster-main/               namespace agents-main, environment.yaml, secret templates
   agents/cluster-untrusted/          namespace agents-untrusted, environment.yaml, secret template
-  agents/untrusted-recycle/          weekly recreation: CronJob, minimal Role, recycle.sh
+  agents/untrusted-recycle/          weekly recreation (paused): CronJob, minimal Role, recycle.sh
   agents/main-keepalive/             CronJob, exec Role, keepalive.sh (usage windows)
   user-apps/                         the certificate of users' apps, which the gateway edits
   portfolio/                         atrin.dev: OCIRepository, HelmRelease, failed-deploy alert
@@ -83,7 +83,7 @@ platform.
 | `t3` StatefulSet, 1 replica | `agents-untrusted` | T3 Code server `cluster-untrusted`; `/data` on PVC `data-t3-0` (local-path, deleted on scale-down) |
 | Ingress `t3-tailnet` (class `tailscale`) in each | `agents-*` | `https://t3-main.<tailnet>.ts.net`, `https://t3-untrusted.<tailnet>.ts.net` |
 | Tailnet proxies for the two T3 servers | `tailscale` | ProxyClass `agent-env`, which labels them `agent-platform/tailnet-proxy=agent-env` |
-| `untrusted-recycle` CronJob | `agent-platform` | Mondays 04:00 UTC: scale `agents-untrusted/t3` to 0 and back, which wipes `/data` |
+| `untrusted-recycle` CronJob | `agent-platform` | Paused. Mondays 04:00 UTC: scale `agents-untrusted/t3` to 0 and back, which wipes `/data` |
 | `main-keepalive` CronJob | `agent-platform` | every 10 minutes: `kubectl exec` into `agents-main/t3-0`, ping Claude (haiku) and Codex (gpt-6-luna) when their 5-hour window has ended |
 
 Only `pages-public` serves public page links. Its Traefik route uses
@@ -238,6 +238,7 @@ server rejects the policy and Flux applies nothing in `agents` until it is
 set: the environments cannot start without the fence.
 
 **Weekly recreation of cluster-untrusted.** `agents/untrusted-recycle/`.
+**Paused** since the end of 2026 for a trial: see "While it is paused" below.
 The untrusted StatefulSet has `persistentVolumeClaimRetentionPolicy.whenScaled:
 Delete`: scaling it to 0 makes the StatefulSet controller delete `data-t3-0`
 once `t3-0` is gone, and scaling to 1 starts a new pod on a new, empty volume.
@@ -267,15 +268,75 @@ the same directory, so a new volume means a new server with a new
 environment ID that knows no device. There is no way to keep the pairing
 without keeping the database, and the database holds the threads and state
 the recreation exists to delete. So this is the intended trade: **after each
-Monday run, the owner re-pairs the laptop and the phone** (step 13, item 8,
+run, the owner re-pairs the laptop and the phone** (step 13, item 8,
 with `-n agents-untrusted`), and removes the old `cluster-untrusted` entry on
-each device. `cluster-main` is never recreated and stays paired while each
-device uses it at least once every 30 days.
+each device. `cluster-main` is never recreated. Without a recreation, each device
+stays paired while it uses the environment at least once every 30 days.
 
-**Disable it** by setting `suspend: true` in
-`agents/untrusted-recycle/cronjob.yaml` (or removing `- untrusted-recycle` from
-`agents/kustomization.yaml`). That keeps the pairing, and also keeps
-everything hostile content has left on the volume.
+**While it is paused** (`suspend: true` in `agents/untrusted-recycle/cronjob.yaml`),
+nothing else does what the recreation did:
+
+- *Planted changes last.* An agent misled by something it read can change
+  Claude Code's settings, hooks and skills in `/data/home`, the provider programs
+  in `/data/provider-cache`, T3's database, or make itself a T3 session. That
+  affected everyone for a week at most; now it lasts until the next recreation.
+- *People's data stays.* The gateway deletes a conversation after 30 days without
+  activity. The person's folder in `/data/inbox` and their T3 threads stay in the
+  pod, also after `ap user rm`, and any other person's agent can read them.
+- *Disk fills slowly.* A new volume is about 840 MB; a web app with its
+  `node_modules` adds about 70 MB, a Nix toolchain 100 MB or more, a thread under
+  1 MB. The node has 870 GB free (2026-12-31), and the volume has no enforced limit.
+  T3's worktree cleanup goes on, but inbox folders are not worktrees.
+- `/tmp` is emptied only when the pod is replaced. At 2Gi the kubelet evicts the
+  pod, which then starts again with the same `/data`.
+- `agent-env/settings.json` reaches a new volume only.
+
+The model credential, network rules and spend limit protect as before; the
+recreation never replaced that credential.
+
+**Look once a week**, about a minute:
+
+```sh
+kubectl -n agents-untrusted exec t3-0 -- sh -c '
+  du -xsh /data /data/inbox /data/nix /tmp
+  t3 auth session list
+  ls -la /data/home /data/home/.claude /data/home/.claude/skills
+  cat /data/home/.claude/settings.json /data/home/.claude/CLAUDE.md'
+```
+
+`No such file` for the last two is the normal state: nothing here creates them.
+`/data/inbox` is missing until the first message.
+The skills are `ap` and `nix`. A clean result does not prove that nothing was
+planted, since an agent can change what these commands print.
+
+**Recreate by hand at once** when you see a session, setting, hook or skill you
+did not make, an answer that mentions another person's affairs, or pages or
+messages nobody asked for (then replace the model credential too), and after
+`ap user rm` if that person's data has to go.
+
+**Turn the schedule back on** after any such planted change or leak, when people
+you do not know well get access, when `/data` passes 50 GB, or on 2027-02-01
+unless you decide otherwise.
+
+**Recreate by hand.** It works while the schedule is paused, takes about a minute
+and deletes everything on the volume, so copy what exists nowhere else first:
+
+```sh
+ap inbox pause     # messages wait; let running answers finish (/inbox in the bot)
+kubectl -n agents-untrusted exec t3-0 -- sh -c \
+  'cd /data && tar cz --exclude=node_modules $(ls -d inbox repos 2>/dev/null)' > untrusted-files.tgz
+kubectl -n agent-platform create job --from=cronjob/untrusted-recycle untrusted-recycle-manual
+kubectl -n agent-platform logs -f job/untrusted-recycle-manual   # ends "done: agents-untrusted recreated"
+kubectl -n agent-platform delete job untrusted-recycle-manual
+ap inbox resume
+```
+
+Then pair your devices again (step 13, item 8). Conversations go on in new threads
+with their recent history. T3 threads you started there yourself are gone.
+
+**Resume the schedule:** set `suspend: false`, commit and push. The next run is the
+following Monday at 04:00 UTC; between 04:00 and 05:00 on a Monday it starts at
+once. Do not suspend or resume with `kubectl`: Flux puts back what is in Git.
 
 **Keepalive of cluster-main's usage windows.** `agents/main-keepalive/`.
 Claude and Codex subscriptions meter use in 5-hour windows that start at the
@@ -327,7 +388,7 @@ threat of hostile content in `cluster-untrusted`):
   injection can leak it. Use a separate, spend-limited key for
   `cluster-untrusted`.
 - *Disk.* local-path does not enforce the 10Gi request; a runaway agent can
-  fill the node's disk until the next weekly wipe. `/tmp` is capped by the
+  fill the node's disk until the next recreation. `/tmp` is capped by the
   kubelet. Processes are capped at 4096 per pod (`podPidsLimit` in
   `bootstrap/kubelet-config.yaml`).
 - *The tailnet.* Anyone on the tailnet can reach both T3 servers, but T3
@@ -361,8 +422,8 @@ threat of hostile content in `cluster-untrusted`):
     the T3 server as well as the agent, but only that one: its session cannot
     reach `cluster-main` (no route: the internet rule excludes the tailnet and
     pod ranges, and `t3-ingress` admits only the proxy), and a pairing code it
-    leaks is useless without tailnet access. The weekly recreation replaces
-    the signing keys, so anything minted there dies within a week. In
+    leaks is useless without tailnet access. A recreation replaces
+    the signing keys, so anything minted there lasts until the next one. In
     `cluster-main`, anything an agent changes in T3 persists.
 - *The owner's devices render a hostile environment's output.* Pairing gives
   the device access to the server, not the reverse, but the laptop and phone
@@ -402,7 +463,7 @@ Platform pods (limits set here; the rest are upstream defaults):
 
 | ProxyClass `agent-env` proxies, t3-main and t3-untrusted (step 3) | 2 × 32Mi | 2 × 128Mi |
 | ProxyClass `observability` proxy, the metrics and logs UIs | 32Mi | 128Mi |
-| untrusted-recycle Job (weekly, a minute) | 16Mi | 32Mi |
+| untrusted-recycle Job (a minute per recreation) | 16Mi | 32Mi |
 | main-keepalive Job (every 10 minutes, seconds; the CLIs run inside t3-0) | 32Mi | 64Mi |
 
 This was estimated at 1.4–1.8 GiB at rest, k3s included. The node uses far more:
@@ -1522,7 +1583,7 @@ in place it stays not Ready, and nothing else is affected.
 
    For `cluster-untrusted`, the same with `-n agents-untrusted` and
    `https://t3-untrusted.<tailnet>.ts.net`. **Repeat this for
-   `cluster-untrusted` after every weekly recreation (Mondays 04:00 UTC)**:
+   `cluster-untrusted` after every recreation**:
    the recreation deletes its database, so every device is unpaired and the
    environment comes back with a new ID; remove the old entry on each device
    and pair again. `cluster-main` stays paired while each device uses it at
@@ -1619,7 +1680,7 @@ have the inbox:
 
 **Pause:** `ap inbox pause` keeps messages queued, `ap inbox resume` goes on.
 **Stop one person:** `ap user rm telegram:<id>`, which also takes their apps and
-links down. **Turn it off:** remove both settings and push. After the weekly
+links down. **Turn it off:** remove both settings and push. After a
 recreation nothing has to be done: threads go on with their recent history.
 
 ### Step 5 (first half): observability

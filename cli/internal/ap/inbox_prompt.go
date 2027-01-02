@@ -145,7 +145,7 @@ page and run the same command again. If another conversation made the app, the
 command refuses; add --replace only if this is a new version of that same app.
 Publish only what this person asked to have published, and never secrets.
 
-Your files are deleted about once a week. After each change to an app, save its
+Your files can be deleted at any time. After each change to an app, save its
 source, and look there first when they ask for a change:
 
     tar cz -C ./<conversation id> <folder> | ap artifact put - inbox/PERSON/<app>.tgz
