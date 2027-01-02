@@ -12,6 +12,8 @@ spec:
     whenDeleted: Delete
   template:
     spec:
+      # First to be evicted when the node runs out of memory.
+      priorityClassName: agents-untrusted
       # No user namespace on france01. `hostUsers: false` (uid 1000 in the
       # container is an unprivileged, unmapped uid on the node, so a container
       # escape lands as nobody) needs a kernel with idmapped mounts for
@@ -25,14 +27,21 @@ spec:
           env:
             - name: T3_ENV_LABEL
               value: cluster-untrusted
-          # 1.5 GiB (DESIGN.md, memory budget). The low request makes this pod
-          # the first evicted under node memory pressure, before cluster-main.
+            # Answer the Telegram inbox (docs/inbox.md). Here only, never on
+            # cluster-main: its messages are outside input. It takes one job at
+            # a time. Two at once peaked at 2.1 GiB in a test, over the limit
+            # below, so AP_INBOX_CONCURRENCY=2 needs 3Gi and a larger node
+            # (infra/README.md, "Memory budget").
+            - name: AP_INBOX
+              value: "1"
+          # 2 GiB (DESIGN.md, memory budget). Above the request, this pod is the
+          # first evicted under node memory pressure (priorityclass.yaml).
           resources:
             requests:
               cpu: 100m
               memory: 768Mi
             limits:
-              memory: 1536Mi
+              memory: 2Gi
       volumes:
         - name: tmp
           emptyDir:

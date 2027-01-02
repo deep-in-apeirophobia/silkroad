@@ -25,7 +25,7 @@ For `infra/` to reconcile against:
    Exact steps under [Linking](#linking).
 3. **Pairing survives restarts but not a new `/data`.** Sessions live in the
    SQLite database under `/data/t3`. `cluster-untrusted` must be re-paired
-   after each weekly recreate. There is no way to keep the pairing without
+   after each recreate (the weekly schedule is paused). There is no way to keep the pairing without
    keeping the database, which holds the threads the recreate is meant to
    destroy.
 4. **No secrets in logs, by redaction.** `t3 serve` prints a one-time admin
@@ -51,13 +51,13 @@ For `infra/` to reconcile against:
 | | `cluster-main` | `cluster-untrusted` |
 |---|---|---|
 | Namespace | `agents-main` | `agents-untrusted` |
-| Purpose | the owner's GitHub repos | inbound email, heavy browsing |
-| Memory limit | 3.5 GiB | 1.5 GiB |
+| Purpose | the owner's GitHub repos | inbound email, heavy browsing, the Telegram inbox |
+| Memory limit | 3.5 GiB | 2 GiB |
 | GitHub credential | GitHub App tokens through the gateway: listed repos, one hour each ([github-app.md](github-app.md)). SSH key (`agent-github-ssh`): every repo the owner can push to | none |
 | Gateway identity | `sa:agents-main:agent` | `sa:agents-untrusted:agent` |
-| Comms | owner only, unless granted | owner only |
-| Lifetime | long-lived | pod and volume recreated on a schedule |
-| Pairing | once; lasts while used at least every 30 days | again after every recreate |
+| Comms | owner only, unless granted | owner only, plus replies to inbox conversations |
+| Lifetime | long-lived | pod and volume recreated weekly (paused) or by hand |
+| Pairing | once; lasts while used at least every 30 days | the same, and again after every recreate |
 
 Both run the same image. Differences are configuration only.
 
@@ -84,6 +84,7 @@ Both run the same image. Differences are configuration only.
   | `/data/t3` | T3 state (`T3CODE_HOME`): `userdata/statev2.sqlite` (threads, sessions, pairing), `userdata/secrets/` (signing keys), `userdata/environment-id`, `userdata/settings.json`, `worktrees/`, `caches/`, logs |
   | `/data/home` | `HOME`: Claude Code config (`.claude/`), git and gh config |
   | `/data/repos` | repositories agents clone; the server's working directory |
+  | `/data/inbox` | with `AP_INBOX=1`: one folder and T3 project per person of the Telegram inbox ([inbox.md](inbox.md)) |
 
   T3 keeps all its state under its base directory, set with `--base-dir` or
   `T3CODE_HOME` (`t3 serve --help`; experiment: nothing was written elsewhere
@@ -171,9 +172,11 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   an unpinned `nix shell` gives the same versions each time. To update it, set
   `rev` to a newer commit of the current NixOS release branch.
 - `max-jobs = 1` and `cores = 2` limit builds Nix does itself, not what a
-  project's own build tool starts. The pod's memory limit applies to both, and
-  reaching it kills every process in the pod, T3 included
-  (`memory.oom.group`).
+  project's own build tool starts. The pod's memory limit applies to both.
+  Reaching it kills the largest process in the pod, usually the tool that grew;
+  the agent sees `Killed` and goes on. `memory.oom.group` is 0 in both pods
+  (2026-12-31), so the rest survives. If T3 itself is the largest, the
+  container restarts.
 - Nothing cleans the store up. In the pod, `nix store gc` removes everything
   that is not in use by a profile or a `result` link; Nix itself is kept.
 
@@ -212,7 +215,9 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   explicit selection overrides it. Select Claude API manually in an
   existing thread or if the token supplies no quota data. API billing
   follows the Console organization's credit balance and spending controls.
-- For API-only Claude, set just `ANTHROPIC_API_KEY` for Claude.
+- For API-only Claude, set `ANTHROPIC_API_KEY` and no `CLAUDE_CODE_OAUTH_TOKEN`
+  (empty counts as unset); a token wins over the key. `cluster-untrusted` uses a
+  key of its own. New environments default to Sonnet 5.5 with either.
 - `AGENT_GITHUB_APP=1`: `cluster-main` only. `git` over HTTPS and `gh` get
   GitHub App tokens from the gateway (`docs/github-app.md`).
 - `AGENT_GITHUB_OWNER`: `cluster-main` only, with `AGENT_GITHUB_APP=1`. The
@@ -222,6 +227,12 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   for git with `git@github.com:` remotes; the client configuration and
   GitHub's host key are in `infra/agents/cluster-main/`. It acts as the
   owner's account, so only rules on GitHub keep it off default branches.
+- `AP_INBOX=1`: `cluster-untrusted` only. The entrypoint also
+  runs `ap inbox run`, which moves Telegram messages into T3 threads
+  ([inbox.md](inbox.md)), and starts it again 15 seconds after it exits. It is a
+  background process: T3 starts and serves whatever happens to it. Settings:
+  `AP_INBOX_CONCURRENCY`, `AP_INBOX_PROVIDER`, `AP_INBOX_MODEL` and
+  `AP_INBOX_ROUTER_MODEL`.
 - `AP_GATEWAY_URL`: left unset; the in-cluster default applies.
 
 Fixed by the image, not for the manifests to set: `HOME=/data/home`,
@@ -357,8 +368,9 @@ Not used, and why:
   unless "Also link back" is ticked (`docs/user/remote-access.md`). Whether a link lets
   the linked side start work on the owner's machine is not documented and
   was not tested; unlink `cluster-untrusted` if that matters to you.
-- `cluster-untrusted` is recreated weekly: the pod and its `/data` volume are
-  deleted and recreated. Its pairing does not survive (see
+- `cluster-untrusted` can be recreated, weekly or by hand: the pod and its `/data`
+  volume are deleted and recreated. The weekly schedule is paused
+  (`infra/README.md`, "Weekly recreation of cluster-untrusted"). Its pairing does not survive (see
   [Linking](#linking)); the owner re-pairs after each recreate. Its
   environment ID changes too.
 - Upgrading T3 means a new image. A foreground `t3 serve` never updates

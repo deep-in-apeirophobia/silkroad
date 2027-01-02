@@ -81,25 +81,32 @@ does not depend on the sweep running.
 
 ## Public shares (step 5)
 
-Only `admin` can create or revoke links. An agent requesting creation
+Only `admin` can create or revoke links, with two exceptions. A registered person
+can approve and remove their own apps and links ("Users' shares"). The Telegram
+inbox identity can create links and apps from its own pages for the person it is
+answering, with `POST /v1/inbox/conversations/{id}/shares` ("Sharing" in
+`docs/inbox.md`). Any other agent requesting creation
 or revocation gets `403 grant_required` with `owner_command` and
 `owner_notified` as in `docs/gateway-api.md`.
 
-- `POST /v1/pages/{name}/shares?ttl_days=N&slug=S&permanent=true&subdomain=true&download=true` (no body): `200` with
+- `POST /v1/pages/{name}/shares?ttl_days=N&slug=S&permanent=true&subdomain=true&download=true&user=U` (no body): `200` with
   `{"id", "page", "generation", "expires_at", "url"}`, plus `"slug"` for a
   slug share and `"subdomain": true` for a subdomain share and `"download": true` when downloads are allowed. Missing or expired page: `404 not_found`. TTL is 1 to 30 days,
   default 7, capped at the page's expiry. Outside that range: `400
   invalid_request`. While the page is being published: `409 conflict` after
   two seconds, and no link is made. `slug` is optional; see "Slug shares" below. `subdomain`
-  is optional; see "Subdomain shares". `download` is optional; see "Downloads".
+  is optional; see "Subdomain shares". `download` is optional; see "Downloads". `user` is
+  optional; see "Users' shares".
 - `GET /v1/shares?page=<name>`: `admin` and `viewer` only. `200` with
   `{"shares": [...]}` in the same format. Only `admin` gets `url` for token
   shares, recomputed from the key; `viewer` (the panel) gets those records
-  without it. Slug share URLs are public, so both get them.
+  without it. Slug share URLs are public, so both get them. For a link made by
+  the inbox, `admin` also gets `"conversation"` and `"person"`, the name of the
+  person it was made for.
   Omit `page` for all active shares.
 - `DELETE /v1/shares/{id}`: `204` after removing the bucket record, or
   `404 not_found` for an unknown ID.
-- CLI: `ap share <page> [--ttl-days N] [--slug S [--permanent [--subdomain]]] [--download]` prints the URL. `ap share list
+- CLI: `ap share <page> [--ttl-days N] [--slug S [--permanent [--subdomain [--user U]]]] [--download]` (not both of the last two) prints the URL. `ap share list
   [<page>]` lists active links with their URLs (owner key only), and
   `ap share revoke <id>` revokes one. Use `ap share -- list`
   or `ap share -- revoke` for pages named like subcommands.
@@ -161,7 +168,8 @@ republished, expires or is deleted.
   its row.
 
 The public server tells the two forms apart by shape: a token always contains
-dots and a slug never does. A slug lookup reads `slugs/<slug>.json` without a
+dots and a path slug never does. (The slug of a user's share has one, but it is
+never served as a path.) A slug lookup reads `slugs/<slug>.json` without a
 signature check, so unknown slugs cost one S3 request each (cached as missing
 for up to five seconds).
 
@@ -174,8 +182,8 @@ a path on the share host. The page is then the root of an origin of its own,
 so it may register service workers, work offline and be installed as an app
 (PWA). Everything under "Slug shares" applies too, with these differences:
 
-- The slug must be usable as a host name: no `-` at the end, no `xn--` at the
-  start (`400 invalid_request`). Path and subdomain shares use the same set of
+- The slug must be usable as a host name: no `-` at the end, no `--` as its third
+  and fourth characters, which Let's Encrypt refuses (`400 invalid_request`). Path and subdomain shares use the same set of
   slugs: one slug is one or the other, and sharing the page again with or
   without `subdomain` moves the link.
 - The bucket record `slugs/<slug>.json` has `"subdomain": true`. The public
@@ -209,7 +217,7 @@ keep old links working; the gateway prints only the new one.
 
 ### Downloads
 
-With `download=true` (any kind of share), `?__zip_download` on any path of the
+With `download=true` (any share but a user's), `?__zip_download` on any path of the
 link answers with the whole page as a zip. It is opt-in because the zip holds
 every file of the publish, including ones nothing links to. Without it the
 parameter is ignored and the page is served as usual.
@@ -224,6 +232,68 @@ parameter is ignored and the page is served as usual.
   failure that is not a `404`.
 - The service worker of an installed subdomain app may answer the request
   itself, with the page instead of the zip.
+
+### Users' shares
+
+People the owner registers can write to agents through the bot (`docs/inbox.md`)
+and have apps of their own, each at its own host
+`https://<app>.<user id>.<AP_SHARE_WILDCARD_DOMAIN>/`, and token links on the
+share host for at most 7 days. They get no slug and no permanent link there. The
+user id is a
+Telegram user id, or the last part of a Bluesky account's `did:plc:` (not the
+handle, which can pass to someone else). Agents of several people may run under
+one identity, as in `cluster-untrusted`, so an agent only claims to act for a
+user, who confirms it from their own Telegram account. The agent that is
+answering them in the inbox needs no approval: "Sharing" in `docs/inbox.md`.
+
+- `PUT /v1/share-users/{subject}?telegram_id=N&name=S` (`admin`): `200` with
+  `{"label", "subject", "telegram_id", "created_at"}`. The subject is
+  `telegram:<id>` or `bluesky:did:plc:<id>`. `telegram_id` is a Bluesky user's
+  own Telegram account, which approves for them; without one the owner does.
+  Repeating the call with another changes it, and the old account can no longer
+  write to the bot; without one it stays. `name` is what the owner calls them in the inbox.
+- `GET /v1/share-users` (`admin`): `{"users": [...]}`.
+- `DELETE /v1/share-users/{subject}` (`admin`): `204` after closing the inbox to
+  the user and revoking all their shares. If storage fails the inbox is closed
+  already, but the user stays listed; repeat the call. Until then nothing new is
+  published for them (`403 forbidden` for an agent, `409 conflict` for `admin`).
+  If another entry has the
+  same Telegram account, the inbox stays open to it and the answer is `200
+  {"still_listed": [...]}` with those entries.
+- `POST /v1/pages/{name}/shares?slug=<app>&permanent=true&subdomain=true&user=<subject>`
+  for an app, or `?ttl_days=1..7&user=<subject>` for a link (default 7). Any
+  other mix is `400 invalid_request`, also for `admin`.
+  - `admin`: creates the share at once.
+  - An identity in `AP_SHARE_USER_IDENTITIES`, for its own page (any other is
+    `404`): the gateway asks the user in Telegram and answers `202`
+    `{"status": "approval_required", "user", "url", "expires_at"}` (no `url` for
+    a link, which the bot gives the user afterwards). The address
+    does not work until the user presses Approve. Asking again for the same
+    page version sends no second message. `403 forbidden` for someone who is
+    not registered, without telling the owner. `429 rate_limited` after five
+    requests to a user in an hour. `502 delivery_failed` if the bot cannot
+    write to them: they have to press Start in it once.
+  - Anyone else, or a Bluesky user without `telegram_id`: `403 grant_required`
+    with an `owner_command`, like every other share.
+- A request holds for one hour, for one answer, and only for the generation
+  that was current when it was made. If the page is published again first,
+  Approve is refused. It is also refused while the page is being published.
+- The bot answers registered users in a private chat: `/apps` lists their apps
+  and links with a Remove button each. The owner's commands stay the owner's.
+- A link is an ordinary token share with `"user": "<user id>"`: it ends after its
+  days, or when the page is republished, expires or is deleted.
+- An app is a subdomain share with the slug `<app>.<user id>`, the only
+  slugs with a dot. The public server accepts exactly that shape. Unlike other
+  permanent shares it does not end after a republish, and it survives `ap page
+  rm` by an agent, because another user's agent could do either. Request it
+  again to update it. The owner deleting the page still takes it down.
+- `409 conflict` for a sixth app or an eleventh link of one user, for an address that shows another
+  page, or when the certificate limits below are reached.
+- With `AP_SHARE_USER_CERTIFICATE`, the gateway adds the host to that
+  cert-manager Certificate's `dnsNames` before it creates the share, up to 100
+  names and, in 7 days, 5 new ones per user and 20 for all users together. A
+  removed app's name stays on the certificate until the room is needed, so that
+  browsers can still reach the host and retire an installed app.
 
 ### Sitemap
 
@@ -260,7 +330,10 @@ button presses) and answers the owner:
 - `/share` alone offers the eight most recently published live pages.
 - `/shares` lists the active links. Token links have a Revoke button; slug
   links show the `ap share revoke <id>` command instead, since a named or
-  permanent link is not one tap to lose.
+  permanent link is not one tap to lose. A link made by the inbox names the
+  person it is for.
+- `/inbox`, when the inbox is configured: the allowed people with their queued
+  and running jobs, and a Pause or Resume button.
 - `/help`, `/start`: usage. At startup the bot sets these commands as the
   owner chat's command menu.
 
@@ -277,7 +350,11 @@ page or share ID, or else the page is read back from the page
 URL in the message the button sits under.
 
 Only private messages and button presses from the owner's Telegram user are
-acted on; everything else is ignored without a reply. The owner is
+acted on; everything else is ignored without a reply. With the inbox
+configured (`docs/inbox.md`), private messages from allowed people go there,
+as does the owner's own text that is not one of these commands if the owner
+allowed their own ID, and `/start` from someone unknown asks the owner to allow
+them. The owner is
 `AP_OWNER_TELEGRAM_USER_ID`, or `AP_OWNER_TELEGRAM_CHAT_ID` when that is a
 positive (private chat) id. Commands older than ten minutes are dropped, so a
 backlog after downtime creates nothing. Presses carry no date, so a duration

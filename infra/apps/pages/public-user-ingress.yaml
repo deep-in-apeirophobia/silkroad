@@ -1,0 +1,60 @@
+# Users' apps: https://<app>.<user id>.tinyapps.atrin.dev/ (infra/README.md,
+# "Users' apps"), two levels below the domain of public-subdomain-ingress.yaml
+# and served by the same pods. DNS only, like those hosts. The user id is a
+# Telegram user id or the last part of a did:plc; the pages server checks the
+# same pattern again.
+#
+# One total for all of them, separate from the owner's apps, so users cannot
+# use up those apps' limit. The limit per host is shared with that file.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: pages-public-user-total
+spec:
+  rateLimit:
+    average: 200
+    period: 1s
+    burst: 600
+    sourceCriterion:
+      requestHeaderName: X-Forwarded-Proto
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: pages-public-user
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: HostRegexp(`^[a-z0-9][a-z0-9-]{0,62}\.([1-9][0-9]{0,18}|[a-z2-7]{24})\.tinyapps\.atrin\.dev$`)
+      observability:
+        accessLogs: false
+      middlewares:
+        - name: pages-public-user-total
+        - name: pages-public-subdomain-limit
+      services:
+        - name: pages-public
+          port: 8081
+  # From infra/user-apps/certificate.yaml. A host missing there gets Traefik's default
+  # certificate, which browsers refuse.
+  tls:
+    secretName: pages-public-user-tls
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: pages-public-user-http
+spec:
+  entryPoints: [web]
+  routes:
+    - kind: Rule
+      match: HostRegexp(`^[a-z0-9][a-z0-9-]{0,62}\.([1-9][0-9]{0,18}|[a-z2-7]{24})\.tinyapps\.atrin\.dev$`)
+      # Lowest, so cert-manager's HTTP-01 solver route always wins.
+      priority: 1
+      observability:
+        accessLogs: false
+      middlewares:
+        - name: pages-public-subdomain-https
+      services:
+        - name: pages-public
+          port: 8081

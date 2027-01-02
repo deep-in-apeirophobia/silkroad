@@ -238,3 +238,30 @@ func TestClientSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestCertificateNames(t *testing.T) {
+	const path = "/apis/cert-manager.io/v1/namespaces/agent-platform/certificates/users"
+	var patch, contentType string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		if r.Method == http.MethodPatch {
+			b, _ := io.ReadAll(r.Body)
+			patch, contentType = string(b), r.Header.Get("Content-Type")
+		}
+		io.WriteString(w, `{"metadata":{"resourceVersion":"7"},"spec":{"dnsNames":["a.example"]}}`)
+	}))
+	defer srv.Close()
+	cert := (&Client{APIServer: srv.URL, HTTP: srv.Client()}).Certificate("users")
+	names, version, err := cert.Names(t.Context())
+	if err != nil || version != "7" || len(names) != 1 || names[0] != "a.example" {
+		t.Fatal(names, version, err)
+	}
+	// Only the names, and only if nobody else changed the object.
+	if err := cert.SetNames(t.Context(), []string{"a.example", "b.example"}, version); err != nil ||
+		patch != `{"metadata":{"resourceVersion":"7"},"spec":{"dnsNames":["a.example","b.example"]}}` ||
+		contentType != "application/merge-patch+json" {
+		t.Fatal(patch, contentType, err)
+	}
+}

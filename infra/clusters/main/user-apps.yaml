@@ -1,0 +1,24 @@
+# Flux entry point for the certificate of users' apps (infra/user-apps).
+#
+# It is not part of `apps`, and nothing may depend on it: people's agents add
+# names to it at any time, and it is not Ready until Let's Encrypt has issued it
+# again. `apps` waits for its objects, and `agents` and `observability` wait for
+# `apps`, so one failed order would hold back their updates.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: user-apps
+  namespace: flux-system
+spec:
+  # For the namespace and the policy on who may change it.
+  dependsOn:
+    - name: apps
+  interval: 10m
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./infra/user-apps
+  prune: true
+  wait: false

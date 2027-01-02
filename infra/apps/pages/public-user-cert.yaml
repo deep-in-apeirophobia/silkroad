@@ -1,0 +1,86 @@
+# Who may change the certificate for users' apps (infra/user-apps/certificate.yaml,
+# a Flux Kustomization of its own, see clusters/main/user-apps.yaml).
+#
+# The gateway may read and patch that one Certificate.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gateway-user-certificate
+rules:
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    resourceNames: ["pages-public-user-tls"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gateway-user-certificate
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gateway-user-certificate
+subjects:
+  - kind: ServiceAccount
+    name: gateway
+    namespace: agent-platform
+---
+# RBAC cannot limit what a patch changes. Without this policy the gateway could
+# point secretName at another Secret of this namespace, such as gateway-env,
+# and have cert-manager overwrite it, or get a certificate for any host.
+# Tested by scripts/test-confinement.sh.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-platform-gateway-certificate
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["cert-manager.io"]
+        apiVersions: ["*"]
+        resources: ["certificates"]
+        operations: ["CREATE", "UPDATE"]
+  matchConditions:
+    - name: is-gateway
+      expression: "request.userInfo.username == 'system:serviceaccount:agent-platform:gateway'"
+  variables:
+    # Everything outside spec that a patch could carry. cert-manager reads
+    # some annotations.
+    - name: oldMeta
+      expression: "oldObject == null ? object.metadata : oldObject.metadata"
+  validations:
+    - expression: "request.operation == 'UPDATE'"
+      message: "the gateway may not create Certificates"
+    - expression: >-
+        request.operation == 'UPDATE'
+        && object.spec.all(k, k == 'dnsNames' || (k in oldObject.spec && object.spec[k] == oldObject.spec[k]))
+        && oldObject.spec.all(k, k == 'dnsNames' || k in object.spec)
+      message: "the gateway may change only spec.dnsNames"
+    - expression: >-
+        (has(object.metadata.annotations) ? object.metadata.annotations : {})
+        == (has(variables.oldMeta.annotations) ? variables.oldMeta.annotations : {})
+        && (has(object.metadata.labels) ? object.metadata.labels : {})
+        == (has(variables.oldMeta.labels) ? variables.oldMeta.labels : {})
+        && (has(object.metadata.finalizers) ? object.metadata.finalizers : [])
+        == (has(variables.oldMeta.finalizers) ? variables.oldMeta.finalizers : [])
+        && (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : [])
+        == (has(variables.oldMeta.ownerReferences) ? variables.oldMeta.ownerReferences : [])
+      message: "the gateway may not change the metadata"
+    - expression: >-
+        has(object.spec.dnsNames) && size(object.spec.dnsNames) >= 1 && size(object.spec.dnsNames) <= 100
+        && object.spec.dnsNames.all(n, n.matches('^(users|[a-z0-9][a-z0-9-]{0,62}[.]([1-9][0-9]{0,18}|[a-z2-7]{24}))[.]tinyapps[.]atrin[.]dev$')
+        && !n.matches('^..--'))
+      message: "spec.dnsNames may hold only <app>.<user id>.tinyapps.atrin.dev"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-platform-gateway-certificate
+spec:
+  policyName: agent-platform-gateway-certificate
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: agent-platform

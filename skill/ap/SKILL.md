@@ -1,6 +1,6 @@
 ---
 name: ap
-description: Use the `ap` CLI to message the owner (blocked, finished, need a decision), to publish an HTML report or static site (`ap publish`), to request a public page link (`ap share`), to keep files between tasks (`ap artifact`), to deploy and debug a small Go or Rust service on the cluster (`ap deploy`, `ap status`, `ap logs`, `ap db create`), to check delivery of a sent message, to see your identity and grants, and to handle an `ap` permission error (exit 4, `grant_required`, `owner_command`).
+description: Use the `ap` CLI to message the owner (blocked, finished, need a decision), to publish an HTML report or static site (`ap publish`), to request a public page link or publish a page or app for the person of a Telegram inbox conversation (`ap share`), to keep files between tasks (`ap artifact`), to deploy and debug a small Go or Rust service on the cluster (`ap deploy`, `ap status`, `ap logs`, `ap db create`), to check delivery of a sent message, to see your identity and grants, and to handle an `ap` permission error (exit 4, `grant_required`, `owner_command`).
 ---
 
 # ap
@@ -91,7 +91,10 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   a zip. On a public link that works only if it was made with `--download`.
 - If `ap publish` warns about hidden files or source maps you did not mean to
   publish, remove them and publish again.
-- For a public link, ask the owner to run `ap share <page> [--ttl-days N]`
+- If you are answering a Telegram inbox conversation, make the public link or
+  app yourself: see "Share with a Telegram inbox conversation" below. The next
+  two points are for other work.
+- For a public link in any other case, ask the owner to run `ap share <page> [--ttl-days N]`
   and send back the URL. `--slug <name>` gives a readable URL
   (`share.<domain>/<name>/`) that anyone can guess and search engines may
   index (it is listed in the share host's sitemap); suggest it only for pages
@@ -102,10 +105,23 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   for an app that should be installable or work offline (PWA). Such a host needs
   a certificate first: add it to `infra/apps/pages/public-subdomain-cert.yaml`
   in the platform repository by pull request, or ask the owner to.
-  Anyone with a public link can read every file in that publish. Adding
+- In the shared environment (`cluster-untrusted`), a person the owner registered
+  can have the page as their own app. Ask which `telegram:<numeric id>` or
+  `bluesky:did:plc:<id>` is theirs, never guess, then run `ap share <page> --slug
+  <app> --permanent --subdomain --user <user>`. For a link that ends after at most
+  7 days, run `ap share <page> --user <user>`; users get no other link on the share
+  host. Either exits 4 `approval_required`:
+  the bot has asked that person in Telegram. Tell them to press Approve
+  there. They cannot open the tailnet page, so describe what you made. An app's
+  address contains their user id. Do not publish the
+  page again before they answer, or the approval is refused. Run it again to
+  update the app after a republish. Such an app does not expire and keeps the
+  approved version. A Bluesky user without Telegram gives `grant_required`: the
+  owner decides.
+- Anyone with a public link can read every file in that publish. Adding
   `--download` also lets them fetch all of it as a zip, unlinked files
   included: suggest it only for a page people should keep a copy of.
-  Links last 7 days by default, at most 30, and end sooner if the page expires,
+  Other links last 7 days by default, at most 30, and end sooner if the page expires,
   is deleted or is republished. The owner can list links and their URLs with
   `ap share list [<page>]` and revoke one with `ap share revoke <id>`.
 - Cookies, `localStorage`, `sessionStorage` and IndexedDB work on a shared
@@ -128,6 +144,33 @@ ap publish summary.html --name acme-weekly  # a lone HTML file is served as inde
   reusing one of your own replaces that page. Generic defaults such as `dist` or
   `report` are refused.
 - `ap page list`, `ap page show <name>`, `ap page rm <name>`.
+
+### Share with a Telegram inbox conversation
+
+Only when your prompt starts with `[inbox <job id>] conversation <id>`: you are
+answering a person over Telegram, who cannot open tailnet URLs. Name the page
+after the conversation and make the link yourself:
+
+```sh
+ap publish ./out --name <conversation-id>-<slug>
+ap share <conversation-id>-<slug> --conversation <conversation-id>   # a link for 7 days
+ap share <conversation-id>-<app> --conversation <conversation-id> --app <app>   # their own address, stays
+```
+
+- Put the printed address in your final reply. A link works for 7
+  days (`--ttl-days 1-7`) for anyone who has it, so publish only what this person
+  may see. An app is public to everyone, and only for something they asked for.
+- Use the conversation ID of the current prompt, never another one. A page whose
+  name does not start with it is refused (exit 2).
+- Publishing the page again ends the link: run `ap share` again and send the new
+  one. An app keeps its old version until you run its `ap share` again.
+- `conflict` for an app: the address shows another page of this person. Add
+  `--replace` only if yours is a new version of the same app; else pick another
+  name. It also says so when they have too many apps or new addresses.
+- Exit 4 `forbidden`: the page is not yours, the person is no longer allowed, 20
+  links were made today, or (for an app) they are not being answered right now.
+  Do not retry; answer without it and say so.
+- `--slug`, `--permanent`, `--user` and `--download` do not work here.
 
 ### Artifacts
 
@@ -298,7 +341,7 @@ logs again or ask.
 Every identity may message **the owner only**. Any other recipient or channel
 needs a grant that only the owner can create. `ap whoami --json` shows your
 name and grants. The `ap identity`, `ap grant`, `ap secret set|rm`, `ap protect`,
-`ap unprotect`, `ap expose`, `ap unexpose`, `ap service repo` and `ap service rm --purge` commands are owner
+`ap unprotect`, `ap inbox`, `ap user`, `ap expose`, `ap unexpose`, `ap service repo` and `ap service rm --purge` commands are owner
 commands; running them with your credentials fails with exit 4.
 
 In cluster-main, `git` and `gh` call `ap github` for their GitHub tokens by

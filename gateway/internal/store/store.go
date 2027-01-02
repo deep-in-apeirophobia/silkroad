@@ -164,6 +164,32 @@ var migrations = []string{
 	`ALTER TABLE page_shares ADD COLUMN subdomain INTEGER NOT NULL DEFAULT 0;`,
 	// Whether visitors may download the whole page as a zip.
 	`ALTER TABLE page_shares ADD COLUMN download INTEGER NOT NULL DEFAULT 0;`,
+	// People with apps of their own, <app>.<label>.<domain>; what agents asked
+	// them to approve; and names added to their certificate, for its limit.
+	`CREATE TABLE share_users (
+		label       TEXT PRIMARY KEY,
+		subject     TEXT NOT NULL UNIQUE,
+		telegram_id INTEGER NOT NULL,
+		created_at  INTEGER NOT NULL
+	);
+	CREATE TABLE share_requests (
+		id         TEXT PRIMARY KEY,
+		label      TEXT NOT NULL,
+		slug       TEXT NOT NULL,
+		page       TEXT NOT NULL,
+		generation TEXT NOT NULL,
+		days       INTEGER NOT NULL,
+		identity   TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		open       INTEGER NOT NULL
+	);
+	CREATE TABLE share_cert_adds (
+		label    TEXT NOT NULL,
+		added_at INTEGER NOT NULL
+	);
+	-- Whose token link it is; an app names its user in the slug.
+	ALTER TABLE page_shares ADD COLUMN user_label TEXT NOT NULL DEFAULT '';`,
+	inboxSchema,
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -361,21 +387,46 @@ type Message struct {
 	ResponseCode   int
 	ResponseBody   string
 	CreatedAt      time.Time
+
+	// Inbox is set on messages of the Telegram inbox (InboxReply, ...), with
+	// the person and conversation they concern.
+	Inbox          string
+	PersonID       string
+	ConversationID string
+	// AfterID names a message that must leave the queue before this one is
+	// sent, so the parts of a long reply arrive in order.
+	AfterID string
+}
+
+// queryer and execer are what *sql.DB and *sql.Tx share.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
 // InsertMessage stores a new message. If the identity already used the
 // message's idempotency key, it returns ErrExists.
 func (s *Store) InsertMessage(ctx context.Context, m Message, now time.Time) error {
+	return insertMessage(ctx, s.db, m, now)
+}
+
+func insertMessage(ctx context.Context, db execer, m Message, now time.Time) error {
 	var key any
 	if m.IdempotencyKey != "" {
 		key = m.IdempotencyKey
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err := db.ExecContext(ctx,
 		`INSERT INTO messages (id, identity, channel, recipient, address, to_owner, subject, body,
-			thread_url, status, next_attempt_at, idempotency_key, request_hash, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			thread_url, status, next_attempt_at, idempotency_key, request_hash, created_at, updated_at,
+			inbox, person_id, conversation_id, after_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.Identity, m.Channel, m.Recipient, m.Address, m.ToOwner, m.Subject, m.Body,
-		m.ThreadURL, m.Status, ms(m.NextAttemptAt), key, m.RequestHash, ms(now), ms(now))
+		m.ThreadURL, m.Status, ms(m.NextAttemptAt), key, m.RequestHash, ms(now), ms(now),
+		m.Inbox, m.PersonID, m.ConversationID, m.AfterID)
 	if isUnique(err) {
 		return ErrExists
 	}
@@ -384,14 +435,15 @@ func (s *Store) InsertMessage(ctx context.Context, m Message, now time.Time) err
 
 const messageCols = `id, identity, channel, recipient, address, to_owner, subject, body, thread_url,
 	status, error, attempts, next_attempt_at, provider_id, COALESCE(idempotency_key, ''),
-	request_hash, response_code, response_body, created_at`
+	request_hash, response_code, response_body, created_at, inbox, person_id, conversation_id, after_id`
 
 func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	var m Message
 	var next, created int64
 	err := row.Scan(&m.ID, &m.Identity, &m.Channel, &m.Recipient, &m.Address, &m.ToOwner,
 		&m.Subject, &m.Body, &m.ThreadURL, &m.Status, &m.Error, &m.Attempts, &next,
-		&m.ProviderID, &m.IdempotencyKey, &m.RequestHash, &m.ResponseCode, &m.ResponseBody, &created)
+		&m.ProviderID, &m.IdempotencyKey, &m.RequestHash, &m.ResponseCode, &m.ResponseBody, &created,
+		&m.Inbox, &m.PersonID, &m.ConversationID, &m.AfterID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -423,6 +475,7 @@ func (s *Store) SetResponse(ctx context.Context, id string, code int, body strin
 func (s *Store) ClaimDue(ctx context.Context, now, leaseUntil time.Time, limit int) ([]Message, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+messageCols+` FROM messages WHERE status = ? AND next_attempt_at <= ?
+		 AND NOT EXISTS (SELECT 1 FROM messages p WHERE p.id = messages.after_id AND p.status = 'queued')
 		 ORDER BY next_attempt_at LIMIT ?`, StatusQueued, ms(now), limit)
 	if err != nil {
 		return nil, err
@@ -457,12 +510,13 @@ func (s *Store) ClaimDue(ctx context.Context, now, leaseUntil time.Time, limit i
 }
 
 // RecordAttempt stores the outcome of one delivery attempt. For a message
-// that stays queued, nextAttempt is when to retry.
+// that stays queued, nextAttempt is when to retry; one that left the queue
+// meanwhile (its person was denied) does not return to it.
 func (s *Store) RecordAttempt(ctx context.Context, id, status, errMsg, providerID string, nextAttempt, now time.Time) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE messages SET status = ?, error = ?, provider_id = ?, attempts = attempts + 1,
-			next_attempt_at = ?, updated_at = ? WHERE id = ?`,
-		status, errMsg, providerID, ms(nextAttempt), ms(now), id)
+			next_attempt_at = ?, updated_at = ? WHERE id = ? AND (status = 'queued' OR ? <> 'queued')`,
+		status, errMsg, providerID, ms(nextAttempt), ms(now), id, status)
 	return err
 }
 
@@ -521,12 +575,7 @@ func (s *Store) QueueOwnerNotice(ctx context.Context, identity, command string, 
 	if n, _ := r.RowsAffected(); n != 1 {
 		return false, nil
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO messages (id, identity, channel, recipient, address, to_owner, subject, body,
-			thread_url, status, next_attempt_at, request_hash, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
-		m.ID, m.Identity, m.Channel, m.Recipient, m.Address, m.ToOwner, m.Subject, m.Body,
-		m.ThreadURL, m.Status, ms(m.NextAttemptAt), ms(now), ms(now)); err != nil {
+	if err := insertMessage(ctx, tx, m, now); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()

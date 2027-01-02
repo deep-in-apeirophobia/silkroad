@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +29,15 @@ type fakeProvider struct {
 	sent    []provider.Message
 	fail    []error // returned in order, then success
 	onSend  func(ctx context.Context)
+	nextID  int // if set, message ids count up from here
+	typing  []int64
+}
+
+func (f *fakeProvider) Typing(ctx context.Context, chatID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.typing = append(f.typing, chatID)
+	return nil
 }
 
 func (f *fakeProvider) Channel() string { return f.channel }
@@ -51,6 +61,10 @@ func (f *fakeProvider) Send(ctx context.Context, m provider.Message) (string, er
 		return "", err
 	}
 	f.sent = append(f.sent, m)
+	if f.nextID > 0 {
+		f.nextID++
+		return strconv.Itoa(f.nextID - 1), nil
+	}
 	return "pid", nil
 }
 
@@ -84,6 +98,7 @@ type env struct {
 	t        *testing.T
 	srv      *Server
 	st       *store.Store
+	dbPath   string
 	tg, mail *fakeProvider
 	reviewer *fakeReviewer
 	adminKey string
@@ -92,7 +107,8 @@ type env struct {
 
 func newEnv(t *testing.T, opts ...func(*Config)) *env {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "gw.db"))
+	dbPath := filepath.Join(t.TempDir(), "gw.db")
+	st, err := store.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +116,7 @@ func newEnv(t *testing.T, opts ...func(*Config)) *env {
 	e := &env{
 		t:        t,
 		st:       st,
+		dbPath:   dbPath,
 		tg:       &fakeProvider{channel: "telegram"},
 		mail:     &fakeProvider{channel: "email"},
 		reviewer: &fakeReviewer{tokens: map[string]auth.ServiceAccount{}},
@@ -663,7 +680,8 @@ func TestTelegramEndToEnd(t *testing.T) {
 	}))
 	defer fake.Close()
 
-	st, err := store.Open(filepath.Join(t.TempDir(), "gw.db"))
+	dbPath := filepath.Join(t.TempDir(), "gw.db")
+	st, err := store.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

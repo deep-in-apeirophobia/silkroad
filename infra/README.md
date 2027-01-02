@@ -6,7 +6,7 @@ Step 2: Garage (S3) for pages and artifacts, the read-only pages server on the
 tailnet, NetworkPolicies for namespace `agent-platform`, and image builds on
 GitHub Actions (`../.github/workflows`). Step 3: the two T3 Code environments
 `cluster-main` and `cluster-untrusted` on the tailnet, fenced by
-NetworkPolicies, with `cluster-untrusted` recreated weekly. Decisions come from
+NetworkPolicies, with `cluster-untrusted` recreated weekly (paused). Decisions come from
 [../DESIGN.md](../DESIGN.md), [../docs/gateway-api.md](../docs/gateway-api.md),
 [../docs/pages-api.md](../docs/pages-api.md) and
 [../docs/agent-env.md](../docs/agent-env.md).
@@ -27,6 +27,7 @@ infra/
     infrastructure.yaml              Kustomizations infra-controllers, infra-configs
     apps.yaml                        Kustomization apps (depends on infra-configs)
     agents.yaml                      Kustomization agents (depends on apps)
+    user-apps.yaml                   Kustomization user-apps (after apps; nothing depends on it)
     portfolio.yaml                   Kustomization portfolio (atrin.dev, depends on nothing)
     flux-system/                     created by `flux bootstrap`, not hand-written
   infrastructure/
@@ -43,8 +44,9 @@ infra/
                                      t3-runtime.yaml (port and probes: how the image runs T3)
   agents/cluster-main/               namespace agents-main, environment.yaml, secret templates
   agents/cluster-untrusted/          namespace agents-untrusted, environment.yaml, secret template
-  agents/untrusted-recycle/          weekly recreation: CronJob, minimal Role, recycle.sh
+  agents/untrusted-recycle/          weekly recreation (paused): CronJob, minimal Role, recycle.sh
   agents/main-keepalive/             CronJob, exec Role, keepalive.sh (usage windows)
+  user-apps/                         the certificate of users' apps, which the gateway edits
   portfolio/                         atrin.dev: OCIRepository, HelmRelease, failed-deploy alert
   examples/gateway-client-pod.yaml   projected-token pod spec for gateway callers
   scripts/validate.sh                offline render + schema checks
@@ -81,7 +83,7 @@ platform.
 | `t3` StatefulSet, 1 replica | `agents-untrusted` | T3 Code server `cluster-untrusted`; `/data` on PVC `data-t3-0` (local-path, deleted on scale-down) |
 | Ingress `t3-tailnet` (class `tailscale`) in each | `agents-*` | `https://t3-main.<tailnet>.ts.net`, `https://t3-untrusted.<tailnet>.ts.net` |
 | Tailnet proxies for the two T3 servers | `tailscale` | ProxyClass `agent-env`, which labels them `agent-platform/tailnet-proxy=agent-env` |
-| `untrusted-recycle` CronJob | `agent-platform` | Mondays 04:00 UTC: scale `agents-untrusted/t3` to 0 and back, which wipes `/data` |
+| `untrusted-recycle` CronJob | `agent-platform` | Paused. Mondays 04:00 UTC: scale `agents-untrusted/t3` to 0 and back, which wipes `/data` |
 | `main-keepalive` CronJob | `agent-platform` | every 10 minutes: `kubectl exec` into `agents-main/t3-0`, ping Claude (haiku) and Codex (gpt-6-luna) when their 5-hour window has ended |
 
 Only `pages-public` serves public page links. Its Traefik route uses
@@ -236,6 +238,7 @@ server rejects the policy and Flux applies nothing in `agents` until it is
 set: the environments cannot start without the fence.
 
 **Weekly recreation of cluster-untrusted.** `agents/untrusted-recycle/`.
+**Paused** since the end of 2026 for a trial: see "While it is paused" below.
 The untrusted StatefulSet has `persistentVolumeClaimRetentionPolicy.whenScaled:
 Delete`: scaling it to 0 makes the StatefulSet controller delete `data-t3-0`
 once `t3-0` is gone, and scaling to 1 starts a new pod on a new, empty volume.
@@ -265,15 +268,75 @@ the same directory, so a new volume means a new server with a new
 environment ID that knows no device. There is no way to keep the pairing
 without keeping the database, and the database holds the threads and state
 the recreation exists to delete. So this is the intended trade: **after each
-Monday run, the owner re-pairs the laptop and the phone** (step 13, item 8,
+run, the owner re-pairs the laptop and the phone** (step 13, item 8,
 with `-n agents-untrusted`), and removes the old `cluster-untrusted` entry on
-each device. `cluster-main` is never recreated and stays paired while each
-device uses it at least once every 30 days.
+each device. `cluster-main` is never recreated. Without a recreation, each device
+stays paired while it uses the environment at least once every 30 days.
 
-**Disable it** by setting `suspend: true` in
-`agents/untrusted-recycle/cronjob.yaml` (or removing `- untrusted-recycle` from
-`agents/kustomization.yaml`). That keeps the pairing, and also keeps
-everything hostile content has left on the volume.
+**While it is paused** (`suspend: true` in `agents/untrusted-recycle/cronjob.yaml`),
+nothing else does what the recreation did:
+
+- *Planted changes last.* An agent misled by something it read can change
+  Claude Code's settings, hooks and skills in `/data/home`, the provider programs
+  in `/data/provider-cache`, T3's database, or make itself a T3 session. That
+  affected everyone for a week at most; now it lasts until the next recreation.
+- *People's data stays.* The gateway deletes a conversation after 30 days without
+  activity. The person's folder in `/data/inbox` and their T3 threads stay in the
+  pod, also after `ap user rm`, and any other person's agent can read them.
+- *Disk fills slowly.* A new volume is about 840 MB; a web app with its
+  `node_modules` adds about 70 MB, a Nix toolchain 100 MB or more, a thread under
+  1 MB. The node has 870 GB free (2026-12-31), and the volume has no enforced limit.
+  T3's worktree cleanup goes on, but inbox folders are not worktrees.
+- `/tmp` is emptied only when the pod is replaced. At 2Gi the kubelet evicts the
+  pod, which then starts again with the same `/data`.
+- `agent-env/settings.json` reaches a new volume only.
+
+The model credential, network rules and spend limit protect as before; the
+recreation never replaced that credential.
+
+**Look once a week**, about a minute:
+
+```sh
+kubectl -n agents-untrusted exec t3-0 -- sh -c '
+  du -xsh /data /data/inbox /data/nix /tmp
+  t3 auth session list
+  ls -la /data/home /data/home/.claude /data/home/.claude/skills
+  cat /data/home/.claude/settings.json /data/home/.claude/CLAUDE.md'
+```
+
+`No such file` for the last two is the normal state: nothing here creates them.
+`/data/inbox` is missing until the first message.
+The skills are `ap` and `nix`. A clean result does not prove that nothing was
+planted, since an agent can change what these commands print.
+
+**Recreate by hand at once** when you see a session, setting, hook or skill you
+did not make, an answer that mentions another person's affairs, or pages or
+messages nobody asked for (then replace the model credential too), and after
+`ap user rm` if that person's data has to go.
+
+**Turn the schedule back on** after any such planted change or leak, when people
+you do not know well get access, when `/data` passes 50 GB, or on 2027-02-01
+unless you decide otherwise.
+
+**Recreate by hand.** It works while the schedule is paused, takes about a minute
+and deletes everything on the volume, so copy what exists nowhere else first:
+
+```sh
+ap inbox pause     # messages wait; let running answers finish (/inbox in the bot)
+kubectl -n agents-untrusted exec t3-0 -- sh -c \
+  'cd /data && tar cz --exclude=node_modules $(ls -d inbox repos 2>/dev/null)' > untrusted-files.tgz
+kubectl -n agent-platform create job --from=cronjob/untrusted-recycle untrusted-recycle-manual
+kubectl -n agent-platform logs -f job/untrusted-recycle-manual   # ends "done: agents-untrusted recreated"
+kubectl -n agent-platform delete job untrusted-recycle-manual
+ap inbox resume
+```
+
+Then pair your devices again (step 13, item 8). Conversations go on in new threads
+with their recent history. T3 threads you started there yourself are gone.
+
+**Resume the schedule:** set `suspend: false`, commit and push. The next run is the
+following Monday at 04:00 UTC; between 04:00 and 05:00 on a Monday it starts at
+once. Do not suspend or resume with `kubectl`: Flux puts back what is in Git.
 
 **Keepalive of cluster-main's usage windows.** `agents/main-keepalive/`.
 Claude and Codex subscriptions meter use in 5-hour windows that start at the
@@ -325,7 +388,7 @@ threat of hostile content in `cluster-untrusted`):
   injection can leak it. Use a separate, spend-limited key for
   `cluster-untrusted`.
 - *Disk.* local-path does not enforce the 10Gi request; a runaway agent can
-  fill the node's disk until the next weekly wipe. `/tmp` is capped by the
+  fill the node's disk until the next recreation. `/tmp` is capped by the
   kubelet. Processes are capped at 4096 per pod (`podPidsLimit` in
   `bootstrap/kubelet-config.yaml`).
 - *The tailnet.* Anyone on the tailnet can reach both T3 servers, but T3
@@ -359,8 +422,8 @@ threat of hostile content in `cluster-untrusted`):
     the T3 server as well as the agent, but only that one: its session cannot
     reach `cluster-main` (no route: the internet rule excludes the tailnet and
     pod ranges, and `t3-ingress` admits only the proxy), and a pairing code it
-    leaks is useless without tailnet access. The weekly recreation replaces
-    the signing keys, so anything minted there dies within a week. In
+    leaks is useless without tailnet access. A recreation replaces
+    the signing keys, so anything minted there lasts until the next one. In
     `cluster-main`, anything an agent changes in T3 persists.
 - *The owner's devices render a hostile environment's output.* Pairing gives
   the device access to the server, not the reverse, but the laptop and phone
@@ -400,10 +463,11 @@ Platform pods (limits set here; the rest are upstream defaults):
 
 | ProxyClass `agent-env` proxies, t3-main and t3-untrusted (step 3) | 2 × 32Mi | 2 × 128Mi |
 | ProxyClass `observability` proxy, the metrics and logs UIs | 32Mi | 128Mi |
-| untrusted-recycle Job (weekly, a minute) | 16Mi | 32Mi |
+| untrusted-recycle Job (a minute per recreation) | 16Mi | 32Mi |
 | main-keepalive Job (every 10 minutes, seconds; the CLIs run inside t3-0) | 32Mi | 64Mi |
 
-Expected use at rest is around 1.4–1.8 GiB including the k3s server itself.
+This was estimated at 1.4–1.8 GiB at rest, k3s included. The node uses far more:
+see "Measured on france01" below.
 
 The whole node, with step 3 (DESIGN.md budget in the last column):
 
@@ -414,27 +478,74 @@ The whole node, with step 3 (DESIGN.md budget in the last column):
 | deployed services (step 4) | — | 1 GiB | 1 GB |
 | observability (step 5, see "Step 5: observability") | 184Mi | 400Mi | ~300–400 MiB, agreed with the owner |
 | `cluster-main` (`agents-main/t3`) | 2Gi | 3584Mi (3.5 GiB) | 3.5 GB |
-| `cluster-untrusted` (`agents-untrusted/t3`) | 768Mi | 1536Mi (1.5 GiB) | 1.5 GB |
+| `cluster-untrusted` (`agents-untrusted/t3`) | 768Mi | 2Gi | 2 GB |
 
 Measured for the agent-env image (under Docker, docs/agent-env.md): the T3
-server idles at about 210 MiB, so the two environments add about 420 MiB at
-rest and the node sits around 1.9–2.3 GiB. Each running Claude Code session
-adds its own memory on top; the requests (2Gi, 768Mi) are sized for work, not
-for idle, and the untrusted 1.5 GiB limit leaves room for a few concurrent
-sessions, not many. The image is about 1.13 GB on disk (about 490 MB
-compressed); both environments run the same tag, so the node stores it once.
-It counts against the image filesystem eviction threshold
-(`imagefs.available<10%`); keep at most one old tag around when upgrading.
+server idles at about 210 MiB. Each running Claude Code session adds its own
+memory on top; the requests (2Gi, 768Mi) are sized for work, not for idle. What
+the node really uses is under "Measured on france01" below.
+
+The image is about 1.13 GB on disk (about 490 MB compressed); both environments
+run the same tag, so the node stores it once. It counts against the image
+filesystem eviction threshold (`imagefs.available<10%`); keep at most one old tag
+around when upgrading.
 
 Limits add up to more than the 6.8 GiB allocatable once Flux's upstream 1Gi
 limits are counted; limits are ceilings, not reservations, and requests (about
-3.6 GiB) fit. Under memory pressure the kubelet evicts the pod furthest above
-its request first, which is `cluster-untrusted` by design (lowest request
-relative to its limit). With `LimitedSwap` each agent pod may swap in
-proportion to its request. Agent memory limits are set in
+3.6 GiB) fit. Under memory pressure the kubelet first evicts pods that are above
+their request, those with the lowest priority before the others. That is
+`cluster-untrusted` by design: PriorityClass `agents-untrusted` puts it below
+every other pod. While it is under its 768Mi, a pod over its own request goes
+first, usually `cluster-main`. An evicted pod starts again on the same volume.
+With `LimitedSwap` each agent pod may swap in proportion to its request, on top
+of its limit: 378Mi for `cluster-untrusted`. Agent memory limits are set in
 `agents/cluster-*/environment.yaml`.
 Lowering Flux's 1Gi limits is optional: after bootstrap, add a patch to
 `clusters/main/flux-system/kustomization.yaml`.
+
+**Measured on france01** (VictoriaMetrics, 14 days to 2026-12-31, working set;
+the node has 8326 MiB):
+
+| | Median | 99.9% | Peak |
+|---|---|---|---|
+| node | 5455 MiB | 6026 MiB | 6368 MiB |
+| node without `cluster-untrusted` | 5047 MiB | 5727 MiB | 6009 MiB |
+| outside pods: k3s, containerd, system, their file cache | 2817 MiB | 3974 MiB | 4366 MiB |
+| `cluster-main` | 1207 MiB | 2812 MiB | 3115 MiB |
+| `cluster-untrusted`, before the Telegram inbox | 410 MiB | 478 MiB | 806 MiB (start on a new volume) |
+
+The part outside pods is three times the 896Mi reserved for it, so requests that
+fit on paper do not prove that there is room. The PDS and knot in `atproto` came
+later and add about 120 MiB (limits: 2 GiB).
+
+`cluster-untrusted` with the inbox, on a laptop with the image's T3 and Claude
+Code, the real runner and a stand-in for the model that makes real tool calls
+(2026-12-31, working set):
+
+| Work | One agent | Two agents |
+|---|---|---|
+| a chat | 600 MiB | 838 MiB |
+| a page, ten tool calls | 792 MiB | 1122 MiB |
+| a web app: `npm install` and build through Nix | 1248 MiB | |
+| four pages, then two web apps, without a pause | 1585 MiB | 2161 MiB |
+
+T3 takes about 300 MiB, a working agent 150 and the `t3` command waiting for it
+100. An agent's process stays for 2 minutes after its answer, so messages in
+quick succession add up; the rows below the chats include such processes. The first `nix shell` on a new volume takes 610 MiB once,
+which would bring one agent's worst case to about 1.8 GiB (added up, not
+measured together).
+
+So 2 GiB holds one agent, and 1.5 GiB would not. Eviction starts when 7814 MiB
+are in use for 90 seconds. With `cluster-untrusted` at its full 2 GiB and today's
+`atproto`, the node would have passed that for 0.2% of those 14 days (about 20
+minutes); at 2.5 GiB, for 38%.
+
+Two agents at once need 3 GiB, and that needs a node with 16 GB: 5.0 GiB for
+everything but the two agent pods at its 99.9% level, 3.5 for `cluster-main`, 3
+for this pod, 0.5 for the threshold, and room for `atproto` to grow.
+
+To see whether the limit was reached since the pod started (`oom_kill`):
+`kubectl -n agents-untrusted exec t3-0 -- cat /sys/fs/cgroup/memory.events`.
 
 zram swap is capped at min(RAM/2, 4 GiB) with zstd. The kubelet uses
 `LimitedSwap`: only Burstable pods can swap, in proportion to their memory
@@ -841,7 +952,7 @@ years old, with Traefik on public 80/443, cert-manager, `portfolio`
 | The `tailnet` Traefik entry point comes from `services/traefik-tailnet.yaml` | It is in the node's `traefik-config.yaml`; `services/traefik-node-config.yaml` is a copy for `validate.sh` | k3s already owns HelmChartConfig `kube-system/traefik` on this server (image pin, ports). Two owners would overwrite each other. |
 | Flux reads the services repository over HTTPS with a token | SSH with a read-only deploy key (`services-repo-auth`: `identity`, `identity.pub`, `known_hosts`) | A deploy key is limited to one repository and can be created with `gh`. Fine-grained tokens can only be created in the browser. |
 | The panel waits for owner values | `panel-env` sets `PANEL_PUBLIC_ADDR: ""`, so only the tailnet listener runs | Without the Secret the panel pod cannot start, `apps` (`wait: true`) never becomes Ready, and `agents` and `observability` wait on `apps` |
-| Step 13, agent Secrets exist before the environments start | `agent-model` and `agent-github-ssh` are referenced with `optional: true`; `agent-model` is created by hand and not in Git | The environments start and can be paired without them. Add the Secrets later, or sign the provider in from T3 on `cluster-main` |
+| Step 13, agent Secrets exist before the environments start | `agent-model` and `agent-github-ssh` are referenced with `optional: true`; `cluster-main`'s `agent-model` is created by hand and not in Git | The environments start and can be paired without them. Add the Secrets later, or sign the provider in from T3 on `cluster-main` |
 | Email through Postmark | Proton SMTP: `AP_EMAIL_PROVIDER: smtp`, `smtp.protonmail.ch:587`, token in `gateway-env` | The owner's mail for `atrin.dev` is on Proton. `hello-world-nginx` was removed on 2026-12-10 at the owner's request |
 
 **User namespace.** Without `hostUsers: false`, uid 1000 in the
@@ -941,6 +1052,53 @@ change the domain, edit `apps/gateway/deployment.yaml`
 cannot move to another domain. If the new hosts are proxied, also restore the
 `cloudflare-origin-pull` TLS option and the `CF-Connecting-IP` limit in the
 route, as in `apps/pages/public-ingress.yaml`.
+
+### Users' apps
+
+People on your list can write to agents through the Telegram bot ("Telegram
+inbox" below) and publish through `cluster-untrusted`: each app at its own
+host `https://<app>.<user id>.tinyapps.atrin.dev/`, and links on
+`share.atrin.dev` for at most 7 days (`docs/pages-api.md`, "Users' shares").
+They only need Telegram, not the tailnet or T3. To let someone in:
+
+- They send `/start` to the bot, and you press Allow. Or
+- **OWNER** `ap user add telegram:<numeric user id> --name <name>`, or `ap user add
+  bluesky:did:plc:<id> --telegram <numeric user id>`. The Telegram account must be
+  that person's own: it writes, approves and publishes for them. Without
+  `--telegram` they cannot write to the bot, and you approve their apps yourself.
+  They have to open the bot once and press Start.
+
+The agent that answers them publishes without asking. Other agents there can run
+`ap share <page> --slug <app> --permanent --subdomain
+--user telegram:<id>`, or `ap share <page> --user telegram:<id>` for a link, and
+the bot asks that person first. `ap share list` shows the result,
+`ap share revoke <id>` takes one app down, and `ap user rm <user>` takes down
+all of a person's apps and links and closes the bot to them.
+
+The route is `apps/pages/public-user-ingress.yaml`. The certificate,
+`user-apps/certificate.yaml`, is the one object of this repository that
+the gateway edits; a Role and an admission policy
+(`apps/pages/public-user-cert.yaml`) limit it to adding and
+removing such hosts. It is a Flux Kustomization of its own that nothing waits
+for, so that a failed Let's Encrypt order does not hold back other updates. If the object is ever deleted, Flux creates it with no
+users' hosts, and the next approval puts them all back.
+
+What this leaves open:
+
+- These are other people's pages under `atrin.dev`, accepted because the owner
+  trusts them. A page that browsers flag as phishing can get the whole domain
+  flagged, the portfolio included. Moving to a domain used for nothing else
+  means the places listed under "Subdomain shares", the two `public-user-*`
+  files and the pattern in the admission policy.
+- They can set cookies for `atrin.dev` and are same-site with everything on it.
+- Users of `cluster-untrusted` share one identity, so one user's agent can use up
+  another's five questions an hour, or republish their page so that the approval
+  is refused. An agent that goes looking for another person's conversation ID
+  could publish under their subdomain while they are being answered; they would
+  see the bot's message.
+- The approval proves who agreed, not that the page is harmless.
+- One name that Let's Encrypt cannot validate blocks every new address, and in
+  the end the renewal of all of them. Watch the Certificate's `Ready` condition.
 
 ### Public services
 
@@ -1425,7 +1583,7 @@ in place it stays not Ready, and nothing else is affected.
 
    For `cluster-untrusted`, the same with `-n agents-untrusted` and
    `https://t3-untrusted.<tailnet>.ts.net`. **Repeat this for
-   `cluster-untrusted` after every weekly recreation (Mondays 04:00 UTC)**:
+   `cluster-untrusted` after every recreation**:
    the recreation deletes its database, so every device is unpaired and the
    environment comes back with a new ID; remove the old entry on each device
    and pair again. `cluster-main` stays paired while each device uses it at
@@ -1477,6 +1635,53 @@ in place it stays not Ready, and nothing else is affected.
 (Flux scaled up in the middle of a run):
 `kubectl -n agents-untrusted delete pod t3-0`; the StatefulSet recreates it
 on a new volume.
+
+### Telegram inbox
+
+People on the owner's list write to the Telegram bot, an agent in
+`cluster-untrusted` answers, and it can publish apps under their own subdomain
+("Users' apps" above). Read "What this does not protect" in
+[../docs/inbox.md](../docs/inbox.md) first: people are separated by context, not
+by a security boundary, and an agent can leak the pod's model credential.
+
+The settings are in place: `AP_INBOX_IDENTITY` in `apps/gateway/deployment.yaml`,
+`AP_INBOX` in `agents/cluster-untrusted/environment.yaml` and the API key in
+`agents/cluster-untrusted/agent-model.enc.yaml`. They do nothing until the images
+have the inbox:
+
+1. **OWNER** Give that API key a spend limit in the Anthropic console, and use it
+   for nothing else.
+2. **OWNER** Wait for the image builds of the merge commit and set `newTag` to it
+   in `apps/pages/kustomization.yaml`, `apps/gateway/kustomization.yaml`,
+   `apps/panel/kustomization.yaml` and `agents/base/kustomization.yaml`. The last
+   one restarts both T3 servers, which interrupts running threads.
+3. Check the certificate of the users' apps. Flux does not report it, and until it
+   is Ready browsers refuse new addresses:
+
+   ```sh
+   kubectl -n agent-platform get certificate pages-public-user-tls
+   ```
+
+   Then check that the runner has started:
+
+   ```sh
+   kubectl -n agents-untrusted logs t3-0 | grep 'ap inbox'
+   # ap inbox: waiting for T3 in /data/t3
+   # ap inbox: started, runner <T3 environment ID>, 1 jobs at once
+   ```
+
+   `claim failed ... inbox_unavailable` means that the gateway has no
+   `AP_INBOX_IDENTITY`; `forbidden` means that it is another identity.
+4. **OWNER** Let yourself in first and try it: `ap user add telegram:<your id>
+   --name <name>`, then write to the bot. The turn appears in T3 on
+   `cluster-untrusted`, in a project with that name. No real model or real
+   Telegram was part of the tests.
+5. Others send `/start` to the bot, and you press Allow.
+
+**Pause:** `ap inbox pause` keeps messages queued, `ap inbox resume` goes on.
+**Stop one person:** `ap user rm telegram:<id>`, which also takes their apps and
+links down. **Turn it off:** remove both settings and push. After a
+recreation nothing has to be done: threads go on with their recent history.
 
 ### Step 5 (first half): observability
 
@@ -1756,7 +1961,7 @@ The whole node with step 4 (replaces the step 3 table above):
 | platform pods, incl. 5 tailnet proxies and Postgres | ~1.0 GiB | ~1.7 GiB without Flux's 4 × 1Gi | |
 | deployed services | ≤ 1Gi | 1Gi (quota) | 1 GB |
 | `cluster-main` | 2Gi | 3584Mi | 3.5 GB |
-| `cluster-untrusted` | 768Mi | 1536Mi | 1.5 GB |
+| `cluster-untrusted` | 768Mi | 2Gi | 2 GB |
 
 The platform's share is now above the ~2 GB line when limits are counted
 (about 2.8 GiB with the reserved memory) and close to it by requests (about
@@ -1960,7 +2165,8 @@ datreeio/CRDs-catalog). It checks that every Secret key the apps and agents
 reference exists in a template for the same namespace, checks the step 3
 isolation invariants with jq (no RBAC for `agents-*` ServiceAccounts, no API
 token or host access in the agent pods, memory limits as in the contract,
-GitHub access in `agents-main` only, default deny and the exact ingress/egress
+GitHub access in `agents-main` only, the Telegram inbox in `agents-untrusted`
+only, default deny and the exact ingress/egress
 rules in both agent namespaces, Garage closed to other namespaces, the
 recycler's Role limited to scaling `t3`, no Role or ClusterRole granting
 `pods/exec`, `pods/attach` or `pods/portforward`, no init containers and no

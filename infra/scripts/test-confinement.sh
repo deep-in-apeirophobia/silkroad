@@ -15,6 +15,8 @@
 #     (so the Role is enough and Helm's release Secrets pass the policy);
 #     RBAC objects, other namespaces and non-Helm Secrets are refused;
 #   - as the gateway: Secrets svc-* (Opaque) only; reads as the contract says;
+#     in agent-platform, only the names on the users' certificate
+#     (infra/apps/pages/public-user-cert.yaml);
 #   - a privileged Pod in services is refused by Pod Security.
 #
 # Needs kube-apiserver and etcd (nix shell nixpkgs#kubernetes nixpkgs#etcd),
@@ -27,6 +29,8 @@ set -euo pipefail
 INFRA="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FLUX_VERSION="${FLUX_VERSION:-v2.10.1}"
 TRAEFIK_CHART_VERSION="${TRAEFIK_CHART_VERSION:-40.1.0}"
+# For its CRDs. The node's cert-manager is not managed by this repository.
+CERT_MANAGER_VERSION="${CERT_MANAGER_VERSION:-v1.19.2}"
 
 for t in kube-apiserver etcd kubectl helm openssl curl jq yq; do
   command -v "$t" >/dev/null || { echo "missing $t"; exit 2; }
@@ -94,6 +98,9 @@ awk 'BEGIN{RS="\n---\n"; ORS="\n---\n"} /\nkind: CustomResourceDefinition\n/' "$
 kubectl apply --server-side -f "$work/flux-crds.yaml" >/dev/null
 (cd "$work" && helm pull traefik --repo https://traefik.github.io/charts --version "$TRAEFIK_CHART_VERSION" --untar)
 kubectl apply --server-side -f "$work/traefik/crds/" >/dev/null
+curl --http1.1 -fsSL -m 120 -o "$work/cert-manager.yaml" \
+  "https://github.com/cert-manager/cert-manager/releases/download/$CERT_MANAGER_VERSION/cert-manager.crds.yaml"
+kubectl apply --server-side -f "$work/cert-manager.yaml" >/dev/null
 kubectl wait --for condition=Established crd --all --timeout 60s >/dev/null
 
 echo "# applying infra/services (owner placeholders filled with test values)"
@@ -108,6 +115,8 @@ render "$INFRA/services" \
 kubectl apply --server-side -f "$work/services.yaml" 2>&1 | grep -v 'no matches for kind "HelmChartConfig"' \
   | grep -v '\.sops: field not declared in schema' \
   | grep -iE 'error|denied|forbidden' && { echo "applying infra/services failed"; exit 1; }
+kubectl apply --server-side -n agent-platform -f "$INFRA/user-apps/certificate.yaml" \
+  -f "$INFRA/apps/pages/public-user-cert.yaml" >/dev/null
 for _ in $(seq 1 20); do   # policies take a moment to become active
   kubectl get validatingadmissionpolicies.admissionregistration.k8s.io agent-platform-services-helmreleases \
     -o jsonpath='{.status.typeChecking}' >/dev/null 2>&1 && break
@@ -267,6 +276,30 @@ expect allow "read events" "${as_gateway[@]}" get events -n services
 expect deny "pods/exec (can-i)" "${as_gateway[@]}" auth can-i create pods/exec -n services --quiet
 expect allow "delete the kept volume (purge)" "${as_gateway[@]}" delete pvc thing-data -n services --wait=false
 expect deny "anything in kube-system (can-i)" "${as_gateway[@]}" auth can-i get secrets -n kube-system --quiet
+
+# cert <jq filter>: the users' certificate as the gateway sees it, changed.
+cert() { kubectl get certificate pages-public-user-tls -n agent-platform -o json | jq "$1 | {spec}"; }
+patch_cert() {  # patch_cert <want> <description> <jq filter>
+  expect "$1" "certificate: $2" "${as_gateway[@]}" patch certificate pages-public-user-tls -n agent-platform --type merge -p "$(cert "$3")"
+}
+own="deny~agent-platform-gateway-certificate"
+patch_cert allow "add a Telegram user's app" '.spec.dnsNames += ["test.1234567.tinyapps.atrin.dev"]'
+patch_cert allow "add a Bluesky user's app" '.spec.dnsNames += ["test.ewvi7nxzyoun6zhxrhs64oiz.tinyapps.atrin.dev"]'
+patch_cert allow "remove an app" '.spec.dnsNames -= ["test.1234567.tinyapps.atrin.dev"]'
+patch_cert "$own" "a host of the owner's" '.spec.dnsNames += ["atrin.dev"]'
+patch_cert "$own" "one level below the domain" '.spec.dnsNames += ["hello.tinyapps.atrin.dev"]'
+patch_cert "$own" "a name Let's Encrypt refuses (my--app)" '.spec.dnsNames += ["my--app.1234567.tinyapps.atrin.dev"]'
+for m in '{"annotations":{"acme.cert-manager.io/http01-override-ingress-name":"x"}}' '{"labels":{"a":"b"}}' '{"finalizers":["a.example/b"]}'; do
+  expect "$own" "certificate: metadata $m" "${as_gateway[@]}" patch certificate pages-public-user-tls -n agent-platform --type merge -p "{\"metadata\":$m}"
+done
+patch_cert "$own" "a wildcard" '.spec.dnsNames += ["*.1234567.tinyapps.atrin.dev"]'
+patch_cert "$own" "no names" '.spec.dnsNames = []'
+patch_cert "$own" "write to another Secret" '.spec.secretName = "gateway-env"'
+patch_cert "$own" "another issuer" '.spec.issuerRef.name = "other"'
+patch_cert "$own" "a new field (secretTemplate)" '.spec.secretTemplate = {labels: {a: "b"}}'
+expect deny "another certificate" "${as_gateway[@]}" patch certificate pages-public-tls -n agent-platform --type merge -p '{"spec":{"dnsNames":["x.1.tinyapps.atrin.dev"]}}'
+expect deny "delete the certificate" "${as_gateway[@]}" delete certificate pages-public-user-tls -n agent-platform
+expect deny "read Secrets in agent-platform" "${as_gateway[@]}" get secret pages-public-user-tls -n agent-platform
 
 echo
 echo "## namespace services"
