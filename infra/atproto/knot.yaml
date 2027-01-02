@@ -20,6 +20,9 @@ data:
   KNOT_MAX_THREADS: "2"
   KNOT_XRPC_TRUSTED_PROXY_HEADER: x-forwarded-for
   KNOT_XRPC_TRUSTED_PROXIES: 10.42.0.0/24
+  # Who outside may read a new private repository. Unset means Tangled's mirror.
+  # Each repository copies the list when it is made.
+  KNOT_SYNC_INDEXERS: "[]"
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -51,6 +54,9 @@ spec:
     metadata:
       labels:
         app: knot
+      annotations:
+        # Change this together with the ConfigMap: the knot reads it at start.
+        atrin.dev/config: "2027-01-02"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
