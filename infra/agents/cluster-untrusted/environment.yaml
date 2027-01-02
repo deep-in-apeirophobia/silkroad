@@ -32,6 +32,10 @@ spec:
             # limit below kills the whole pod.
             - name: AP_INBOX
               value: "1"
+            # Make pairing codes for /mobile and sign removed people out
+            # (infra/README.md, "T3 Code on phones"). Off.
+            # - name: AP_INBOX_MOBILE
+            #   value: "1"
           # 1.5 GiB (DESIGN.md, memory budget). The low request makes this pod
           # the first evicted under node memory pressure, before cluster-main.
           resources:

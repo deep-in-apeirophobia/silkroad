@@ -93,7 +93,7 @@ requires `chat.type == "private"` and `chat.id == from.id`.
   characters, send as plain text.
 - `ap user rm` takes the person's apps and links down and takes effect at once:
   queued messages are deleted, active jobs lose their lease and no further reply
-  is sent.
+  is sent. Phones they paired are signed out by the runner, within a minute or two.
 - The owner may allow their own ID. Their text that is not an owner command then
   goes to the inbox instead of "Unknown command".
 
@@ -103,6 +103,8 @@ pinned conversation or else the latest, `/apps` lists their apps and links with
 Remove buttons, `/help`. Commands for the owner, added to the current
 ones: `/inbox` lists people with their queued and running jobs, and has Pause
 and Resume buttons. While paused, messages are queued and not claimed.
+
+With "T3 Code on a phone" (below) turned on there is also `/mobile`.
 
 Version 1 is text only. A message without text gets "I can only read text for
 now". Edits are ignored.
@@ -313,10 +315,133 @@ the share: `/shares` and `ap share list` show it with the person's name, and the
 owner can revoke it there. Sharing any other page still needs the owner, or with
 `--user` that person's approval.
 
+## T3 Code on a phone
+
+Off by default. People of the inbox can use the T3 Code app on the
+`cluster-untrusted` server, without the tailnet, to start threads and switch
+between them. "T3 Code on phones" in `infra/README.md` turns it on.
+
+### What each person sees
+
+T3 has no users. A paired phone gets scopes for kinds of calls, and none of them
+is limited to a project or a thread (0.1.15; the scopes are the same in 0.1.18
+and in the nightly of 2026-12-31). So **everyone who pairs sees everything on that
+server**:
+
+- the name, project and every conversation of everyone the bot answers, also of
+  those who only use Telegram, and the threads the owner has there;
+- everyone's files, and any other file the server can read, such as the gateway
+  token and T3's signing keys. The model key is in no file, but any agent there
+  can print it. All of this an agent can read for a Telegram user already;
+- they can write in anyone's thread, stop it, rename it or delete it.
+
+They do not get T3's terminal, its settings or the list of paired devices. That
+keeps the app simple and is not a boundary: whoever may start an agent with full
+access can have it run any command. T3's `SECURITY.md` says so too. The welcome
+message and `/help` tell people that others can read along.
+
+One T3 server per person would separate them. An idle one takes 200 to 250 MiB,
+and each open agent at least 115 MiB more ("What this does not protect").
+
+### Getting in
+
+`/mobile` makes a `pair` job. The runner makes the person's project if they have
+none yet, and a one-time code valid for 15 minutes:
+
+```
+t3 auth pairing create --json --label=inbox:<person.id> --ttl=15m \
+  --scope=orchestration:read --scope=orchestration:operate --scope=filesystem:read
+```
+
+The gateway sends the code and `AP_INBOX_T3_URL` to the person and stores
+neither. The app has no link that fills them in: its store versions ignore the
+address and code in one, on purpose. At most 10 codes a day per person.
+
+Without `filesystem:read` the app would show no images or files, and would warn
+that the pairing is from an old version.
+
+### Getting out
+
+`ap user rm` makes an `unpair` job for whoever ever sent `/mobile`. T3 puts a
+code's label on the session it is exchanged for, whatever name the phone gives
+itself, so the runner revokes the unused codes and the sessions labelled
+`inbox:<person.id>`. T3 closes their connections at once. Until that is done
+`ap inbox users` shows the person with 1 running. The job is repeated until it
+works; after three failures the owner gets a message with the commands to do it
+by hand. `/mobile` waits for it if the person is let in again.
+
+It does not undo what they did: threads they started go on, and an agent they
+asked to could have made a session with another label. If you removed someone
+because you no longer trust them, recreate the environment (`infra/README.md`,
+"Weekly recreation of cluster-untrusted").
+
+### Threads in the app
+
+- The app and the bot share the project, not the conversations. The app shows the
+  bot's threads, and the person can go on in one, but what is said there is not
+  sent to Telegram. The agent knows it at the next Telegram message, unless the
+  thread is new by then. Threads started in the app do not appear in `/threads`.
+- The limits per person count Telegram messages only. In the app nothing limits
+  how much someone sends, how many agents run at once or which model they use.
+  What does: the API key's spend limit, and the pod's memory, which kills every
+  agent in the pod when it runs out.
+- `ap share --conversation` needs a conversation, and an app also a running job
+  for it. A thread from the app has neither, so its agent cannot publish; the
+  `CLAUDE.md` has it send the person to Telegram.
+- No push notifications: T3 sends them through T3 Connect only, to the account
+  the server is linked to.
+- The weekly recreation deletes the threads started in the app, and signs every
+  phone out. People then add the environment again with a new code. Bot
+  conversations go on as before.
+
+### Jobs
+
+`pair` and `unpair` jobs have a queue of their own, so that they never wait for an
+agent's turn and pausing the inbox does not hold up a removal. The runner takes
+them if `AP_INBOX_MOBILE=1`, one at a time.
+
+- `POST /v1/inbox/access/claim`: like `/v1/inbox/claim`. The job has only
+  `person` besides `job`.
+- `POST /v1/inbox/jobs/{id}/access` finishes either: `204`. A `pair` job with
+  `{"code", "expires_at"}`, which sends the code, an `unpair` job without.
+- `heartbeat` and `fail` work as for the others, except that an `unpair` job does
+  not need an allowed person and is never given up.
+
+### Checked against T3 0.1.15
+
+With the release binary behind Traefik 3.7.16, TLS, the route rule of
+`infra/agents/untrusted-mobile` and a script that follows the app's own exchange
+(`packages/client-runtime/src/authorization/remote.ts`):
+
+- Pairing, reading, starting a thread and writing in another person's all work
+  over HTTPS and WebSocket; the terminal and the device list are refused. A code
+  works once.
+- Traefik sends `X-Forwarded-Proto: wss` with a WebSocket. T3 only knows `https`
+  there and refuses the app's signed request (`request_mismatch`), so the route
+  sets the header.
+- Revoking a session closed its open WebSocket at once; the next request got 401.
+- `t3 auth session list` prints `connected: false` for every session, because it
+  is another process than the server.
+- T3 sends something on every WebSocket every 20 seconds, so a proxy does not
+  take it for idle.
+
+Not checked: the real app on a phone, Cloudflare in front, and a real model.
+
+### Why not another way
+
+| | |
+|---|---|
+| T3 Connect (T3's relay) | Everyone would have to sign in to the owner's T3 account, and would see every server on it. The only one with notifications |
+| T3 guest links | One thread, in a browser, for 24 hours, each message approved by the owner. Needs T3 Connect |
+| Tailscale | Decided against: no tailnet access |
+| A proxy that hides other people's threads | It would have to understand T3's whole WebSocket protocol, about 200 calls that change with each release, and an agent could still read everything |
+| One T3 server per person | Real separation, for 200 to 250 MiB each and a hostname, volume, identity and runner per person |
+
 ## Storage
 
 One migration adds people, conversations, inbox messages and jobs, a
 conversation reference on `messages` and on `page_shares`, and the paused flag.
+Another adds to people whether they ever asked for a pairing code.
 
 - An inbox message is committed before the poller moves its offset past the
   update, and is unique by chat and Telegram message ID, so a restart neither
@@ -351,6 +476,8 @@ conversation reference on `messages` and on `page_shares`, and the paused flag.
 | pod | `AP_INBOX_CONCURRENCY` | `1`, for the pod's 1.5 GiB |
 | pod | `AP_INBOX_PROVIDER`, `AP_INBOX_MODEL` | `claudeAgent`, `claude-sonnet-5-5` |
 | pod | `AP_INBOX_ROUTER_MODEL` | `haiku` |
+| gateway | `AP_INBOX_T3_URL` | none: no `/mobile`. The T3 server's public HTTPS address |
+| pod | `AP_INBOX_MOBILE` | off; `1` makes the runner take `pair` and `unpair` jobs |
 
 Setting `AP_INBOX_IDENTITY` with bot commands off is a startup error. No
 NetworkPolicy change is needed: the pod already reaches the gateway.
@@ -362,7 +489,8 @@ the pod runs as the same user with the same gateway token. A person who gets
 their agent to misbehave could make it read other people's folders and T3
 threads, or call the inbox API as the runner. Allow only people whom you would
 trust with each other's messages. A hard boundary needs a pod and identity per
-person; the API would not have to change for that.
+person; the API would not have to change for that. With "T3 Code on a phone" on,
+reading each other's messages takes no misbehaving agent: the app shows them.
 
 - An agent can read the pod's model credential and has internet access. Use a
   key with a spend limit that is used for nothing else, not the Claude

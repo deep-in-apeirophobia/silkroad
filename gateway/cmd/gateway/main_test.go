@@ -174,18 +174,23 @@ func TestTelegramCommandsOwner(t *testing.T) {
 
 func TestCheckInbox(t *testing.T) {
 	for _, c := range []struct {
-		identity string
-		commands bool
-		ok       bool
+		identity, t3URL string
+		commands        bool
+		ok              bool
 	}{
-		{"", false, true},
-		{"sa:agents-untrusted:agent", true, true},
-		{"inbox-runner", true, true},
-		{"sa:agents-untrusted:agent", false, false},
-		{"admin", true, false},
-		{"sa:x", true, false},
+		{"", "", false, true},
+		{"sa:agents-untrusted:agent", "", true, true},
+		{"inbox-runner", "", true, true},
+		{"sa:agents-untrusted:agent", "", false, false},
+		{"admin", "", true, false},
+		{"sa:x", "", true, false},
+		{"inbox-runner", "https://t3.example.com", true, true},
+		{"", "https://t3.example.com", true, false},
+		{"inbox-runner", "http://t3.example.com", true, false},
+		{"inbox-runner", "https://t3.example.com/", true, false},
+		{"inbox-runner", "t3.example.com", true, false},
 	} {
-		if err := checkInbox(c.identity, c.commands); (err == nil) != c.ok {
+		if err := checkInbox(c.identity, c.t3URL, c.commands); (err == nil) != c.ok {
 			t.Error(c, err)
 		}
 	}

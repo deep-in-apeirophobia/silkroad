@@ -174,12 +174,19 @@ func (c *cmd) inboxRun(args []string) error {
 	}
 	r.logf("started, runner %s, %d jobs at once", r.runnerID, workers)
 	var wg sync.WaitGroup
-	for range workers {
+	work := func(claim string) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r.work(ctx)
+			r.work(ctx, claim)
 		}()
+	}
+	for range workers {
+		work("/v1/inbox/claim")
+	}
+	if c.getenv("AP_INBOX_MOBILE") == "1" {
+		r.logf("pairing phones too")
+		work("/v1/inbox/access/claim")
 	}
 	wg.Wait()
 	r.logf("stopped")
@@ -213,11 +220,12 @@ func (r *inboxRunner) call(ctx context.Context, path string, in, out any) error 
 	return nil
 }
 
-func (r *inboxRunner) work(ctx context.Context) {
+// work claims jobs at one of the gateway's two queues and does them, one by one.
+func (r *inboxRunner) work(ctx context.Context, claim string) {
 	delay := r.time.retryMin
 	for ctx.Err() == nil {
 		var j inboxJob
-		err := r.call(ctx, "/v1/inbox/claim?wait="+strconv.Itoa(r.time.claimWait), map[string]string{"runner": r.runnerID}, &j)
+		err := r.call(ctx, claim+"?wait="+strconv.Itoa(r.time.claimWait), map[string]string{"runner": r.runnerID}, &j)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -258,6 +266,10 @@ func (r *inboxRunner) handle(ctx context.Context, j *inboxJob) {
 		err = r.route(runCtx, jobCtx, j)
 	case "run":
 		err = r.run(runCtx, jobCtx, j)
+	case "pair":
+		err = r.pair(runCtx, jobCtx, j)
+	case "unpair":
+		err = r.unpair(runCtx, jobCtx, j)
 	default:
 		err = fmt.Errorf("this runner does not know %q jobs", j.Job.Kind)
 	}
@@ -427,6 +439,35 @@ func (r *inboxRunner) run(ctx, jobCtx context.Context, j *inboxJob) error {
 		return err
 	}
 	return r.complete(jobCtx, j, turn.Reply)
+}
+
+// deviceLabel marks the codes and sessions made for a person. T3 puts a code's
+// label on the session it is exchanged for, whatever the device calls itself.
+func deviceLabel(personID string) string { return "inbox:" + personID }
+
+// pair answers a pair job with a one-time code for the T3 Code app. The
+// person's project is made first, so that they find it in the app.
+func (r *inboxRunner) pair(ctx, jobCtx context.Context, j *inboxJob) error {
+	dir := filepath.Join(r.dir, j.Person.ID)
+	if err := writePersonFolder(dir, j.Person.ID, j.Person.Name); err != nil {
+		return err
+	}
+	if err := r.t3.addProject(ctx, dir, personName(j.Person.Name)); err != nil {
+		return err
+	}
+	code, expires, err := r.t3.pairingCode(ctx, deviceLabel(j.Person.ID))
+	if err != nil {
+		return err
+	}
+	return r.jobCall(jobCtx, j, "access", map[string]any{"code": code, "expires_at": expires}, nil)
+}
+
+// unpair answers an unpair job once T3 has no code or session of the person.
+func (r *inboxRunner) unpair(ctx, jobCtx context.Context, j *inboxJob) error {
+	if err := r.t3.revokeDevices(ctx, deviceLabel(j.Person.ID)); err != nil {
+		return err
+	}
+	return r.jobCall(jobCtx, j, "access", map[string]any{}, nil)
 }
 
 // resume looks for what an earlier attempt left, so that the agent does not get

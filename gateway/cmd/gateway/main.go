@@ -81,6 +81,7 @@ type config struct {
 	ownerTGUser    string
 	tgCommands     string
 	inboxIdentity  string
+	inboxT3URL     string
 	emailProvider  string
 	emailToken     string
 	emailFrom      string
@@ -137,6 +138,7 @@ func loadConfig() config {
 		ownerTGUser:    get("AP_OWNER_TELEGRAM_USER_ID", ""),
 		tgCommands:     get("AP_TELEGRAM_COMMANDS", "on"),
 		inboxIdentity:  get("AP_INBOX_IDENTITY", ""),
+		inboxT3URL:     get("AP_INBOX_T3_URL", ""),
 		emailProvider:  get("AP_EMAIL_PROVIDER", "postmark"),
 		emailToken:     get("AP_EMAIL_TOKEN", ""),
 		emailFrom:      get("AP_EMAIL_FROM", ""),
@@ -214,7 +216,7 @@ func run(log *slog.Logger) error {
 			return err
 		}
 	}
-	if err := checkInbox(cfg.inboxIdentity, bot != nil); err != nil {
+	if err := checkInbox(cfg.inboxIdentity, cfg.inboxT3URL, bot != nil); err != nil {
 		return err
 	}
 	if cfg.emailToken != "" {
@@ -349,6 +351,7 @@ func run(log *slog.Logger) error {
 		ShareCertificate:    shareCert,
 		TelegramOwner:       botOwner,
 		InboxIdentity:       cfg.inboxIdentity,
+		InboxT3URL:          cfg.inboxT3URL,
 		ArtifactMaxBytes:    objects.artifactMax,
 
 		Services: services,
@@ -397,7 +400,7 @@ func run(log *slog.Logger) error {
 	log.Info("gateway listening", "addr", ln.Addr().String(), "db", cfg.dbPath, "channels", channels,
 		"default_channel", defaultChannel, "sa_auth", reviewer != nil, "storage", objects.pages != nil,
 		"services", services.Repo != nil, "cluster", cluster != nil, "postgres", services.Databases != nil,
-		"viewers", len(viewers), "telegram_commands", bot != nil, "inbox", cfg.inboxIdentity != "",
+		"viewers", len(viewers), "telegram_commands", bot != nil, "inbox", cfg.inboxIdentity != "", "inbox_t3_url", cfg.inboxT3URL,
 		"github_app", githubApp.App != nil, "github_app_repositories", len(githubApp.Installations))
 
 	select {
@@ -417,9 +420,17 @@ func run(log *slog.Logger) error {
 	return err
 }
 
-// checkInbox validates AP_INBOX_IDENTITY. The inbox reads its messages from
-// the bot's command poller.
-func checkInbox(identity string, commands bool) error {
+// checkInbox validates AP_INBOX_IDENTITY and AP_INBOX_T3_URL. The inbox reads
+// its messages from the bot's command poller.
+func checkInbox(identity, t3URL string, commands bool) error {
+	if t3URL != "" {
+		if identity == "" {
+			return errors.New("AP_INBOX_T3_URL needs AP_INBOX_IDENTITY")
+		}
+		if err := server.ValidInboxT3URL(t3URL); err != nil {
+			return fmt.Errorf("AP_INBOX_T3_URL %q %w", t3URL, err)
+		}
+	}
 	switch {
 	case identity == "":
 		return nil

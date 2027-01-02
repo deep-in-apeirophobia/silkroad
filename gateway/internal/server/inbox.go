@@ -130,6 +130,11 @@ type inboxRunClaim struct {
 	History      []inboxEntryView      `json:"history"`
 }
 
+type inboxAccessClaim struct {
+	Job    inboxJobView   `json:"job"`
+	Person inboxPersonRef `json:"person"`
+}
+
 func excerpt(text string, runes int) string {
 	n := 0
 	for i := range text {
@@ -144,6 +149,9 @@ func excerpt(text string, runes int) string {
 func inboxClaimJSON(c *store.InboxClaim) any {
 	job := inboxJobView{c.Job.ID, c.Job.Kind, c.Job.Attempt, rfc3339(c.Job.LeaseExpiresAt)}
 	person := inboxPersonRef{c.Person.ID, c.Person.Name}
+	if c.Job.Kind == store.JobPair || c.Job.Kind == store.JobUnpair {
+		return inboxAccessClaim{job, person}
+	}
 	msgs := make([]inboxMessageView, 0, len(c.Messages))
 	for _, m := range c.Messages {
 		msgs = append(msgs, inboxMessageView{m.ID, m.Text, rfc3339(m.SentAt)})
@@ -173,6 +181,12 @@ func inboxClaimJSON(c *store.InboxClaim) any {
 func validInboxID(v string) bool { return v != "" && len(v) <= inboxMaxIDBytes }
 
 func (s *Server) handleInboxClaim(w http.ResponseWriter, r *http.Request) {
+	s.inboxPoll(w, r, &s.inboxPolled, nil)
+}
+
+// inboxPoll holds a claim open until claim returns a job or the time is up.
+// polled, guarded by inboxMu, records that the runner asked.
+func (s *Server) inboxPoll(w http.ResponseWriter, r *http.Request, polled *time.Time, claim func(context.Context) (any, error)) {
 	wait := time.Duration(0)
 	if r.URL.Query().Has("wait") {
 		n, err := strconv.Atoi(r.URL.Query().Get("wait"))
@@ -192,19 +206,22 @@ func (s *Server) handleInboxClaim(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "runner must be the T3 environment id", "")
 		return
 	}
+	if claim == nil {
+		claim = func(ctx context.Context) (any, error) { return s.claimInboxJob(ctx, req.Runner) }
+	}
 	ctx := r.Context()
 	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
 	for {
 		s.inboxMu.Lock()
-		s.inboxPolled = s.now()
+		*polled = s.now()
 		s.inboxMu.Unlock()
 		changed := s.inboxChanged() // before looking, so nothing slips between
 		if s.stopping.Err() != nil {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		claim, err := s.claimInboxJob(ctx, req.Runner)
+		job, err := claim(ctx)
 		if ctx.Err() != nil {
 			return // the runner hung up; a job just claimed waits out its lease
 		}
@@ -212,11 +229,8 @@ func (s *Server) handleInboxClaim(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, "claim inbox job", err)
 			return
 		}
-		if claim != nil {
-			if claim.Job.Kind == store.JobRun {
-				s.inboxTyping(claim.Person.TelegramID) // the first heartbeat is 30 s away
-			}
-			writeJSON(w, http.StatusOK, inboxClaimJSON(claim))
+		if job != nil {
+			writeJSON(w, http.StatusOK, job)
 			return
 		}
 		recheck := time.NewTimer(inboxRecheck)
@@ -234,13 +248,29 @@ func (s *Server) handleInboxClaim(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) claimInboxJob(ctx context.Context, runner string) (*store.InboxClaim, error) {
-	claim, dead, err := s.st.ClaimInboxJob(ctx, runner, s.now(), func(j store.InboxJob) store.InboxCompose {
-		return s.inboxFailed(j.ID, "the runner's lease ran out on every attempt", "")
-	})
+func (s *Server) inboxLeaseRanOut(j store.InboxJob) store.InboxCompose {
+	return s.inboxFailed(j, "the runner's lease ran out on every attempt", "")
+}
+
+// claimInboxJob returns the wire form of the next route or run job, or nil.
+func (s *Server) claimInboxJob(ctx context.Context, runner string) (any, error) {
+	claim, dead, err := s.st.ClaimInboxJob(ctx, runner, s.now(), s.inboxLeaseRanOut)
 	if err != nil {
 		return nil, err
 	}
+	s.inboxClaimed(claim, dead)
+	if claim == nil {
+		return nil, nil
+	}
+	if claim.Job.Kind == store.JobRun {
+		s.inboxTyping(claim.Person.TelegramID) // the first heartbeat is 30 s away
+	}
+	return inboxClaimJSON(claim), nil
+}
+
+// inboxClaimed counts and logs a claim, nil if there was no job, and the jobs
+// given up on the way.
+func (s *Server) inboxClaimed(claim *store.InboxClaim, dead []store.InboxJob) {
 	for _, j := range dead {
 		s.mInboxJobs.Inc(j.Kind, "expired")
 		s.mInboxJobs.Inc(j.Kind, "failed")
@@ -256,7 +286,6 @@ func (s *Server) claimInboxJob(ctx context.Context, runner string) (*store.Inbox
 		s.log.Info("inbox job claimed", "job", claim.Job.ID, "kind", claim.Job.Kind, "attempt", claim.Job.Attempt,
 			"conversation", claim.Job.ConversationID)
 	}
-	return claim, nil
 }
 
 // decodeInboxJob reads a job call's body into req, whose attempt field
@@ -297,7 +326,9 @@ func (s *Server) handleInboxHeartbeat(w http.ResponseWriter, r *http.Request) {
 		s.inboxJobError(w, "inbox heartbeat", err)
 		return
 	}
-	s.inboxTyping(p.TelegramID)
+	if p.Status == store.PersonAllowed { // not while someone is being removed
+		s.inboxTyping(p.TelegramID)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"lease_expires_at": rfc3339(until)})
 }
 
@@ -425,7 +456,9 @@ func (s *Server) handleInboxFail(w http.ResponseWriter, r *http.Request) {
 	if msg == "" {
 		msg = "no error given"
 	}
-	kind, gaveUp, err := s.st.FailInboxJob(r.Context(), id, req.Attempt, msg, s.now(), s.inboxFailed(id, msg, req.ThreadURL))
+	kind, gaveUp, err := s.st.FailInboxJob(r.Context(), id, req.Attempt, msg, s.now(), func(j store.InboxJob) store.InboxCompose {
+		return s.inboxFailed(j, msg, req.ThreadURL)
+	})
 	if err != nil {
 		s.inboxJobError(w, "fail inbox job", err)
 		return
@@ -475,23 +508,35 @@ func (s *Server) inboxNotice(body string) store.InboxCompose {
 // usageLimit matches what providers say when a quota or a balance is used up.
 var usageLimit = regexp.MustCompile(`(?i)(usage|rate|spend\w*|hour|weekly) limit|credit balance|quota`)
 
-// inboxFailed tells the person that a job was given up, and the owner why.
-func (s *Server) inboxFailed(jobID, errMsg, threadURL string) store.InboxCompose {
+// inboxFailed tells the person that a job was given up, and the owner why. For
+// an unpair job, which goes on, it tells only the owner.
+func (s *Server) inboxFailed(j store.InboxJob, errMsg, threadURL string) store.InboxCompose {
 	return func(p store.InboxPerson, c store.InboxConversation) []store.Message {
 		text := "Sorry, something went wrong and I could not answer. Please send your message again later."
 		if usageLimit.MatchString(errMsg) {
 			text = "Sorry, the agent has reached its usage limit, so I could not answer. Please send your message again later."
 		}
+		if j.Kind == store.JobPair {
+			text = "Sorry, I could not make a code for the T3 Code app. Please send /mobile again later."
+		}
 		if c.ID != "" {
 			text = c.Title + "\n\n" + text
 		}
-		msgs := []store.Message{s.inboxMessage(store.InboxReply, p, c, text)}
+		var msgs []store.Message
+		if j.Kind != store.JobUnpair {
+			msgs = append(msgs, s.inboxMessage(store.InboxReply, p, c, text))
+		}
 		t, e := s.resolveTarget("", "owner")
 		if e != nil {
-			s.log.Warn("cannot tell the owner about a failed inbox job", "job", jobID, "reason", e.msg)
+			s.log.Warn("cannot tell the owner about a failed inbox job", "job", j.ID, "reason", e.msg)
 			return msgs
 		}
-		body := fmt.Sprintf("Job %s for %s was given up: %s", jobID, p.Name, errMsg)
+		body := fmt.Sprintf("Job %s for %s was given up: %s", j.ID, p.Name, errMsg)
+		if j.Kind == store.JobUnpair {
+			body = fmt.Sprintf("%s was removed, but may still be signed in to T3 Code on a phone. Signing them out failed %d times and is still being tried: %s\n\n"+
+				"By hand, in the cluster-untrusted pod: t3 auth session list, then t3 auth session revoke for each one labelled inbox:%s",
+				p.Name, j.Attempt, errMsg, p.ID)
+		}
 		if c.ID != "" {
 			body += "\n\nConversation: " + c.Title + " (" + c.ID + ")"
 		}

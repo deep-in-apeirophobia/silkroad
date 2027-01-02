@@ -1,0 +1,20 @@
+# OFF: nothing includes this directory. It gives cluster-untrusted's T3 server a
+# public address, so that people of the Telegram inbox can use the T3 Code app
+# without the tailnet. Read docs/inbox.md, "T3 Code on a phone", first: everyone
+# who pairs sees everyone's conversations, the owner's threads there included.
+# infra/README.md, "T3 Code on phones", has the steps, in order.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agents-untrusted
+resources:
+  - ingress.yaml
+  - certificate.yaml
+  - network-policy.yaml
+secretGenerator:
+  # Cloudflare's public origin-pull CA, as in apps/pages. No hash suffix:
+  # kustomize does not rewrite names in a TLSOption.
+  - name: cloudflare-origin-pull-ca
+    files:
+      - ca.crt=cloudflare-origin-pull-ca.crt
+    options:
+      disableNameSuffixHash: true

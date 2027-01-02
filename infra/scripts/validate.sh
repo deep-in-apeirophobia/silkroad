@@ -215,8 +215,11 @@ else
       [.[] | select(.kind == "NetworkPolicy" and .metadata.namespace == "'"$ns"'"
         and .spec.podSelector == {} and (.spec.policyTypes | index("Ingress") and index("Egress")))]
       | if length == 0 then "no default-deny NetworkPolicy" else empty end' all
+    # agents/untrusted-mobile, if it is on, adds Traefik; checked below.
     check "$ns: ingress only from the agent-env tailnet proxy" '
-      select(.kind == "NetworkPolicy" and .metadata.namespace == "'"$ns"'") | .spec.ingress[]?
+      select(.kind == "NetworkPolicy" and .metadata.namespace == "'"$ns"'")
+      | select((.metadata.namespace == "agents-untrusted" and (.metadata.name | IN("t3-mobile", "t3-mobile-acme"))) | not)
+      | .spec.ingress[]?
       | select((.from // []) == [] or any(.from[];
           .namespaceSelector.matchLabels != {"kubernetes.io/metadata.name": "tailscale"}
           or .podSelector.matchLabels != {"agent-platform/tailnet-proxy": "agent-env"}))
@@ -238,6 +241,31 @@ else
           end))
       | "rule \(.)"'
   done
+  # Checked whether it is on or not.
+  mobile="$(render "$INFRA/agents/untrusted-mobile" | yaml_to_json | jq -rs '
+    def traefik($port): [{"from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+                                    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}}],
+                          "ports": [{"port": $port, "protocol": "TCP"}]}];
+    def one($kind; $name): [.[] | select(.kind == $kind and .metadata.name == $name)][0];
+    (if any(.[]; .metadata.namespace != "agents-untrusted") then "an object outside agents-untrusted" else empty end),
+    (if one("NetworkPolicy"; "t3-mobile").spec != {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "t3"}},
+        "policyTypes": ["Ingress"], "ingress": traefik("http")} then "NetworkPolicy t3-mobile admits more than Traefik to T3" else empty end),
+    (if one("NetworkPolicy"; "t3-mobile-acme").spec != {"podSelector": {"matchLabels": {"acme.cert-manager.io/http01-solver": "true"}},
+        "policyTypes": ["Ingress"], "ingress": traefik(8089)} then "NetworkPolicy t3-mobile-acme admits more than Traefik to the solver" else empty end),
+    (if one("TLSOption"; "t3-mobile-cloudflare").spec.clientAuth != {"secretNames": ["cloudflare-origin-pull-ca"],
+        "clientAuthType": "RequireAndVerifyClientCert"} then "others than Cloudflare can connect" else empty end),
+    (if one("Middleware"; "t3-mobile-https").spec.headers.customRequestHeaders["X-Forwarded-Proto"] != "https"
+        then "WebSockets need X-Forwarded-Proto: https" else empty end),
+    (one("IngressRoute"; "t3-mobile").spec
+      | (if .tls.options.name != "t3-mobile-cloudflare" then "the route lacks the TLS option" else empty end),
+        (if any(.routes[]; .observability.accessLogs != false) then "the route logs tickets" else empty end),
+        (if any(.routes[]; [.middlewares[].name] != ["t3-mobile-limit", "t3-mobile-https"]) then "the route lacks a middleware" else empty end))')" \
+    || mobile="render or jq error"
+  if [[ -n "$mobile" ]]; then echo "FAIL  agents/untrusted-mobile: $mobile"; fail=1
+  else echo "ok  agents/untrusted-mobile: Cloudflare to Traefik to T3 only"; fi
+  if ! cmp -s "$INFRA/agents/untrusted-mobile/cloudflare-origin-pull-ca.crt" "$INFRA/apps/pages/cloudflare-origin-pull-ca.crt"; then
+    echo "FAIL  agents/untrusted-mobile has another Cloudflare origin-pull CA than apps/pages"; fail=1
+  fi
   # Step 5 adds exactly one outside peer: VictoriaMetrics, on the admin port
   # (/metrics).
   check "Garage admits no pod outside agent-platform but VictoriaMetrics on 3903" '

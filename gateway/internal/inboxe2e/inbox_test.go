@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,7 +92,7 @@ func (p *platform) startGateway() {
 // environment ID the runner reports.
 func (p *platform) startEnvironment() string {
 	before := strings.Count(p.log("environment"), "ap inbox: started")
-	p.env = p.start("environment", []string{"AP_INBOX=1", "AP_INBOX_CONCURRENCY=2", "AP_GATEWAY_URL=" + gatewayURL, "ANTHROPIC_API_KEY=none",
+	p.env = p.start("environment", []string{"AP_INBOX=1", "AP_INBOX_MOBILE=1", "AP_INBOX_CONCURRENCY=2", "AP_GATEWAY_URL=" + gatewayURL, "ANTHROPIC_API_KEY=none",
 		"T3_HOST=127.0.0.1"}, "/bin/bash", "/opt/agent-env/entrypoint.sh")
 	eventually(p.t, 90*time.Second, "the runner starts", func() bool {
 		return strings.Count(p.log("environment"), "ap inbox: started") > before
@@ -233,6 +234,54 @@ func linkStatus(link string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
+const t3URL = "http://127.0.0.1:3773"
+
+// phone is the T3 Code app, paired with a code from the bot.
+type phone struct{ token, scope string }
+
+// pairPhone exchanges a code as the app does, but for a plain bearer token.
+func pairPhone(t *testing.T, code string) (phone, int) {
+	t.Helper()
+	r, err := http.PostForm(t3URL+"/oauth/token", url.Values{
+		"grant_type":           {"urn:ietf:params:oauth:grant-type:token-exchange"},
+		"subject_token":        {code},
+		"subject_token_type":   {"urn:t3:params:oauth:token-type:environment-bootstrap"},
+		"requested_token_type": {"urn:ietf:params:oauth:token-type:access_token"},
+		"client_label":         {"A name of its own"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	var v struct {
+		Token string `json:"access_token"`
+		Scope string
+	}
+	json.NewDecoder(r.Body).Decode(&v)
+	return phone{v.Token, v.Scope}, r.StatusCode
+}
+
+// projects lists the titles of the projects the app shows.
+func (ph phone) projects(t *testing.T) ([]string, int) {
+	t.Helper()
+	req, _ := http.NewRequest("GET", t3URL+"/api/orchestration/shell", nil)
+	req.Header.Set("Authorization", "Bearer "+ph.token)
+	req.Header.Set("x-t3-orchestration-protocol", "2")
+	r, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	var v struct{ Projects []struct{ Title string } }
+	json.NewDecoder(r.Body).Decode(&v)
+	var out []string
+	for _, p := range v.Projects {
+		out = append(out, p.Title)
+	}
+	slices.Sort(out)
+	return out, r.StatusCode
+}
+
 func TestInbox(t *testing.T) {
 	if os.Getenv("INBOX_E2E") == "" {
 		t.Skip("needs T3 Code; run gateway/internal/inboxe2e/run.sh")
@@ -270,7 +319,7 @@ func TestInbox(t *testing.T) {
 	p.gwEnv = []string{
 		"AP_DB_PATH=" + filepath.Join(stateDir, "gateway.db"), "AP_ADMIN_KEY_HASH=" + auth.HashKey(p.adminKey),
 		"AP_TELEGRAM_BOT_TOKEN=" + botToken, "AP_OWNER_TELEGRAM_CHAT_ID=" + strconv.Itoa(ownerID),
-		"AP_INBOX_IDENTITY=sa:agents-untrusted:agent", "SSL_CERT_FILE=" + filepath.Join(stateDir, "ca.pem"),
+		"AP_INBOX_IDENTITY=sa:agents-untrusted:agent", "AP_INBOX_T3_URL=https://t3.test", "SSL_CERT_FILE=" + filepath.Join(stateDir, "ca.pem"),
 		"KUBERNETES_SERVICE_HOST=127.0.0.1", "KUBERNETES_SERVICE_PORT=6443",
 		"AP_S3_ENDPOINT=" + s3.URL, "AP_S3_REGION=" + s3test.Region, "AP_S3_ACCESS_KEY=" + s3test.AccessKey, "AP_S3_SECRET_KEY=" + s3test.SecretKey,
 		"AP_PAGES_BASE_URL=http://pages.test", "AP_SHARE_BASE_URL=https://share.test", "AP_SHARE_KEY=" + shareKey,
@@ -299,6 +348,8 @@ func TestInbox(t *testing.T) {
 	var gardenAnswer chatMessage
 	var gardenFirst int64
 	var omidLink string
+	var omidPhone, saraPhone phone
+	codeRE := regexp.MustCompile(`Address: https://t3\.test\nCode: ([A-Z0-9]+)\n`)
 
 	step("the owner's /share and /shares work as before", func(t *testing.T) {
 		dir := t.TempDir()
@@ -599,12 +650,44 @@ func TestInbox(t *testing.T) {
 		sara.expect(t, since, turn, "#sara13", "knows")
 	})
 
+	step("phones", func(t *testing.T) {
+		pair := func(u *user) phone {
+			since := u.mark()
+			u.say("/mobile")
+			m := codeRE.FindStringSubmatch(u.expect(t, since, turn, "Address: ").Text)
+			if m == nil {
+				t.Fatal("no code")
+			}
+			ph, status := pairPhone(t, m[1])
+			if status != 200 || ph.scope != "orchestration:read orchestration:operate filesystem:read" {
+				t.Fatalf("HTTP %d, scope %q", status, ph.scope)
+			}
+			if _, status := pairPhone(t, m[1]); status != 401 {
+				t.Errorf("the code works twice: HTTP %d", status)
+			}
+			if strings.Contains(p.log("gateway")+p.log("environment"), m[1]) {
+				t.Error("a log holds the code")
+			}
+			return ph
+		}
+		omidPhone, saraPhone = pair(omid), pair(sara)
+		// What docs/inbox.md warns about: the app shows everyone's.
+		if got, status := omidPhone.projects(t); status != 200 || !slices.Contains(got, "Sara") || !slices.Contains(got, "Omid") {
+			t.Errorf("HTTP %d, projects %q", status, got)
+		}
+	})
+
 	step("deny during a run", func(t *testing.T) {
 		since := omid.mark()
 		omid.say("/new #omid3 !hold denied")
 		p.awaitTurn("#omid3")
 		omid.say("/new #omid4 waits")
 		p.admin("user", "rm", "telegram:3003")
+		// Although his turn still runs.
+		eventually(t, turn, "Omid's phone is signed out", func() bool { _, status := omidPhone.projects(t); return status == 401 })
+		if _, status := saraPhone.projects(t); status != 200 {
+			t.Errorf("Sara's phone was signed out too: HTTP %d", status)
+		}
 		release("denied")
 		eventually(t, 20*time.Second, "Omid's link stops", func() bool { code, _ := linkStatus(omidLink); return code == 404 })
 		omid.say("#omid5 hello?")

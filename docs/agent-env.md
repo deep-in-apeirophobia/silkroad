@@ -229,8 +229,8 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   runs `ap inbox run`, which moves Telegram messages into T3 threads
   ([inbox.md](inbox.md)), and starts it again 15 seconds after it exits. It is a
   background process: T3 starts and serves whatever happens to it. Settings:
-  `AP_INBOX_CONCURRENCY`, `AP_INBOX_PROVIDER`, `AP_INBOX_MODEL` and
-  `AP_INBOX_ROUTER_MODEL`.
+  `AP_INBOX_CONCURRENCY`, `AP_INBOX_PROVIDER`, `AP_INBOX_MODEL`,
+  `AP_INBOX_ROUTER_MODEL` and `AP_INBOX_MOBILE`.
 - `AP_GATEWAY_URL`: left unset; the in-cluster default applies.
 
 Fixed by the image, not for the manifests to set: `HOME=/data/home`,
@@ -316,6 +316,10 @@ Not used, and why:
   cloud and a Cloudflare tunnel with a T3 account. It would bypass the
   tailnet-only design and was not tried.
 
+The people of the Telegram inbox pair differently, if that is turned on: with a
+code from the bot, fewer scopes and a public address ([inbox.md](inbox.md), "T3
+Code on a phone").
+
 ## Network
 
 - Each environment is exposed on the tailnet only, as
@@ -328,7 +332,9 @@ Not used, and why:
   beyond presenting its token to the gateway.
 - Neither can reach Garage, the Kubernetes API, the node, or cloud metadata
   addresses.
-- Ingress to both: the tailnet proxy only.
+- Ingress to both: the tailnet proxy only. `infra/agents/untrusted-mobile`, which
+  is off, would add a public address for `cluster-untrusted`: Cloudflare, then
+  Traefik, then T3, for the paths the mobile app uses.
 - T3 makes its own outbound calls at startup (model catalog, provider
   checks, T3 Connect status; seen in logs). These go to the internet and are
   covered by the egress rule above.

@@ -106,6 +106,11 @@ spec:
             # default), or the gateway does not start.
             - name: AP_INBOX_IDENTITY
               value: sa:agents-untrusted:agent
+            # Offer the inbox's people the T3 Code app (/mobile), at the public
+            # address in agents/untrusted-mobile (infra/README.md, "T3 Code on
+            # phones"). Off while unset.
+            # - name: AP_INBOX_T3_URL
+            #   value: https://t3.atrin.dev
           envFrom:
             # AP_ADMIN_KEY_HASH, AP_OWNER_TELEGRAM_CHAT_ID, AP_TELEGRAM_BOT_TOKEN,
             # AP_OWNER_EMAIL, AP_EMAIL_FROM, AP_EMAIL_TOKEN, AP_EMAIL_PROVIDER

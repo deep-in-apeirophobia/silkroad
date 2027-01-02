@@ -83,6 +83,7 @@ rotate it, change the env var and restart. Keys created through
 | `AP_OWNER_TELEGRAM_USER_ID` | the chat id, if a private chat | the only user whose bot commands (`/share <page> [days]`) are answered |
 | `AP_TELEGRAM_COMMANDS` | `on` | `off` stops polling the bot for commands (needed if anything else reads its updates) |
 | `AP_INBOX_IDENTITY` | none | identity that answers the Telegram inbox, e.g. `sa:agents-untrusted:agent`; enables the inbox and needs bot commands |
+| `AP_INBOX_T3_URL` | none | public HTTPS address of the T3 server that answers the inbox; enables `/mobile` (`docs/inbox.md`, "T3 Code on a phone") |
 | `AP_EMAIL_PROVIDER` | `postmark` | `postmark` or `smtp` |
 | `AP_EMAIL_TOKEN` | none | Postmark server token, or the SMTP password; enables the `email` channel |
 | `AP_SMTP_HOST` | none | SMTP submission server, e.g. `smtp.protonmail.ch` (required with `smtp`) |

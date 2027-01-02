@@ -187,6 +187,78 @@ func (t *t3CLI) addProject(ctx context.Context, dir, title string) error {
 	return err
 }
 
+// phoneScopes is what a person's phone may do. orchestration:operate can start an
+// agent with full access, so this is no boundary against them (docs/inbox.md);
+// it leaves out the terminal, T3's settings and other people's sessions.
+// Without filesystem:read the app shows no files or images, and takes the
+// pairing for one from an old version.
+var phoneScopes = []string{"orchestration:read", "orchestration:operate", "filesystem:read"}
+
+const pairingTTL = "15m"
+
+// pairingCode makes a one-time code. The session it is exchanged for gets label.
+func (t *t3CLI) pairingCode(ctx context.Context, label string) (code string, expires time.Time, err error) {
+	args := []string{"auth", "pairing", "create", "--json", "--label=" + label, "--ttl=" + pairingTTL}
+	for _, s := range phoneScopes {
+		args = append(args, "--scope="+s)
+	}
+	var v struct {
+		Credential string    `json:"credential"`
+		ExpiresAt  time.Time `json:"expiresAt"`
+	}
+	if err := t.runJSON(ctx, "", &v, args...); err != nil {
+		return "", time.Time{}, err
+	}
+	if v.Credential == "" {
+		return "", time.Time{}, &toolError{what: "t3 auth pairing", reason: "printed no code"}
+	}
+	return v.Credential, v.ExpiresAt, nil
+}
+
+// revokeDevices revokes the codes and sessions with label, and T3 closes their
+// connections. Codes go first: one used in between is then among the sessions.
+func (t *t3CLI) revokeDevices(ctx context.Context, label string) error {
+	for _, kind := range []string{"pairing", "session"} {
+		ids, err := t.labelled(ctx, kind, label)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if _, err := t.run(ctx, "", "auth", kind, "revoke", "--", id); err != nil {
+				return err
+			}
+		}
+	}
+	// t3 also exits with 0 when it revoked nothing.
+	left, err := t.labelled(ctx, "session", label)
+	if err == nil && len(left) > 0 {
+		err = fmt.Errorf("%d sessions are left after revoking them", len(left))
+	}
+	return err
+}
+
+// labelled lists the IDs of the pairing codes or sessions with label.
+func (t *t3CLI) labelled(ctx context.Context, kind, label string) ([]string, error) {
+	var list []struct {
+		ID        string `json:"id"` // of a code
+		Label     string `json:"label"`
+		SessionID string `json:"sessionId"`
+		Client    struct {
+			Label string `json:"label"`
+		} `json:"client"`
+	}
+	if err := t.runJSON(ctx, "", &list, "auth", kind, "list", "--json"); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, v := range list {
+		if v.Label == label || v.Client.Label == label {
+			ids = append(ids, v.ID+v.SessionID) // one of them is empty
+		}
+	}
+	return ids, nil
+}
+
 // t3Turn is what start and send print once the turn has ended.
 type t3Turn struct {
 	ThreadID string `json:"threadId"`
