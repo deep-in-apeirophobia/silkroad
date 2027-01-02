@@ -237,9 +237,9 @@ parameter is ignored and the page is served as usual.
 
 People the owner registers can write to agents through the bot (`docs/inbox.md`)
 and have apps of their own, each at its own host
-`https://<app>.<user id>.<AP_SHARE_WILDCARD_DOMAIN>/`, and token links on the
-share host for at most 7 days. They get no slug and no permanent link there. The
-user id is a
+`https://<app>.<user>.<AP_SHARE_WILDCARD_DOMAIN>/`, and token links on the
+share host for at most 7 days. They get no slug and no permanent link there.
+`<user>` is their name ("Names" below) or else their user id: a
 Telegram user id, or the last part of a Bluesky account's `did:plc:` (not the
 handle, which can pass to someone else). Agents of several people may run under
 one identity, as in `cluster-untrusted`, so an agent only claims to act for a
@@ -294,6 +294,22 @@ answering them in the inbox needs no approval: "Sharing" in `docs/inbox.md`.
   names and, in 7 days, 5 new ones per user and 20 for all users together. A
   removed app's name stays on the certificate until the room is needed, so that
   browsers can still reach the host and retire an installed app.
+
+**Names.** Someone whose Telegram account signs in to an account
+`<name>.<AP_PDS_HANDLE_DOMAIN>` on the PDS (`docs/pds-login.md`) gets apps at
+`<app>.<name>.<AP_SHARE_WILDCARD_DOMAIN>`, such as `todo.alice.…` instead of
+`todo.1234567.…`.
+
+- They get the name with the next app they publish or update. It then applies to
+  all their apps, and addresses with the user id keep working.
+- The name is theirs for good. It does not follow a later change of the handle,
+  and nobody else gets it, even after `ap user rm`: an installed app must not
+  become someone else's.
+- With several accounts the one linked first counts. A name that looks like a
+  user id or cannot be a host name is not used.
+- Only addresses change. The share's slug stays `<app>.<user id>`, and the public
+  server finds the id in the bucket record `people/<name>.json`.
+- Without `AP_PDS_HANDLE_DOMAIN` nobody new gets a name.
 
 ### Sitemap
 

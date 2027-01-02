@@ -201,6 +201,7 @@ var migrations = []string{
 		created_at    INTEGER NOT NULL
 	);`,
 	appSourceSchema,
+	appNameSchema,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

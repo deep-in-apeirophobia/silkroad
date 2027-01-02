@@ -1,8 +1,8 @@
-# Users' apps: https://<app>.<user id>.tinyapps.atrin.dev/ (infra/README.md,
+# Users' apps: https://<app>.<user>.tinyapps.atrin.dev/ (infra/README.md,
 # "Users' apps"), two levels below the domain of public-subdomain-ingress.yaml
-# and served by the same pods. DNS only, like those hosts. The user id is a
-# Telegram user id or the last part of a did:plc; the pages server checks the
-# same pattern again.
+# and served by the same pods. DNS only, like those hosts. <user> is a
+# Telegram user id, the last part of a did:plc, or the name of someone with an
+# account on the PDS; the pages server checks the same pattern again.
 #
 # One total for all of them, separate from the owner's apps, so users cannot
 # use up those apps' limit. The limit per host is shared with that file.
@@ -26,7 +26,7 @@ spec:
   entryPoints: [websecure]
   routes:
     - kind: Rule
-      match: HostRegexp(`^[a-z0-9][a-z0-9-]{0,62}\.([1-9][0-9]{0,18}|[a-z2-7]{24})\.tinyapps\.atrin\.dev$`)
+      match: HostRegexp(`^[a-z0-9][a-z0-9-]{0,62}\.([1-9][0-9]{0,18}|[a-z2-7]{24}|[a-z]([a-z0-9-]{0,61}[a-z0-9])?)\.tinyapps\.atrin\.dev$`)
       observability:
         accessLogs: false
       middlewares:
@@ -48,7 +48,7 @@ spec:
   entryPoints: [web]
   routes:
     - kind: Rule
-      match: HostRegexp(`^[a-z0-9][a-z0-9-]{0,62}\.([1-9][0-9]{0,18}|[a-z2-7]{24})\.tinyapps\.atrin\.dev$`)
+      match: HostRegexp(`^[a-z0-9][a-z0-9-]{0,62}\.([1-9][0-9]{0,18}|[a-z2-7]{24}|[a-z]([a-z0-9-]{0,61}[a-z0-9])?)\.tinyapps\.atrin\.dev$`)
       # Lowest, so cert-manager's HTTP-01 solver route always wins.
       priority: 1
       observability:

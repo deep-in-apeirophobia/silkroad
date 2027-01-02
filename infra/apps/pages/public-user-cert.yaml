@@ -69,9 +69,9 @@ spec:
       message: "the gateway may not change the metadata"
     - expression: >-
         has(object.spec.dnsNames) && size(object.spec.dnsNames) >= 1 && size(object.spec.dnsNames) <= 100
-        && object.spec.dnsNames.all(n, n.matches('^(users|[a-z0-9][a-z0-9-]{0,62}[.]([1-9][0-9]{0,18}|[a-z2-7]{24}))[.]tinyapps[.]atrin[.]dev$')
-        && !n.matches('^..--'))
-      message: "spec.dnsNames may hold only <app>.<user id>.tinyapps.atrin.dev"
+        && object.spec.dnsNames.all(n, n.matches('^(users|[a-z0-9][a-z0-9-]{0,62}[.]([1-9][0-9]{0,18}|[a-z2-7]{24}|[a-z]([a-z0-9-]{0,61}[a-z0-9])?))[.]tinyapps[.]atrin[.]dev$')
+        && !n.matches('(^|[.])..--'))
+      message: "spec.dnsNames may hold only <app>.<user>.tinyapps.atrin.dev"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

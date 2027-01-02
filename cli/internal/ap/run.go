@@ -46,7 +46,7 @@ Agent commands:
   ap share <page> --conversation <id> [--ttl-days N | --app NAME [--replace]]
                                    public link, 1-7 days, for the person of a Telegram
                                    inbox conversation; the page name must start with
-                                   <id>-; --app: their own NAME.<user id>.<shares
+                                   <id>-; --app: their own NAME.<user>.<shares
                                    domain> instead, which stays; --replace: also when
                                    another of their pages is there
 
@@ -110,7 +110,7 @@ Owner commands (admin key required):
                                    --download: adding ?__zip_download to the link downloads
                                    the whole page as a zip, unlinked files included
                                    --user: for a person the owner added, either an app at
-                                   NAME.<user id>.<shares domain> (with the three flags
+                                   NAME.<user>.<shares domain> (with the three flags
                                    above) or a link for at most 7 days. Agents of a shared
                                    environment may run it: the user is asked in Telegram
   ap user add <user> [--telegram ID] [--name NAME]

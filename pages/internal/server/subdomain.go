@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -56,11 +57,33 @@ func validHostSlug(v string) bool {
 	return validName(app) && (!dotted || userLabel.MatchString(label))
 }
 
+// appName is a readable name that stands in for a user label. What looks like a
+// label is one.
+var appName = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// hostSlug returns the slug that a host names: with <app>.<name>, the one of
+// the user who has that name. "" if it names none.
+func (s *Server) hostSlug(ctx context.Context, v string) (string, error) {
+	if validHostSlug(v) {
+		return v, nil
+	}
+	app, name, _ := strings.Cut(v, ".")
+	if !validName(app) || !appName.MatchString(name) {
+		return "", nil
+	}
+	person, _, err := s.shares.get(ctx, "people/"+name+".json")
+	if err != nil || person == nil || !userLabel.MatchString(person.User) {
+		return "", err
+	}
+	return app + "." + person.User, nil
+}
+
 // serveSubdomain serves a subdomain share: the page is the root of a host of
 // its own, so it may register service workers and be installed.
-func (s *Server) serveSubdomain(w http.ResponseWriter, r *http.Request, slug string) {
+func (s *Server) serveSubdomain(w http.ResponseWriter, r *http.Request, host string) {
 	rest, ok := strings.CutPrefix(r.URL.Path, "/")
-	if !ok || !validHostSlug(slug) {
+	slug, err := s.hostSlug(r.Context(), host)
+	if !ok || err != nil || slug == "" {
 		s.plainError(w, http.StatusNotFound)
 		return
 	}

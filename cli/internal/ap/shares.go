@@ -310,7 +310,7 @@ func (c *cmd) userAdd(args []string) error {
 		c.writeRaw(data)
 		return nil
 	}
-	fmt.Fprintf(c.stdout, "added %s; apps go to <app>.%s.<shares domain>\n", u.Subject, u.Label)
+	fmt.Fprintf(c.stdout, "added %s; apps go to <app>.%s.<shares domain>, or to their name on the PDS instead\n", u.Subject, u.Label)
 	if u.TelegramID == 0 {
 		fmt.Fprintln(c.stderr, "no Telegram account: they cannot write to the bot, and you approve their apps yourself")
 	} else {

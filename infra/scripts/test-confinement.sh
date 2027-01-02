@@ -285,10 +285,13 @@ patch_cert() {  # patch_cert <want> <description> <jq filter>
 own="deny~agent-platform-gateway-certificate"
 patch_cert allow "add a Telegram user's app" '.spec.dnsNames += ["test.1234567.tinyapps.atrin.dev"]'
 patch_cert allow "add a Bluesky user's app" '.spec.dnsNames += ["test.ewvi7nxzyoun6zhxrhs64oiz.tinyapps.atrin.dev"]'
+patch_cert allow "add an app under a readable name" '.spec.dnsNames += ["test.my-name.tinyapps.atrin.dev"]'
 patch_cert allow "remove an app" '.spec.dnsNames -= ["test.1234567.tinyapps.atrin.dev"]'
 patch_cert "$own" "a host of the owner's" '.spec.dnsNames += ["atrin.dev"]'
 patch_cert "$own" "one level below the domain" '.spec.dnsNames += ["hello.tinyapps.atrin.dev"]'
 patch_cert "$own" "a name Let's Encrypt refuses (my--app)" '.spec.dnsNames += ["my--app.1234567.tinyapps.atrin.dev"]'
+patch_cert "$own" "such a name for a user (my--name)" '.spec.dnsNames += ["test.my--name.tinyapps.atrin.dev"]'
+patch_cert "$own" "three levels below the domain" '.spec.dnsNames += ["a.test.my-name.tinyapps.atrin.dev"]'
 for m in '{"annotations":{"acme.cert-manager.io/http01-override-ingress-name":"x"}}' '{"labels":{"a":"b"}}' '{"finalizers":["a.example/b"]}'; do
   expect "$own" "certificate: metadata $m" "${as_gateway[@]}" patch certificate pages-public-user-tls -n agent-platform --type merge -p "{\"metadata\":$m}"
 done

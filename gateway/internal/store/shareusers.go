@@ -8,7 +8,8 @@ import (
 )
 
 // ShareUser is someone the owner lets have apps of their own at
-// <app>.<Label>.<AP_SHARE_WILDCARD_DOMAIN>.
+// <app>.<Label>.<AP_SHARE_WILDCARD_DOMAIN>, or at their AppName instead of the
+// label.
 type ShareUser struct {
 	// Label is the host label: the Telegram user id, or the last part of a
 	// did:plc. The two never look alike.

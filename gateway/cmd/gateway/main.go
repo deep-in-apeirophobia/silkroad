@@ -123,6 +123,7 @@ type config struct {
 
 	telegramAPI      string
 	pdsLoginIdentity string
+	pdsHandleDomain  string
 
 	sourceKnot, sourcePDS, sourceAccount, sourcePassword, sourceSSH string
 }
@@ -184,6 +185,7 @@ func loadConfig() config {
 
 		telegramAPI:      get("AP_TELEGRAM_API_URL", ""),
 		pdsLoginIdentity: get("AP_PDS_LOGIN_IDENTITY", ""),
+		pdsHandleDomain:  get("AP_PDS_HANDLE_DOMAIN", ""),
 
 		sourceKnot:     get("AP_APP_SOURCE_KNOT_URL", ""),
 		sourcePDS:      get("AP_APP_SOURCE_PDS_URL", ""),
@@ -375,6 +377,7 @@ func run(log *slog.Logger) error {
 		ShareBaseURL:        cfg.shareBaseURL,
 		ShareKey:            cfg.shareKey,
 		ShareWildcardDomain: cfg.shareWildcard,
+		PDSHandleDomain:     cfg.pdsHandleDomain,
 		ShareRequesters:     requesters,
 		ShareCertificate:    shareCert,
 		TelegramOwner:       botOwner,
@@ -571,6 +574,9 @@ type objectStorage struct {
 // checkShareWildcard refuses a wildcard domain whose names could collide with
 // the share host or with services' public hosts.
 func checkShareWildcard(cfg config) error {
+	if d := cfg.pdsHandleDomain; d != "" && !service.ValidDomain(d) {
+		return fmt.Errorf("AP_PDS_HANDLE_DOMAIN %q must be a lowercase domain such as pds.example.com", d)
+	}
 	d := cfg.shareWildcard
 	if d == "" {
 		return nil
