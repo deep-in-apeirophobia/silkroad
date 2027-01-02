@@ -9,10 +9,13 @@ resources:
   - ../base
   - priorityclass.yaml
   # Model credential, SOPS-encrypted by the owner (infra/README.md, step 3).
-  # An Anthropic API key for this environment only. It sets
-  # CLAUDE_CODE_OAUTH_TOKEN to "" on purpose: a token there would win over the
-  # key (../base/providers.sh). To move to a subscription, put the token there
-  # and empty the key.
+  # For now a token of the owner's Claude subscription, made for this
+  # environment only, because the API credits ran out. It counts towards the
+  # same limits as cluster-main. Agents here can read it, so go back to an API
+  # key with a spend limit before other people use the inbox: put the key in
+  # ANTHROPIC_API_KEY and set CLAUDE_CODE_OAUTH_TOKEN to "", since a token there
+  # wins over the key (../base/providers.sh). The key from before is in Git
+  # history.
   - agent-model.enc.yaml
 patches:
   - path: environment.yaml

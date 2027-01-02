@@ -1648,12 +1648,13 @@ People on the owner's list write to the Telegram bot, an agent in
 by a security boundary, and an agent can leak the pod's model credential.
 
 The settings are in place: `AP_INBOX_IDENTITY` in `apps/gateway/deployment.yaml`,
-`AP_INBOX` in `agents/cluster-untrusted/environment.yaml` and the API key in
+`AP_INBOX` in `agents/cluster-untrusted/environment.yaml` and the model credential in
 `agents/cluster-untrusted/agent-model.enc.yaml`. They do nothing until the images
 have the inbox:
 
-1. **OWNER** Give that API key a spend limit in the Anthropic console, and use it
-   for nothing else.
+1. **OWNER** Use an API key with a spend limit there, and for nothing else. For now
+   it is a token of your Claude subscription: replace it before you allow other
+   people.
 2. **OWNER** Wait for the image builds of the merge commit and set `newTag` to it
    in `apps/pages/kustomization.yaml`, `apps/gateway/kustomization.yaml`,
    `apps/panel/kustomization.yaml` and `agents/base/kustomization.yaml`. The last

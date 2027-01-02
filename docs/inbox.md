@@ -387,7 +387,9 @@ person; the API would not have to change for that.
 
 - An agent can read the pod's model credential and has internet access. Use a
   key with a spend limit that is used for nothing else, not the Claude
-  subscription token.
+  subscription token. Since 2 January 2027 it does use a token of the owner's
+  subscription, because the API credits ran out. Go back to a key before you
+  allow other people.
 - Shared pages and apps are written by an agent acting on outside input and appear
   on the owner's domains without anyone's approval. The limits, `/shares` and
   `/apps` limit that risk; they do not remove it. An agent misled by something it

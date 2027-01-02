@@ -217,7 +217,7 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   follows the Console organization's credit balance and spending controls.
 - For API-only Claude, set `ANTHROPIC_API_KEY` and no `CLAUDE_CODE_OAUTH_TOKEN`
   (empty counts as unset); a token wins over the key. `cluster-untrusted` uses a
-  key of its own. New environments default to Sonnet 5.5 with either.
+  key of its own, but for now a subscription token of its own. New environments default to Sonnet 5.5 with either.
 - `AGENT_GITHUB_APP=1`: `cluster-main` only. `git` over HTTPS and `gh` get
   GitHub App tokens from the gateway (`docs/github-app.md`).
 - `AGENT_GITHUB_OWNER`: `cluster-main` only, with `AGENT_GITHUB_APP=1`. The
