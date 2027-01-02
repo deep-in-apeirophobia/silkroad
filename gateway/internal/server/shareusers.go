@@ -113,44 +113,53 @@ func (s *Server) handlePutShareUser(w http.ResponseWriter, r *http.Request) {
 		}
 		approver = a.telegramID
 	}
-	ctx := context.WithoutCancel(r.Context())
+	v, _, err := s.saveShareUser(r.Context(), u, approver, r.URL.Query().Get("name"))
+	if err != nil {
+		s.internalError(w, "save share user", err)
+		return
+	}
+	writeJSON(w, 200, v)
+}
+
+// saveShareUser puts u on the owner's list, or changes the entry there: for
+// `ap user add` and the bot's /allow. telegramID 0 keeps the account the entry
+// has. It reports whether that account may newly write to the inbox. After a
+// failure it can be repeated.
+func (s *Server) saveShareUser(ctx context.Context, u shareSubject, telegramID int64, name string) (store.ShareUser, bool, error) {
+	ctx = context.WithoutCancel(ctx)
 	s.shareUserMu.Lock()
 	defer s.shareUserMu.Unlock()
 	old, err := s.st.GetShareUser(ctx, u.label)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.internalError(w, "get share user", err)
-		return
+		return old, false, err
 	}
-	if approver == 0 {
-		approver = old.TelegramID // a new name only
+	if telegramID == 0 {
+		telegramID = old.TelegramID // a new name only
 	}
-	if old.TelegramID != approver { // before the change, so that a failure can be repeated
+	if old.TelegramID != telegramID { // before the change, so that a failure can be repeated
 		if err := s.dropInboxPerson(ctx, old); err != nil {
-			s.internalError(w, "deny the old Telegram account", err)
-			return
+			return old, false, fmt.Errorf("deny the old Telegram account: %w", err)
 		}
 	}
-	v := store.ShareUser{Label: u.label, Subject: u.subject, TelegramID: approver, CreatedAt: s.now()}
+	v := store.ShareUser{Label: u.label, Subject: u.subject, TelegramID: telegramID, CreatedAt: s.now()}
 	if err := s.st.PutShareUser(ctx, v); err != nil {
-		s.internalError(w, "save share user", err)
-		return
+		return v, false, err
 	}
-	if approver != 0 {
+	added := false
+	if telegramID != 0 {
 		// Everyone on the list may write to the inbox.
 		welcome := func(store.InboxPerson, store.InboxConversation) []store.Message { return nil }
 		if s.inboxConfigured() {
 			welcome = s.inboxNotice(inboxWelcome)
 		}
-		name := store.CleanLine(r.URL.Query().Get("name"), personNameRunes)
-		if _, added, err := s.st.AllowInboxPerson(ctx, approver, name, s.now(), welcome); err != nil {
-			s.internalError(w, "allow inbox person", err)
-			return
+		if _, added, err = s.st.AllowInboxPerson(ctx, telegramID, store.CleanLine(name, personNameRunes), s.now(), welcome); err != nil {
+			return v, false, fmt.Errorf("allow inbox person: %w", err)
 		} else if added {
 			s.Wake()
 		}
 	}
-	s.log.Info("share user saved", "user", u.subject, "telegram_id", approver)
-	writeJSON(w, 200, v)
+	s.log.Info("share user saved", "user", u.subject, "telegram_id", telegramID)
+	return v, added, nil
 }
 
 // dropInboxPerson takes the inbox away from the Telegram account of u, who is
@@ -175,66 +184,75 @@ func (s *Server) dropInboxPerson(ctx context.Context, u store.ShareUser) error {
 	return nil
 }
 
-// handleDeleteShareUser closes the inbox to the user, takes their apps and links
-// down, and then forgets them. The first comes first because it needs no
-// storage. After a failure the user is still listed: repeat the call.
 func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.pathSubject(w, r)
 	if !ok {
 		return
 	}
-	ctx := context.WithoutCancel(r.Context())
+	others, err := s.removeShareUser(r.Context(), u.label)
+	var se storageFailure
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, 404, "not_found", "no such user", "")
+	case errors.Is(err, errNoStorage):
+		s.storageReady(w)
+	case errors.As(err, &se):
+		s.storageError(w, "share_delete", err)
+	case err != nil:
+		s.internalError(w, "remove share user", err)
+	case len(others) > 0: // someone listed twice can still write to the inbox
+		writeJSON(w, 200, map[string]any{"still_listed": others})
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+var errNoStorage = errors.New("object storage is not configured")
+
+// removeShareUser closes the inbox to the user label, takes their apps and links
+// down, and then forgets them: for `ap user rm` and the bot's Remove button. The
+// first comes first because it needs no storage. After a failure the user is
+// still listed: repeat the call. It returns the other entries on the list with
+// the same Telegram account.
+func (s *Server) removeShareUser(ctx context.Context, label string) ([]store.ShareUser, error) {
+	ctx = context.WithoutCancel(ctx)
 	s.shareUserMu.Lock() // no new app or link in between
 	defer s.shareUserMu.Unlock()
-	user, err := s.st.GetShareUser(ctx, u.label)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, 404, "not_found", "no such user", "")
-		return
-	}
+	user, err := s.st.GetShareUser(ctx, label)
 	if err != nil {
-		s.internalError(w, "get share user", err)
-		return
+		return nil, err
 	}
 	if err := s.dropInboxPerson(ctx, user); err != nil {
-		s.internalError(w, "deny inbox person", err)
-		return
+		return nil, fmt.Errorf("deny inbox person: %w", err)
 	}
-	if err := s.st.CloseShareRequests(ctx, u.label); err != nil {
-		s.internalError(w, "close share requests", err)
-		return
+	if err := s.st.CloseShareRequests(ctx, label); err != nil {
+		return nil, fmt.Errorf("close share requests: %w", err)
 	}
-	shares, err := s.st.UserShares(ctx, u.label)
+	shares, err := s.st.UserShares(ctx, label)
 	if err != nil {
-		s.internalError(w, "list user shares", err)
-		return
+		return nil, fmt.Errorf("list user shares: %w", err)
 	}
-	if len(shares) > 0 && !s.storageReady(w) {
-		return
+	if len(shares) > 0 && (s.cfg.Pages == nil || s.cfg.Artifacts == nil) {
+		return nil, errNoStorage
 	}
 	for _, v := range shares {
+		// Gone already is what we want, but it must not read as "no such user".
 		if err := s.removeShare(ctx, v); err != nil && !errors.Is(err, store.ErrNotFound) {
-			s.storageError(w, "share_delete", err)
-			return
+			return nil, err
 		}
 	}
-	if err := s.st.DeleteShareUser(ctx, u.label); err != nil {
-		s.internalError(w, "delete share user", err)
-		return
+	if err := s.st.DeleteShareUser(ctx, label); err != nil {
+		return nil, fmt.Errorf("delete share user: %w", err)
 	}
-	s.log.Info("share user removed", "user", u.subject, "shares_revoked", len(shares))
-	if user.TelegramID != 0 {
-		// Someone listed twice can still write to the inbox. Say so.
-		others, err := s.st.ShareUsers(ctx, user.TelegramID)
-		if err != nil {
-			s.internalError(w, "list share users", err)
-			return
-		}
-		if len(others) > 0 {
-			writeJSON(w, 200, map[string]any{"still_listed": others})
-			return
-		}
+	s.log.Info("share user removed", "user", user.Subject, "shares_revoked", len(shares))
+	if user.TelegramID == 0 {
+		return nil, nil
 	}
-	w.WriteHeader(http.StatusNoContent)
+	others, err := s.st.ShareUsers(ctx, user.TelegramID)
+	if err != nil {
+		return nil, fmt.Errorf("list share users: %w", err)
+	}
+	return others, nil
 }
 
 // beingRemoved reports whether the inbox is closed to a user who is still
