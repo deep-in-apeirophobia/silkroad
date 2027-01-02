@@ -3,7 +3,7 @@
 People with an account on `pds.atrin.dev` sign in with their handle and a
 one-time code from the platform's Telegram bot. They never set a password.
 
-Status: built and tested locally. Nothing is deployed.
+Status: on. No account is linked by itself; see "Accounts".
 
 ## How it works
 

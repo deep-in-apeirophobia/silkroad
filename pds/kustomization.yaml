@@ -1,10 +1,7 @@
 # Makes infra/atproto run our PDS image with Telegram sign-in
-# (docs/pds-login.md). Not in use until infra/atproto/kustomization.yaml
-# names it:
-#
-#   components: [../../pds]
-#
-# The gateway must accept the PDS first: AP_PDS_LOGIN_IDENTITY=sa:atproto:pds.
+# (docs/pds-login.md). infra/atproto/kustomization.yaml names it under
+# components; without that line the PDS runs the stock image. The gateway must
+# accept the PDS: AP_PDS_LOGIN_IDENTITY=sa:atproto:pds.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
@@ -16,4 +13,4 @@ images:
   # of a main commit whose image build succeeded.
   - name: ghcr.io/bluesky-social/pds
     newName: ghcr.io/deep-in-apeirophobia/silkroad-pds
-    newTag: REPLACE_ME_COMMIT_SHA
+    newTag: 7dc97922ac51736123a7ec1842510aebcc5248d8
