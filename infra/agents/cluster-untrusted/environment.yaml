@@ -11,6 +11,11 @@ spec:
     whenScaled: Delete
     whenDeleted: Delete
   template:
+    metadata:
+      annotations:
+        # Change this together with agent-model.enc.yaml: the pod reads the
+        # Secret when it starts.
+        atrin.dev/agent-model: "2027-01-02 subscription"
     spec:
       # First to be evicted when the node runs out of memory.
       priorityClassName: agents-untrusted
