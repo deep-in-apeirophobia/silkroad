@@ -110,6 +110,7 @@ type Server struct {
 	mStorageErrors *metrics.CounterVec
 
 	mTelegramCommands *metrics.CounterVec
+	mTelegramPolls    *metrics.CounterVec
 	// tgAnswered holds the duration questions already answered with a
 	// link, by message id, so a second press makes no second link.
 	tgMu       sync.Mutex
@@ -207,6 +208,7 @@ func New(cfg Config) *Server {
 	s.mStorageErrors = m.Counter("ap_gateway_storage_errors_total", "Object storage failures by operation.", "op")
 	s.mTelegramCommands = m.Counter("ap_gateway_telegram_commands_total",
 		"Telegram bot commands and button presses by result (ok, help, invalid, error, stale, refused: not from the owner).", "result")
+	s.mTelegramPolls = m.Counter("ap_gateway_telegram_polls_total", "Polls for the Telegram bot's updates by result (ok, error).", "result")
 	m.GaugeFunc("ap_gateway_messages_queued", "Messages waiting for delivery or retry.", func() (float64, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()

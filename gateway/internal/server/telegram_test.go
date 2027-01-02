@@ -517,6 +517,13 @@ func TestTelegramPollingConfirmsUpdates(t *testing.T) {
 	if len(bot.commands) != 3 || bot.commands[0].Command != "share" {
 		t.Fatal(bot.commands)
 	}
+	// The last poll, which the shutdown ends, counts as neither.
+	m := e.do("GET", "/metrics", "", nil).raw
+	for _, want := range []string{`ap_gateway_telegram_polls_total{result="ok"} 2`, `ap_gateway_telegram_polls_total{result="error"} 1`} {
+		if !strings.Contains(m, want) {
+			t.Errorf("metrics missing %q", want)
+		}
+	}
 }
 
 // The longest page name fits Telegram's 64 bytes of button data.

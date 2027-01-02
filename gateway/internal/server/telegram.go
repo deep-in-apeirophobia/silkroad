@@ -98,6 +98,11 @@ func (s *Server) RunTelegramCommands(ctx context.Context, bot TelegramBot) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		updates, err := bot.GetUpdates(ctx, offset, telegramPollWait)
+		if err == nil {
+			s.mTelegramPolls.Inc("ok")
+		} else if ctx.Err() == nil {
+			s.mTelegramPolls.Inc("error")
+		}
 		for _, u := range updates {
 			// An update the store could not take stays below the offset, so
 			// the next poll returns it, and the ones after it, again.
