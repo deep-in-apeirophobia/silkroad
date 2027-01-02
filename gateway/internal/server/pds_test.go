@@ -397,6 +397,33 @@ func TestPDSUnlinkStopsPendingCodes(t *testing.T) {
 	}
 }
 
+// An unlink that comes while a code is being made does not see it.
+func TestPDSCodeFromBeforeAnUnlink(t *testing.T) {
+	for _, relink := range []bool{false, true} {
+		e := newPDSEnv(t)
+		e.linkAlice()
+		id := e.start(aliceDID, binding1).str("challenge")
+		code := e.lastCode()
+		if err := e.st.DeletePDSUser(t.Context(), aliceHandle); err != nil {
+			t.Fatal(err)
+		}
+		if relink {
+			e.press(e.invite(aliceHandle, aliceDID, 999).str("link"), 999, 999, "private")
+		}
+		if v := e.verify(id, binding1, code); v.code != 422 {
+			t.Fatal(relink, v.raw)
+		}
+	}
+}
+
+func TestPDSLinkConflictNamesTheOldHandle(t *testing.T) {
+	e := newPDSEnv(t)
+	e.linkAlice()
+	if r := e.invite("alice.example.com", aliceDID, 999); r.code != 409 || !strings.Contains(r.raw, aliceHandle) {
+		t.Fatal(r.raw)
+	}
+}
+
 func TestPDSCodeSendFailureHidesTheCode(t *testing.T) {
 	e := newPDSEnv(t)
 	e.linkAlice()

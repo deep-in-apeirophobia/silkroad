@@ -425,3 +425,16 @@ func TestAllowBlueskyAnsweredTwice(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestTypedName(t *testing.T) {
+	for _, bad := range []string{"12345678O", "۱۲۳۴۵۶۷۸۹", "telegram:12x", "t.me/sara", "https://t.me/sara", "@sara", "+4912", "-5"} {
+		if name, ok := typedName([]string{bad, "Smith"}); ok {
+			t.Errorf("%s was taken as the name %q", bad, name)
+		}
+	}
+	for _, good := range []string{"Sara", "سارا", "O'Neil", "J.R."} {
+		if name, ok := typedName([]string{good, "3rd"}); !ok || name != good+" 3rd" {
+			t.Errorf("%s: %q %v", good, name, ok)
+		}
+	}
+}

@@ -17,9 +17,12 @@ type pdsFixture struct {
 	calls    []string // both servers, in order
 	password string
 	exists   bool   // the handle has an account
+	claim    string // a handle elsewhere that names the same account
+	renamed  string // the account's handle on the PDS, if not the linked one
 	status   string // what the gateway has on it, "" for nothing
 	fail     string // XRPC method or gateway call that fails
 	polls    int
+	unproven bool // the DID document names another handle
 }
 
 func newPDSFixture(t *testing.T) *pdsFixture {
@@ -44,13 +47,24 @@ func newPDSFixture(t *testing.T) *pdsFixture {
 		case "server.describeServer":
 			reply(w, 200, map[string]any{"availableUserDomains": []string{".pds.test"}})
 		case "identity.resolveHandle":
-			if !f.exists {
+			switch h := r.URL.Query().Get("handle"); {
+			case f.renamed != "" && h == "alice.pds.test":
+				reply(w, 200, map[string]string{"did": "did:plc:new"})
+			case f.exists && (h == "alice.pds.test" || h == f.claim || h == f.renamed):
+				reply(w, 200, map[string]string{"did": "did:plc:x"})
+			default:
 				reply(w, 400, map[string]string{"error": "InvalidRequest"})
+			}
+		case "repo.describeRepo":
+			if r.URL.Query().Get("repo") != "did:plc:x" {
+				reply(w, 400, map[string]string{"error": "RepoNotFound"})
 				return
 			}
-			reply(w, 200, map[string]string{"did": "did:plc:x"})
-		case "sync.getLatestCommit":
-			reply(w, 200, map[string]string{})
+			handle := f.renamed
+			if handle == "" {
+				handle = "alice.pds.test"
+			}
+			reply(w, 200, map[string]any{"handle": handle, "handleIsCorrect": !f.unproven})
 		case "server.createInviteCode", "admin.disableInviteCodes":
 			if !basic || pw != "adminpw" {
 				t.Errorf("%s without admin auth", m)
@@ -194,6 +208,41 @@ func TestPDSUserLinkAndUnlink(t *testing.T) {
 	}
 	if r := f.run("list"); r.code != 0 || !strings.Contains(r.stdout, "alice.pds.test") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// Whoever runs a domain can point a handle at someone else's account.
+func TestPDSUserLinkNeedsTheAccountsOwnHandle(t *testing.T) {
+	f := newPDSFixture(t)
+	f.exists, f.claim = true, "mallory.example"
+	if r := f.run("link", "mallory.example", "--telegram-id", "7"); r.code != ExitError || f.called("POST /v1/pds/users") {
+		t.Fatalf("linked: %+v", r)
+	}
+	f.unproven = true
+	if r := f.run("link", "alice", "--telegram-id", "7"); r.code != ExitError || f.called("POST /v1/pds/users") {
+		t.Fatalf("linked: %+v", r)
+	}
+}
+
+func TestPDSUserUnlinkAfterAHandleChange(t *testing.T) {
+	const gone = "DELETE /v1/pds/users/alice.pds.test"
+	for _, c := range []struct {
+		name, who, fail string
+		ok              bool
+		says            string
+	}{
+		{"new handle", "alice.example", "", true, "unlinked alice.pds.test"},
+		{"DID", "did:plc:x", "", true, "unlinked alice.pds.test"},
+		{"old handle, now someone else's", "alice", "", false, "ap pds user unlink did:plc:x"},
+		{"PDS down", "alice.pds.test", "identity.resolveHandle", true, "Could not ask the PDS"},
+		{"unknown", "carol.example", "", false, "not linked"},
+	} {
+		f := newPDSFixture(t)
+		f.exists, f.status, f.renamed, f.fail, f.polls = true, "active", "alice.example", c.fail, 5
+		r := f.run("unlink", c.who)
+		if (r.code == 0) != c.ok || f.called(gone) != c.ok || !strings.Contains(r.stdout+r.stderr, c.says) {
+			t.Errorf("%s: %+v %v", c.name, r, f.calls)
+		}
 	}
 }
 
