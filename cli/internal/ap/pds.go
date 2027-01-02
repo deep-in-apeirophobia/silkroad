@@ -34,12 +34,22 @@ var (
 		out, err := exec.Command("kubectl", "--context", "atrin-ctx", "-n", "atproto", "get",
 			"secret/pds-env", "-o", "jsonpath={.data.PDS_ADMIN_PASSWORD}").Output()
 		if err != nil {
-			return "", err
+			return "", withStderr(err)
 		}
 		b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(out)))
 		return string(b), err
 	}
 )
+
+// withStderr adds what a failed command printed: "exit status 1" alone does not
+// say whether the context is missing or the cluster cannot be reached.
+func withStderr(err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
+	}
+	return err
+}
 
 type pdsUser struct {
 	Handle         string `json:"handle"`
