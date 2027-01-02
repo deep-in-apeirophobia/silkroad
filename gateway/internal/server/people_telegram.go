@@ -44,6 +44,8 @@ const (
 	maxPicked       = 10 // Telegram's limit
 	maxListedPeople = 30
 	handleTimeout   = 5 * time.Second
+	// How long the bot, which does one thing at a time, spends on one change.
+	peopleTimeout = 30 * time.Second
 )
 
 // inboxOwnerCommands is what the inbox adds to the owner's menu.
@@ -93,16 +95,34 @@ func (s *Server) telegramAllow(ctx context.Context, m *provider.TelegramMessage)
 		return s.askForPeople()
 	}
 	if u, ok := s.telegramArg(args[0]); ok {
-		name := strings.Join(args[1:], " ")
-		if name == "" && u.telegramID == s.cfg.TelegramOwner {
-			name = m.Chat.FirstName
+		name, ok := typedName(args[1:])
+		if !ok {
+			s.mTelegramCommands.Inc("invalid")
+			return tgText(notAName(args[1]))
 		}
-		return tgText(s.allowTelegram(ctx, u, name))
+		suggested := ""
+		if u.telegramID == s.cfg.TelegramOwner {
+			suggested = m.Chat.FirstName
+		}
+		return tgText(s.allowTelegram(ctx, u, name, suggested))
 	}
 
 	// The rest is Bluesky.
 	who := strings.ToLower(strings.TrimPrefix(args[0], "@"))
 	u, ok := parseShareSubject("bluesky:" + strings.TrimPrefix(who, "bluesky:"))
+	rest := args[1:]
+	var account shareSubject
+	if len(rest) > 0 {
+		var isAccount bool
+		if account, isAccount = s.telegramArg(rest[0]); isAccount {
+			rest = rest[1:]
+		}
+	}
+	name, nameOK := typedName(rest)
+	if !nameOK {
+		s.mTelegramCommands.Inc("invalid")
+		return tgText(notAName(rest[0]))
+	}
 	handle := ""
 	if !ok {
 		if len(who) > 253 || !blueskyHandle.MatchString(who) {
@@ -135,18 +155,38 @@ func (s *Server) telegramAllow(ctx context.Context, m *provider.TelegramMessage)
 			return tgText(fmt.Sprintf("%s is %s. Only did:plc accounts can be added.", handle, excerpt(did, 100)))
 		}
 	}
-	rest := args[1:]
-	var account shareSubject
-	if len(rest) > 0 {
-		if account, ok = s.telegramArg(rest[0]); ok {
-			rest = rest[1:]
-		}
+	suggested := ""
+	if account.telegramID == s.cfg.TelegramOwner {
+		suggested = m.Chat.FirstName
 	}
-	name := strings.Join(rest, " ")
-	if name == "" && account.telegramID == s.cfg.TelegramOwner {
-		name = m.Chat.FirstName
+	return s.allowBluesky(ctx, u, handle, account.telegramID, name, suggested)
+}
+
+// typedName joins the words of a name. What looks like a Telegram account the
+// bot cannot read is not a name.
+func typedName(words []string) (string, bool) {
+	if len(words) > 0 && (strings.ContainsAny(words[0][:1], "@+-") || isDigits(words[0])) {
+		return "", false
 	}
-	return s.allowBluesky(ctx, u, handle, account.telegramID, name)
+	return strings.Join(words, " "), true
+}
+
+func notAName(word string) string {
+	return fmt.Sprintf("%q is not a name or a Telegram ID I can use, so I changed nothing.\n\n", excerpt(word, 60)) + allowUsage
+}
+
+// nameFor is the name to save for a Telegram user: typed, or else the one they
+// have, or else what Telegram calls them, which they chose themselves. "" keeps
+// what is there.
+func (s *Server) nameFor(ctx context.Context, telegramID int64, typed, suggested string) string {
+	if typed != "" || telegramID == 0 {
+		return typed
+	}
+	p, err := s.st.InboxPersonByTelegram(ctx, telegramID)
+	if err == nil && (p.Status == store.PersonAllowed || p.Status == store.PersonDenied) && p.Name != "User "+strconv.FormatInt(telegramID, 10) {
+		return ""
+	}
+	return suggested
 }
 
 // telegramArg reads a Telegram account: its ID, or "me".
@@ -160,8 +200,10 @@ func (s *Server) telegramArg(arg string) (shareSubject, bool) {
 }
 
 // allowTelegram adds the Telegram user u and says how that went.
-func (s *Server) allowTelegram(ctx context.Context, u shareSubject, name string) string {
-	v, added, err := s.saveShareUser(ctx, u, u.telegramID, name)
+func (s *Server) allowTelegram(ctx context.Context, u shareSubject, typed, suggested string) string {
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), peopleTimeout)
+	defer cancel()
+	v, added, err := s.saveShareUser(sctx, u, u.telegramID, s.nameFor(ctx, u.telegramID, typed, suggested))
 	if err != nil {
 		return s.allowFailed(u, err)
 	}
@@ -184,8 +226,18 @@ func (s *Server) allowFailed(u shareSubject, err error) string {
 
 // allowBluesky adds the Bluesky user u. handle is how the owner named them, if
 // they did; telegramID 0 is not known.
-func (s *Server) allowBluesky(ctx context.Context, u shareSubject, handle string, telegramID int64, name string) provider.TelegramReply {
-	v, _, err := s.saveShareUser(ctx, u, telegramID, name)
+func (s *Server) allowBluesky(ctx context.Context, u shareSubject, handle string, telegramID int64, typed, suggested string) provider.TelegramReply {
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), peopleTimeout)
+	defer cancel()
+	old, err := s.st.GetShareUser(ctx, u.label)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return tgText(s.allowFailed(u, err))
+	}
+	account := telegramID
+	if account == 0 {
+		account = old.TelegramID
+	}
+	v, _, err := s.saveShareUser(sctx, u, telegramID, s.nameFor(ctx, account, typed, suggested))
 	if err != nil {
 		return tgText(s.allowFailed(u, err))
 	}
@@ -199,12 +251,23 @@ func (s *Server) allowBluesky(ctx context.Context, u shareSubject, handle string
 		if v.TelegramID != s.cfg.TelegramOwner {
 			text += " " + pressStart
 		}
-		return tgText(text)
+		if old.TelegramID != 0 && old.TelegramID != v.TelegramID {
+			if p, err := s.st.InboxPersonByTelegram(ctx, old.TelegramID); err == nil && p.Status == store.PersonDenied {
+				text += fmt.Sprintf("\n\nThe account they had before, %s, can no longer write to the bot.", s.personName(ctx, old.TelegramID))
+			}
+		}
+		// A picker still open for them would change that again.
+		for id, p := range s.userPicks {
+			if p.bluesky.subject == u.subject {
+				delete(s.userPicks, id)
+			}
+		}
+		return provider.TelegramReply{Text: text, RemoveKeyboard: true}
 	}
 	return provider.TelegramReply{
 		Text: who + " is on the list, but has no Telegram account there, so they cannot write to the bot yet.\n\n" +
 			"Press the button below to pick their account.",
-		RequestUsers: &provider.RequestUsers{ID: s.openPick(userPick{bluesky: u, handle: handle, name: name}), Text: "Pick their account", Max: 1},
+		RequestUsers: &provider.RequestUsers{ID: s.openPick(userPick{bluesky: u, handle: handle, name: typed}), Text: "Pick their account", Max: 1},
 	}
 }
 
@@ -214,7 +277,7 @@ func (s *Server) telegramPicked(ctx context.Context, shared *provider.UsersShare
 	delete(s.userPicks, shared.RequestID)
 	if !ok || s.now().Sub(pick.at) > pickTTL {
 		s.mTelegramCommands.Inc("stale")
-		return provider.TelegramReply{Text: "That button has expired, and nobody was added. Send /allow again.", RemoveKeyboard: true}
+		return provider.TelegramReply{Text: "That button has expired. See /people for who is on the list, or send /allow again.", RemoveKeyboard: true}
 	}
 	var lines []string
 	for _, p := range shared.Users {
@@ -224,14 +287,11 @@ func (s *Server) telegramPicked(ctx context.Context, shared *provider.UsersShare
 		}
 		name := strings.TrimSpace(p.FirstName + " " + p.LastName)
 		if pick.bluesky.subject != "" {
-			if pick.name != "" {
-				name = pick.name
-			}
-			r := s.allowBluesky(ctx, pick.bluesky, pick.handle, u.telegramID, name)
+			r := s.allowBluesky(ctx, pick.bluesky, pick.handle, u.telegramID, pick.name, name)
 			r.RemoveKeyboard = true
 			return r
 		}
-		lines = append(lines, s.allowTelegram(ctx, u, name))
+		lines = append(lines, s.allowTelegram(ctx, u, "", name))
 	}
 	if len(lines) == 0 {
 		s.mTelegramCommands.Inc("invalid")
@@ -359,85 +419,115 @@ func (s *Server) telegramPeople(ctx context.Context, edit int64, above string) p
 	return r
 }
 
-// person finds everyone on the list who goes with label.
+// person finds everyone on the list who goes with label. They have no name yet.
 func (s *Server) person(ctx context.Context, label string) (listedPerson, error) {
 	u, err := s.st.GetShareUser(ctx, label)
 	if err != nil {
 		return listedPerson{}, err
 	}
-	p := []listedPerson{{entries: []store.ShareUser{u}}}
+	p := listedPerson{entries: []store.ShareUser{u}}
 	if u.TelegramID != 0 {
-		if p[0].entries, err = s.st.ShareUsers(ctx, u.TelegramID); err != nil {
-			return listedPerson{}, err
-		}
-		if len(p[0].entries) == 0 {
-			return listedPerson{}, store.ErrNotFound
+		if p.entries, err = s.st.ShareUsers(ctx, u.TelegramID); err == nil && len(p.entries) == 0 {
+			err = store.ErrNotFound
 		}
 	}
-	s.describe(ctx, p)
-	return p[0], nil
+	return p, err
 }
 
-// telegramPersonButton answers the Remove button of /people, and the question
-// that follows it.
-func (s *Server) telegramPersonButton(ctx context.Context, label string, remove bool, m *provider.TelegramMessage) provider.TelegramReply {
-	p, err := s.person(ctx, label)
+func (s *Server) named(ctx context.Context, p listedPerson) listedPerson {
+	one := []listedPerson{p}
+	s.describe(ctx, one)
+	return one[0]
+}
+
+func (s *Server) personFailed(ctx context.Context, err error, m *provider.TelegramMessage) provider.TelegramReply {
 	if errors.Is(err, store.ErrNotFound) {
 		return s.telegramPeople(ctx, m.MessageID, "They are not on the list any more.")
 	}
+	s.log.Error("telegram: find a person", "err", err)
+	s.mTelegramCommands.Inc("error")
+	return tgText("Could not read the list (internal error). Press the button again.")
+}
+
+func removeButton(p listedPerson) provider.Button {
+	return provider.Button{Text: "Remove", Data: fmt.Sprintf("%c%s:%d", btnPersonRemove, p.entries[0].Label, p.telegramID())}
+}
+
+// telegramAskRemove answers the Remove button of /people.
+func (s *Server) telegramAskRemove(ctx context.Context, label string, m *provider.TelegramMessage, above string) provider.TelegramReply {
+	p, err := s.person(ctx, label)
 	if err != nil {
-		s.log.Error("telegram: find a person", "err", err)
-		s.mTelegramCommands.Inc("error")
-		return tgText("Could not read the list (internal error). Press the button again.")
-	}
-	if remove {
-		return s.telegramRemovePerson(ctx, p, m)
+		return s.personFailed(ctx, err, m)
 	}
 	apps := 0
 	for _, u := range p.entries {
 		shares, err := s.st.UserShares(ctx, u.Label)
 		if err != nil {
-			s.log.Error("telegram: list a person's apps", "err", err)
-			s.mTelegramCommands.Inc("error")
-			return tgText("Could not read their apps (internal error). Press the button again.")
+			return s.personFailed(ctx, err, m)
 		}
 		apps += len(shares)
 	}
+	p = s.named(ctx, p)
 	s.mTelegramCommands.Inc("help")
 	return provider.TelegramReply{
 		Edit: m.MessageID,
-		Text: fmt.Sprintf("Remove %s?\n\nThe agent stops answering them, messages that wait are deleted, and their apps and links (%d) go offline.", p.name, apps),
+		Text: above + fmt.Sprintf("Remove %s?\n\nThe agent stops answering them, messages that wait are deleted, and their apps and links (%d) go offline.", p.name, apps),
 		Buttons: [][]provider.Button{{
-			{Text: "Remove", Data: string(btnPersonRemove) + label},
+			removeButton(p),
 			{Text: "Keep", Data: string(btnPeople)},
 		}},
 	}
 }
 
-func (s *Server) telegramRemovePerson(ctx context.Context, p listedPerson, m *provider.TelegramMessage) provider.TelegramReply {
-	ctx = context.WithoutCancel(ctx)
+// telegramRemovePerson removes the person the owner was asked about: the one
+// with label, if account is still their Telegram account.
+func (s *Server) telegramRemovePerson(ctx context.Context, label, account string, m *provider.TelegramMessage) provider.TelegramReply {
+	p, err := s.person(ctx, label)
+	if err != nil {
+		return s.personFailed(ctx, err, m)
+	}
+	if account != strconv.FormatInt(p.telegramID(), 10) {
+		return s.telegramAskRemove(ctx, label, m, "This entry has changed since. ")
+	}
 	// First, and whatever happens to their apps: an entry that cannot be removed
 	// would keep the inbox open for the others.
-	err := s.closeInbox(ctx, p.telegramID())
-	left := p.entries[0].Label // what Remove has to name if this fails
-	for _, u := range p.entries {
-		if err != nil {
-			break
-		}
-		left = u.Label
-		if _, err = s.removeShareUser(ctx, u.Label); errors.Is(err, store.ErrNotFound) {
-			err = nil
+	if err := s.closeInbox(ctx, p.telegramID()); err != nil {
+		s.log.Error("telegram: close a person's inbox", "err", err)
+		s.mTelegramCommands.Inc("error")
+		p = s.named(ctx, p)
+		return provider.TelegramReply{
+			Edit:    m.MessageID,
+			Text:    fmt.Sprintf("Could not remove %s (internal error). Nothing has changed, and they can still use the bot. Press Remove again.", p.name),
+			Buttons: [][]provider.Button{{removeButton(p)}},
 		}
 	}
+	p = s.named(ctx, p)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), peopleTimeout)
+	defer cancel()
+	for _, u := range p.entries {
+		if _, err = s.removeShareUser(rctx, u.Label); err != nil && !errors.Is(err, store.ErrNotFound) {
+			break
+		}
+		err = nil
+	}
 	if err != nil {
+		var se storageFailure
+		if errors.As(err, &se) {
+			s.mStorageErrors.Inc("share_delete")
+		}
 		s.log.Error("telegram: remove a person", "err", err)
-		s.mTelegramCommands.Inc("error")
-		return provider.TelegramReply{
-			Edit: m.MessageID,
-			Text: fmt.Sprintf("Could not remove %s completely: some of their apps or links may still be online. Press Remove again.", p.name),
-			Buttons: [][]provider.Button{{
-				{Text: "Remove", Data: string(btnPersonRemove) + left},
-			}},
+		left := p
+		left.entries = slices.DeleteFunc(slices.Clone(p.entries), func(u store.ShareUser) bool {
+			_, err := s.st.GetShareUser(ctx, u.Label)
+			return errors.Is(err, store.ErrNotFound)
+		})
+		if len(left.entries) > 0 {
+			s.mTelegramCommands.Inc("error")
+			return provider.TelegramReply{
+				Edit:    m.MessageID,
+				Text:    fmt.Sprintf("%s can no longer write to the agent, but some of their apps or links may still be online. Press Remove again in a minute.", p.name),
+				Buttons: [][]provider.Button{{removeButton(left)}},
+			}
 		}
 	}
 	return s.telegramPeople(ctx, m.MessageID, "Removed "+p.name+".")

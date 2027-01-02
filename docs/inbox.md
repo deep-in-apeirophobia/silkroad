@@ -83,7 +83,8 @@ requires `chat.type == "private"` and `chat.id == from.id`.
 - `ap user add telegram:<id> --name <name>` (or a Bluesky user with
   `--telegram <id>`), `ap user rm <user>` and `ap inbox users` are owner commands.
 - The owner can do the same in their own chat with the bot, before the person has
-  written to it:
+  written to it. Like every owner command, these do nothing in a forwarded message,
+  whose text may be someone else's:
   - `/allow` opens Telegram's picker for the owner's chats and contacts, up to 10
     people at once. The bot gets their IDs and names. The button works once, for
     10 minutes.
@@ -92,7 +93,10 @@ requires `chat.type == "private"` and `chat.id == from.id`.
     the handle up once at `public.api.bsky.app` and stores the DID. Without a
     Telegram account they cannot write to the bot; the answer offers a picker for
     it. `/allow <own handle> me` puts the owner's two accounts together.
-  - `/people` lists everyone, with Remove buttons that ask first. Entries with the
+  - A name typed here is the owner's. A name from Telegram is used only for someone
+    who has none yet.
+  - `/people` lists everyone (30 at most; `ap user list` has the rest), with Remove
+    buttons that ask first. Entries with the
     same Telegram account are one person there and go together, while `ap user rm`
     removes one entry.
 

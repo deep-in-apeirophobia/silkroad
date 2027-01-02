@@ -113,7 +113,7 @@ func (s *Server) handlePutShareUser(w http.ResponseWriter, r *http.Request) {
 		}
 		approver = a.telegramID
 	}
-	v, _, err := s.saveShareUser(r.Context(), u, approver, r.URL.Query().Get("name"))
+	v, _, err := s.saveShareUser(context.WithoutCancel(r.Context()), u, approver, r.URL.Query().Get("name"))
 	if err != nil {
 		s.internalError(w, "save share user", err)
 		return
@@ -121,13 +121,27 @@ func (s *Server) handlePutShareUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, v)
 }
 
+// lockShareUsers takes shareUserMu, which publishing holds during calls to the
+// storage, unless ctx ends first.
+func (s *Server) lockShareUsers(ctx context.Context) error {
+	for !s.shareUserMu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
 // saveShareUser puts u on the owner's list, or changes the entry there: for
 // `ap user add` and the bot's /allow. telegramID 0 keeps the account the entry
 // has. It reports whether that account may newly write to the inbox. After a
 // failure it can be repeated.
 func (s *Server) saveShareUser(ctx context.Context, u shareSubject, telegramID int64, name string) (store.ShareUser, bool, error) {
-	ctx = context.WithoutCancel(ctx)
-	s.shareUserMu.Lock()
+	if err := s.lockShareUsers(ctx); err != nil {
+		return store.ShareUser{}, false, err
+	}
 	defer s.shareUserMu.Unlock()
 	old, err := s.st.GetShareUser(ctx, u.label)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -197,7 +211,7 @@ func (s *Server) handleDeleteShareUser(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	others, err := s.removeShareUser(r.Context(), u.label)
+	others, err := s.removeShareUser(context.WithoutCancel(r.Context()), u.label)
 	var se storageFailure
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -223,8 +237,9 @@ var errNoStorage = errors.New("object storage is not configured")
 // still listed: repeat the call. It returns the other entries on the list with
 // the same Telegram account.
 func (s *Server) removeShareUser(ctx context.Context, label string) ([]store.ShareUser, error) {
-	ctx = context.WithoutCancel(ctx)
-	s.shareUserMu.Lock() // no new app or link in between
+	if err := s.lockShareUsers(ctx); err != nil { // no new app or link in between
+		return nil, err
+	}
 	defer s.shareUserMu.Unlock()
 	user, err := s.st.GetShareUser(ctx, label)
 	if err != nil {
