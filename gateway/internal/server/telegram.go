@@ -67,7 +67,7 @@ const (
 	btnPeopleAdd    = 'A' // A: open Telegram's picker
 	btnPeopleMe     = 'm' // m: add the owner
 	btnPersonAsk    = 'q' // q<user label>: ask whether to remove them
-	btnPersonRemove = 'k' // k<user label>: remove them
+	btnPersonRemove = 'k' // k<user label>:<Telegram id>: remove them, if that is still their account
 
 	// For registered people (shareusers.go, inbox_telegram.go), not only the
 	// owner. handleUserButton takes these first, so no code may be in both lists.
@@ -149,7 +149,7 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u pr
 		s.telegramReply(ctx, bot, s.telegramPicked(ctx, m.UsersShared))
 		return nil
 	}
-	if s.inboxConfigured() && !(s.fromTelegramOwner(m.From.ID, m.Chat) && s.isOwnerCommand(m.Text)) {
+	if s.inboxConfigured() && !(s.fromTelegramOwner(m.From.ID, m.Chat) && s.isOwnerCommand(m.Text) && !m.Relayed()) {
 		if handled, err := s.telegramInbox(ctx, bot, m); handled || err != nil {
 			return err
 		}
@@ -169,7 +169,13 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u pr
 		s.mTelegramCommands.Inc("stale")
 		return nil
 	}
-	r := s.telegramCommand(ctx, m)
+	var r provider.TelegramReply
+	if m.Relayed() { // whoever wrote it must not command the bot through the owner
+		s.mTelegramCommands.Inc("refused")
+		r = tgText("That is a forwarded message, so I did nothing. Type the command yourself if you want it.")
+	} else {
+		r = s.telegramCommand(ctx, m)
+	}
 	r.ReplyTo = m.MessageID // tie the answer to its command
 	s.telegramReply(ctx, bot, r)
 	return nil
@@ -593,14 +599,18 @@ func (s *Server) telegramButton(ctx context.Context, data string, m *provider.Te
 			return s.askForPeople()
 		case btnPeopleMe:
 			me, _ := s.telegramArg("me")
-			return s.telegramPeople(ctx, m.MessageID, s.allowTelegram(ctx, me, m.Chat.FirstName))
+			return s.telegramPeople(ctx, m.MessageID, s.allowTelegram(ctx, me, "", m.Chat.FirstName))
 		}
 		return s.telegramPeople(ctx, m.MessageID, "")
 	case btnPersonAsk, btnPersonRemove:
-		if !s.inboxConfigured() || !userLabel.MatchString(arg) {
+		label, account, _ := strings.Cut(arg, ":")
+		if !s.inboxConfigured() || !userLabel.MatchString(label) {
 			break
 		}
-		return s.telegramPersonButton(ctx, arg, data[0] == btnPersonRemove, m)
+		if data[0] == btnPersonRemove {
+			return s.telegramRemovePerson(ctx, label, account, m)
+		}
+		return s.telegramAskRemove(ctx, label, m, "")
 	}
 	s.mTelegramCommands.Inc("invalid")
 	return tgText("That button no longer works.\n\n" + telegramUsage)

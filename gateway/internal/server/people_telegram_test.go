@@ -294,9 +294,9 @@ func TestPeopleRemoveWithoutStorage(t *testing.T) {
 	e.must(200, e.do("POST", "/v1/inbox/conversations/"+job.Conversation.ID+"/shares", runnerTok, map[string]any{"page": page, "app": "notes"}))
 	pages := e.srv.cfg.Pages
 	e.srv.cfg.Pages = nil
-	e.tap(tgOwner, "k1001")
+	e.tap(tgOwner, "k1001:1001")
 	all := e.bot.all()
-	if r := all[len(all)-1]; !strings.Contains(r.Text, "Could not remove") || e.status(sara) != store.PersonDenied || e.list() == "" {
+	if r := all[len(all)-1]; !strings.Contains(r.Text, "can no longer write") || e.status(sara) != store.PersonDenied || e.list() == "" {
 		t.Fatal(r, e.status(sara))
 	}
 	e.srv.cfg.Pages = pages
@@ -316,7 +316,7 @@ func TestPeopleOwnerOnly(t *testing.T) {
 		e.write(from, "/allow 4242", 0)
 		e.write(from, "/people", 0)
 		e.pick(from, r.RequestUsers.ID, provider.SharedUser{ID: 4242})
-		for _, data := range []string{"l", "A", "m", "q1001", "k1001"} {
+		for _, data := range []string{"l", "A", "m", "q1001", "k1001:1001"} {
 			if got := e.tap(from, data); got != "" {
 				t.Fatal(from, data, got)
 			}
@@ -339,5 +339,89 @@ func TestPeopleOwnerOnly(t *testing.T) {
 	// The picker still works for the owner.
 	if got := e.pick(tgOwner, r.RequestUsers.ID, provider.SharedUser{ID: omar, FirstName: "Omar"}); !strings.Contains(got.Text, "Added Omar") {
 		t.Fatal(got)
+	}
+}
+
+// Someone else's words, sent on by the owner, are not the owner's command.
+func TestForwardedCommand(t *testing.T) {
+	e, _ := newPeopleEnv(t)
+	for _, allowed := range []bool{false, true} {
+		if allowed {
+			e.say("/allow me")
+		}
+		before := e.list()
+		for _, via := range []bool{false, true} {
+			u := e.update(tgOwner, "/allow 4242 Support", 0)
+			if via {
+				u.Message.ViaBot = &struct{}{}
+			} else {
+				u.Message.ForwardOrigin = &struct{}{}
+			}
+			got := e.handle(u)
+			if e.list() != before || e.status(4242) != "" || (!allowed && !strings.Contains(got, "forwarded")) || strings.Contains(got, "Added") {
+				t.Fatal(got, e.list())
+			}
+		}
+	}
+}
+
+// An old question removes only whom it named.
+func TestPeopleOldQuestion(t *testing.T) {
+	e, _ := newPeopleEnv(t)
+	e.say("/allow " + bobHandle + " 1002 Omar")
+	ask := e.pressed(e.say("/people"), "Remove "+excerpt("Omar (1002), Bluesky "+bobHandle, inboxButtonText))
+	e.say("/allow me")
+	e.say("/allow " + bobHandle + " me")
+	before := e.list()
+	again := e.pressed(ask, "Remove")
+	if !strings.Contains(again.Text, "has changed") || !strings.Contains(again.Text, "(555)") || e.list() != before || e.status(tgOwner) != store.PersonAllowed {
+		t.Fatal(again, e.list())
+	}
+	if e.pressed(again, "Remove"); e.list() != "" {
+		t.Fatal(e.list())
+	}
+}
+
+func TestAllowNames(t *testing.T) {
+	e, _ := newPeopleEnv(t)
+	e.say("/allow " + bobHandle + " 1002 Bob")
+	before := e.list()
+	for _, text := range []string{bobHandle + " @alice", bobHandle + " +4917012345", "1003 1004 1005", "1003 @alice", bobHandle + " 1003 1004"} {
+		if r := e.say("/allow " + text); !strings.Contains(r.Text, "changed nothing") || e.list() != before {
+			t.Fatal(text, r, e.list())
+		}
+	}
+	name := func(id int64) string { p, _ := e.st.InboxPersonByTelegram(t.Context(), id); return p.Name }
+	pick := func(id int64, first string) {
+		t.Helper()
+		e.pick(tgOwner, e.say("/allow").RequestUsers.ID, provider.SharedUser{ID: id, FirstName: first})
+	}
+	// What the owner typed stays; a placeholder does not.
+	e.say("/allow 1001 Sara from work")
+	e.say("/allow 1003")
+	pick(1001, "xX_S_Xx")
+	pick(1002, "B0b")
+	pick(1003, "Nora")
+	if name(1001) != "Sara from work" || name(1002) != "Bob" || name(1003) != "Nora" {
+		t.Fatal(name(1001), name(1002), name(1003))
+	}
+	e.say("/allow 1003 Nora N")
+	if name(1003) != "Nora N" {
+		t.Fatal(name(1003))
+	}
+}
+
+// Settling a Bluesky user's account closes the picker that asked for it.
+func TestAllowBlueskyAnsweredTwice(t *testing.T) {
+	e, _ := newPeopleEnv(t)
+	id := e.say("/allow " + bobHandle).RequestUsers.ID
+	if r := e.say("/allow " + bobHandle + " 1002 Omar"); !r.RemoveKeyboard {
+		t.Fatal(r)
+	}
+	if got := e.pick(tgOwner, id, provider.SharedUser{ID: 1003}); !strings.Contains(got.Text, "expired") || e.status(omar) != store.PersonAllowed {
+		t.Fatal(got)
+	}
+	if r := e.say("/allow " + bobHandle + " 1003"); !strings.Contains(r.Text, "Omar (1002), can no longer write") {
+		t.Fatal(r)
 	}
 }

@@ -178,7 +178,13 @@ type TelegramMessage struct {
 	Chat            TelegramChat     `json:"chat"`
 	ReplyTo         *TelegramMessage `json:"reply_to_message"`
 	UsersShared     *UsersShared     `json:"users_shared"`
+	// ForwardOrigin and ViaBot are set when From sent on someone else's words.
+	ForwardOrigin *struct{} `json:"forward_origin"`
+	ViaBot        *struct{} `json:"via_bot"`
 }
+
+// Relayed reports whether the text may be someone else's than From's.
+func (m *TelegramMessage) Relayed() bool { return m.ForwardOrigin != nil || m.ViaBot != nil }
 
 // UsersShared is what a press on a RequestUsers button sends.
 type UsersShared struct {
