@@ -92,15 +92,19 @@ spec:
               command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
             periodSeconds: 5
             failureThreshold: 60
+          # Every exec probe starts a process in the container through runc.
+          # At eight a minute they were nearly all of this pod's CPU, so the
+          # frequent check is a TCP connect, and pg_isready (does the server
+          # answer?) runs once a minute.
           readinessProbe:
-            exec:
-              command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+            tcpSocket:
+              port: postgres
             periodSeconds: 10
             timeoutSeconds: 3
           livenessProbe:
             exec:
               command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
-            periodSeconds: 30
+            periodSeconds: 60
             timeoutSeconds: 5
             failureThreshold: 3
           lifecycle:
