@@ -6,8 +6,7 @@ topic, and the answer comes back in Telegram. This file is the contract between
 `gateway/`, `cli/`, `agent-env/` and `infra/`. It extends
 `docs/gateway-api.md`; authentication and error shape are the same.
 
-Status: tested end to end without a real model or real Telegram, not deployed.
-"Telegram inbox" in `infra/README.md` says how to go live.
+Status: live. "Telegram inbox" in `infra/README.md` has the setup.
 
 Bot messages call a conversation a thread.
 
@@ -121,7 +120,8 @@ requires `chat.type == "private"` and `chat.id == from.id`.
 Commands for allowed people: `/new [text]` starts a new conversation, `/threads`
 lists the 10 latest open ones with buttons to switch, `/rename <name>` renames the
 pinned conversation or else the latest, `/apps` lists their apps and links with
-Remove buttons, `/help`. Commands for the owner, added to the current
+Remove buttons, `/help`. With repositories for apps switched on
+(`docs/app-source.md`), also `/git`. Commands for the owner, added to the current
 ones: `/inbox` lists people with their queued and running jobs, and has Pause
 and Resume buttons; `/people` and `/allow` are under "People". While paused, messages are queued and not claimed.
 

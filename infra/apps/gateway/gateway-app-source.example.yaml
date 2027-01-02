@@ -1,0 +1,17 @@
+# TEMPLATE ONLY. Not referenced by any kustomization and never applied.
+#
+# Turns on Git repositories for the source of people's apps
+# (docs/app-source.md, "Switching it on"). All five values or none.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gateway-app-source
+  namespace: agent-platform
+type: Opaque
+stringData:
+  AP_APP_SOURCE_KNOT_URL: http://knot.atproto.svc.cluster.local:5555
+  AP_APP_SOURCE_PDS_URL: http://pds.atproto.svc.cluster.local:3000
+  AP_APP_SOURCE_SSH_URL: ssh://git@knot.atrin.dev:2222
+  AP_APP_SOURCE_ACCOUNT: apps.pds.atrin.dev
+  # An app password of that account, not its password.
+  AP_APP_SOURCE_PASSWORD: "REPLACE_ME"

@@ -17,6 +17,9 @@ resources:
   - gateway-services.enc.yaml
   # GitHub App (gateway-github.example.yaml). Optional for the Deployment.
   - gateway-github.enc.yaml
+  # Git repositories for people's apps (gateway-app-source.example.yaml).
+  # Optional for the Deployment. Off: docs/app-source.md, "Switching it on".
+  # - gateway-app-source.enc.yaml
 labels:
   - pairs:
       app.kubernetes.io/part-of: agent-platform

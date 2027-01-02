@@ -153,6 +153,9 @@ cluster-internal only).
 - `AP_INBOX_IDENTITY`: the identity that answers the Telegram inbox
   (`docs/inbox.md`), for example `sa:agents-untrusted:agent`. Not set: no inbox.
   Needs the bot commands above to be on; the gateway refuses to start otherwise.
+- `AP_APP_SOURCE_KNOT_URL`, `AP_APP_SOURCE_PDS_URL`, `AP_APP_SOURCE_ACCOUNT`,
+  `AP_APP_SOURCE_PASSWORD`, `AP_APP_SOURCE_SSH_URL`: private Git repositories for
+  the source of inbox people's apps (`docs/app-source.md`). All or none.
 - `AP_OWNER_EMAIL` (one address, or several separated by commas: an owner
   email goes to all of them), `AP_EMAIL_FROM`, `AP_EMAIL_PROVIDER` (`postmark` |
   `smtp`), `AP_EMAIL_TOKEN` (Postmark server token or SMTP password).

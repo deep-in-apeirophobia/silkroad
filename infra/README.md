@@ -898,6 +898,7 @@ There are three platform Secrets, and three for step 3:
 | `apps/garage/garage-credentials.enc.yaml` | `agent-platform/garage-credentials` (RPC secret, admin token, two S3 key pairs) | Garage, `garage-init`, gateway and pages (each reads only its keys) |
 | `agents/cluster-main/agent-model.enc.yaml` | `agents-main/agent-model` (`CLAUDE_CODE_OAUTH_TOKEN`, optional `CLAUDE_API_FALLBACK_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`) | `cluster-main` (`envFrom`) |
 | `apps/gateway/gateway-github.enc.yaml` | `agent-platform/gateway-github` (GitHub App ID, private key, repository list) | gateway (`envFrom`) |
+| `apps/gateway/gateway-app-source.enc.yaml` (not made yet) | `agent-platform/gateway-app-source` (platform account of `docs/app-source.md`) | gateway (`envFrom`) |
 | `agents/cluster-main/agent-github-ssh.enc.yaml` | `agents-main/agent-github-ssh` (`id_ed25519`, git over SSH to github.com) | `cluster-main` only |
 | `agents/cluster-untrusted/agent-model.enc.yaml` | `agents-untrusted/agent-model` (separate credentials, no fallback key) | `cluster-untrusted` (`envFrom`) |
 

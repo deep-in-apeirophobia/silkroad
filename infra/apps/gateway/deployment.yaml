@@ -132,6 +132,11 @@ spec:
             - secretRef:
                 name: gateway-github
                 optional: true
+            # AP_APP_SOURCE_* (docs/app-source.md). Optional: without it people's
+            # apps get no Git repositories.
+            - secretRef:
+                name: gateway-app-source
+                optional: true
           readinessProbe:
             httpGet:
               path: /healthz
