@@ -1,0 +1,140 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: knot
+  namespace: atproto
+data:
+  KNOT_HOSTNAME: knot.atrin.dev
+  KNOT_ADMINS: did:plc:2hbnldkrs5zc6eny35gj7zha
+  KNOT_ADMISSION: closed
+  KNOT_CONTACT_EMAIL: hi@atrin.dev
+  KNOT_LISTEN_ADDR: "0.0.0.0:5555"
+  KNOT_SSH_LISTEN_ADDR: "0.0.0.0:2222"
+  KNOT_PLC_DIRECTORY: https://plc.directory
+  KNOT_MASTER_KEY_ENV: KNOT_MASTER_KEY
+  KNOT_SCAN_PATH: /data/repos
+  KNOT_LFS_STORE_PATH: /data/lfs
+  KNOT_SSH_HOST_KEY_FILE: /data/ssh_host_key
+  KNOT_SEALED_KEY_FILE: /data/sealed-keys
+  KNOT_GIT_OBJECT_FORMAT: sha1
+  KNOT_MAX_THREADS: "2"
+  KNOT_XRPC_TRUSTED_PROXY_HEADER: x-forwarded-for
+  KNOT_XRPC_TRUSTED_PROXIES: 10.42.0.0/24
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: knot-data
+  namespace: atproto
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: knot
+  namespace: atproto
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: knot
+  template:
+    metadata:
+      labels:
+        app: knot
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: atcr-pull
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: prepare-data
+          image: docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+          command: ["mkdir", "-p", "/data/repos", "/data/lfs"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      containers:
+        - name: knot
+          image: atcr.io/tangled.org/knot:v1.21.0@sha256:06fba46650b182526d497edf93ab2ab22f145e211f97ce24b41609867d0d3126
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          envFrom:
+            - configMapRef:
+                name: knot
+            - secretRef:
+                name: knot-env
+          ports:
+            - name: http
+              containerPort: 5555
+          readinessProbe:
+            httpGet:
+              path: /xrpc/_health
+              port: http
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: knot-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: knot
+  namespace: atproto
+spec:
+  selector:
+    app: knot
+  ports:
+    - port: 5555
+      targetPort: http
+---
+# Public Git SSH on 2222 leaves the node's SSH port alone.
+apiVersion: v1
+kind: Service
+metadata:
+  name: knot-ssh
+  namespace: atproto
+spec:
+  type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
+  externalTrafficPolicy: Local
+  selector:
+    app: knot
+  ports:
+    - name: ssh
+      port: 2222
+      targetPort: 2222

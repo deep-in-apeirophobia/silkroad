@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"agent-platform/gateway/internal/bluesky"
 	"agent-platform/gateway/internal/provider"
@@ -163,10 +165,14 @@ func (s *Server) telegramAllow(ctx context.Context, m *provider.TelegramMessage)
 }
 
 // typedName joins the words of a name. What looks like a Telegram account the
-// bot cannot read is not a name.
+// bot cannot read is not a name: nothing that starts with a digit of any
+// script, and no link.
 func typedName(words []string) (string, bool) {
-	if len(words) > 0 && (strings.ContainsAny(words[0][:1], "@+-") || isDigits(words[0])) {
-		return "", false
+	if len(words) > 0 {
+		first, _ := utf8.DecodeRuneInString(words[0])
+		if strings.ContainsRune("@+-", first) || unicode.IsDigit(first) || strings.ContainsAny(words[0], ":/") {
+			return "", false
+		}
 	}
 	return strings.Join(words, " "), true
 }
@@ -199,11 +205,20 @@ func (s *Server) telegramArg(arg string) (shareSubject, bool) {
 	return u, ok
 }
 
+// peopleContext limits how long a change may take, since the bot answers nobody
+// else meanwhile. Within a change that has a limit already, that one counts.
+func peopleContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), peopleTimeout)
+}
+
 // allowTelegram adds the Telegram user u and says how that went.
 func (s *Server) allowTelegram(ctx context.Context, u shareSubject, typed, suggested string) string {
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), peopleTimeout)
+	ctx, cancel := peopleContext(ctx)
 	defer cancel()
-	v, added, err := s.saveShareUser(sctx, u, u.telegramID, s.nameFor(ctx, u.telegramID, typed, suggested))
+	v, added, err := s.saveShareUser(ctx, u, u.telegramID, s.nameFor(ctx, u.telegramID, typed, suggested))
 	if err != nil {
 		return s.allowFailed(u, err)
 	}
@@ -227,7 +242,7 @@ func (s *Server) allowFailed(u shareSubject, err error) string {
 // allowBluesky adds the Bluesky user u. handle is how the owner named them, if
 // they did; telegramID 0 is not known.
 func (s *Server) allowBluesky(ctx context.Context, u shareSubject, handle string, telegramID int64, typed, suggested string) provider.TelegramReply {
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), peopleTimeout)
+	ctx, cancel := peopleContext(ctx)
 	defer cancel()
 	old, err := s.st.GetShareUser(ctx, u.label)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -237,7 +252,7 @@ func (s *Server) allowBluesky(ctx context.Context, u shareSubject, handle string
 	if account == 0 {
 		account = old.TelegramID
 	}
-	v, _, err := s.saveShareUser(sctx, u, telegramID, s.nameFor(ctx, account, typed, suggested))
+	v, _, err := s.saveShareUser(ctx, u, telegramID, s.nameFor(ctx, account, typed, suggested))
 	if err != nil {
 		return tgText(s.allowFailed(u, err))
 	}
@@ -279,6 +294,8 @@ func (s *Server) telegramPicked(ctx context.Context, shared *provider.UsersShare
 		s.mTelegramCommands.Inc("stale")
 		return provider.TelegramReply{Text: "That button has expired. See /people for who is on the list, or send /allow again.", RemoveKeyboard: true}
 	}
+	ctx, cancel := peopleContext(ctx) // one limit for all of them
+	defer cancel()
 	var lines []string
 	for _, p := range shared.Users {
 		u, ok := parseShareSubject("telegram:" + strconv.FormatInt(p.ID, 10))

@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: knot-env
+    namespace: atproto
+stringData:
+    KNOT_MASTER_KEY: ENC[AES256_GCM,data:1mbWOoc83GxOT28iwYl+NiPFKI7uSh0cTxnasgFMXNe9V+GOciERUDc36fs=,iv:mSOFyYCfCkyex7PAfJFvMZ/DqkXufCwc9hnTlkWd50M=,tag:SUJ/qadHCSPhMeNtla7P5g==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBtTUFJL2lBMC81UEQyL1BN
+            Z3dtQXBhUlh2ajNTMG1QUXgrUzAvcnZ2c3ljClZtbXU5bVBvNFdPSlRVRnArN2lu
+            a3BZQi93NTNvSy9wVFJkdUpWU0JCZ1UKLS0tIDZlRkN2K1REeVpuU3pyNWNDMjhw
+            aXZkNHI1YWJQUDdBeGxMYlViTTBLVEEKAxdNbAexP0XPih6YBLaODycIWKACEO6N
+            rI9At5799yXTvYBUVfzqPopNKtpQIzLKZRXv4U0yLS3SsatuL316pg==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1ntqk2s76xcdde8tnnpu46rycg5sml4jy2etrulns380z00wmsglqk40ydf
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-31T10:29:56Z"
+    mac: ENC[AES256_GCM,data:pzAvPQHHcKhdlC01QpCUVWrp6R+xtLEdLDkwLLaIrXOWgv1NKtBH9E+xIF/SLCuSR7L4St+uCDKSwqVQ80RmtVcEgMYDp1u/mJjKH/CukTRoa6B/yQkU3ql6nPsrCI6zmaLep2btj2gzu7qndviNCTdM3BmGyFm8XzBNj49Nb1M=,iv:ZSsUGGVXRGIluqnXmvMGgZQegplJkW8PT5d+RDDUp18=,tag:qeuXz/vzUWAqYWCnpxTvVQ==,type:str]
+    version: 3.13.3

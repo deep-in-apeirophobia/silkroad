@@ -1,0 +1,49 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pds
+  namespace: atproto
+automountServiceAccountToken: false
+---
+# The atproto policy allows no private addresses; this adds the gateway.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pds-to-gateway
+  namespace: atproto
+spec:
+  podSelector:
+    matchLabels:
+      app: pds
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agent-platform
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+      ports:
+        - port: 8080
+---
+# Mail submission, for PDS_EMAIL_SMTP_URL. The atproto policy lets out only
+# ports 80 and 443.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pds-to-smtp
+  namespace: atproto
+spec:
+  podSelector:
+    matchLabels:
+      app: pds
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8]
+      ports:
+        - port: 465
+        - port: 587

@@ -190,6 +190,16 @@ var migrations = []string{
 	-- Whose token link it is; an app names its user in the slug.
 	ALTER TABLE page_shares ADD COLUMN user_label TEXT NOT NULL DEFAULT '';`,
 	inboxSchema,
+	// PDS accounts and the Telegram users their sign-in codes go to.
+	`CREATE TABLE pds_users (
+		handle        TEXT PRIMARY KEY,
+		did           TEXT UNIQUE,
+		telegram_user INTEGER NOT NULL,
+		link_hash     TEXT UNIQUE,
+		link_expires  INTEGER,
+		verified_at   INTEGER,
+		created_at    INTEGER NOT NULL
+	);`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

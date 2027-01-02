@@ -71,6 +71,9 @@ type Config struct {
 	Services ServicesConfig
 	// GitHub configures the GitHub App token broker (docs/github-app.md).
 	GitHub GitHubConfig
+	// PDSLogin configures Telegram sign-in codes for the AT Protocol PDS
+	// (docs/pds-login.md).
+	PDSLogin PDSLoginConfig
 	// Now and SendTimeout are overridable for tests.
 	Now         func() time.Time
 	SendTimeout time.Duration
@@ -128,6 +131,8 @@ type Server struct {
 
 	mGitHubTokens *metrics.CounterVec
 
+	pdsLogins  pdsLogins
+	mPDSLogins *metrics.CounterVec
 	// stopping ends long polls (BeginShutdown).
 	stopping context.Context
 	stop     context.CancelFunc
@@ -219,6 +224,8 @@ func New(cfg Config) *Server {
 		"Protected-service commit checks by result (on_default_branch, refused, error).", "result")
 	s.mGitHubTokens = m.Counter("ap_gateway_github_tokens_total",
 		"GitHub App token requests by result (ok, invalid, forbidden, unavailable, error).", "result")
+	s.mPDSLogins = m.Counter("ap_gateway_pds_logins_total",
+		"PDS sign-in codes by result (sent, send_failed, unlinked, throttled, ok, wrong).", "result")
 	m.GaugeFunc("ap_gateway_services", "Services with an owner on record (deployed, or deleted without purge).", func() (float64, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -256,6 +263,9 @@ const (
 	readers
 	// adminOnly routes need the owner's admin key.
 	adminOnly
+	// pdsOnly routes are for the PDS's identity, which may call no other
+	// authenticated route.
+	pdsOnly
 )
 
 // Route is one registered endpoint; Routes lists them for tests.
@@ -275,6 +285,8 @@ func (s *Server) handle(method, path string, a access, h http.HandlerFunc) {
 		h = s.reader(h)
 	case adminOnly:
 		h = s.admin(h)
+	case pdsOnly:
+		h = s.pdsOnly(h)
 	}
 	s.routeList = append(s.routeList, Route{Method: method, Pattern: path, Access: a})
 	s.mux.HandleFunc(method+" "+path, h)
@@ -335,6 +347,12 @@ func (s *Server) routes() {
 
 	s.handle("POST", "/v1/github/token", authenticated, s.handleGitHubToken)
 
+	s.handle("GET", "/v1/pds/users", readers, s.handleListPDSUsers)
+	s.handle("POST", "/v1/pds/users", adminOnly, s.handleCreatePDSUser)
+	s.handle("PUT", "/v1/pds/users/{handle}/did", adminOnly, s.handleSetPDSUserDID)
+	s.handle("DELETE", "/v1/pds/users/{handle}", adminOnly, s.handleDeletePDSUser)
+	s.handle("POST", "/v1/pds/login/start", pdsOnly, s.handlePDSLoginStart)
+	s.handle("POST", "/v1/pds/login/verify", pdsOnly, s.handlePDSLoginVerify)
 	s.handle("POST", "/v1/inbox/claim", authenticated, s.inboxRunner(s.handleInboxClaim))
 	s.handle("POST", "/v1/inbox/jobs/{id}/heartbeat", authenticated, s.inboxRunner(s.handleInboxHeartbeat))
 	s.handle("POST", "/v1/inbox/jobs/{id}/route", authenticated, s.inboxRunner(s.handleInboxRoute))
@@ -388,6 +406,17 @@ func identityFrom(ctx context.Context) auth.Identity {
 }
 
 func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
+	return s.authenticated(func(w http.ResponseWriter, r *http.Request) {
+		if s.isPDS(identityFrom(r.Context())) {
+			writeError(w, http.StatusForbidden, "forbidden", "the PDS identity may only use the PDS login endpoints", "")
+			return
+		}
+		next(w, r)
+	})
+}
+
+// authenticated checks the bearer token and puts the identity in the context.
+func (s *Server) authenticated(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, ok := bearer(r)
 		if !ok {

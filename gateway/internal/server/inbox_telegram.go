@@ -74,7 +74,8 @@ func (s *Server) telegramInbox(ctx context.Context, bot TelegramBot, m *provider
 	p, err := s.st.InboxPersonByTelegram(ctx, m.From.ID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		if telegramCommandName(m.Text) == "/start" {
+		// A PDS sign-in link that is used up or was never made is not a request.
+		if telegramCommandName(m.Text) == "/start" && !pdsStartLink.MatchString(strings.TrimSpace(m.Text)) {
 			return s.requestInboxAccess(ctx, m)
 		}
 		return s.refuseInbox(m), nil

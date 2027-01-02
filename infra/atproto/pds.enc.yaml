@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: pds-env
+    namespace: atproto
+stringData:
+    PDS_JWT_SECRET: ENC[AES256_GCM,data:VTF5R07mUrbdZYmbyJGduXGbogh7pCO8bpneeVzIymoFByfTKBIyb/qtA4k4QfCWFVnfOwmFex1k3vdZlkjnwQ==,iv:O95QRC3JdgOE7PtLerTCYpc9013GdmUltImbLX7uQAE=,tag:sUN6fH8EVuwg8CIrKL3EBA==,type:str]
+    PDS_ADMIN_PASSWORD: ENC[AES256_GCM,data:uwW+JXvgiCSAH4/KPBY7dhFEZ8AX8bc7VovViFgyfWIj4S0Fl8S7yZWOPukVQT3+gh7ww3vzqlc6mb+EteAhRQ==,iv:NMPWZYpk/PXUNTjMyzN/TIKkgsnl11cMa/X10qqMDUQ=,tag:UjI4k7C+bQ7DsgGyphHbMQ==,type:str]
+    PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ENC[AES256_GCM,data:QdsE3oI5u8tJbNRvzhsQ5R0c07Vg0OrmsWxButRgGWmL2r8rc09duFxVBhF6DESJ8cT9pSbiysKWDEI+Dd72hw==,iv:KK0N9+ryBrDTck34qMEMXik65rRAz3k+KmTwDlAwQcg=,tag:8zKbCZ9d+H4Ju3fU3xF6jA==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSAwUFFYMjdYMEUwRDRUNVJM
+            VVZLeXhIdENiV3BEMXRTakwrQ0xwU3hBVUg4CkFFb3dsTlF3dHlDaGZWWWtveEpH
+            SU1LSXJPTWtzQ3BpeDZicWczVHRlVVkKLS0tIHJWQ0hzcEMyYjBjZkp1S21mQ1Vn
+            eVNha3FBS0FyVDNmb3VqakxPTUZsb3MKSXBJvrEiNXAuZjpRqSo3w2Smi3VPyZpb
+            jl5YQak27jWOw8gOz13Q8b2VOTW66zlYqv8YIiS58B+w3oN5a045Nw==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1ntqk2s76xcdde8tnnpu46rycg5sml4jy2etrulns380z00wmsglqk40ydf
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-31T10:29:56Z"
+    mac: ENC[AES256_GCM,data:41VrfQaR7GUlBsRfIYohyeO3CLEYUCca0ENyemxbQ7t4p/6eM/AG9fNgzI4UAxGYyLcul3geYPGOB2JtWLl9NMvMrH1/MKw9agX+Wi3lg6Q05G5BSsstTi02iNM/eNNb0r/2VkAPg+pSTffRUyeZiGU/JjTpa683yhoB+JPBP9Q=,iv:mQWOLo94tOmgxKClw30X32PWtoygLfMTIDwBDelw6zk=,tag:b4cPNzFFT3uoYSfDRMr4uw==,type:str]
+    version: 3.13.3

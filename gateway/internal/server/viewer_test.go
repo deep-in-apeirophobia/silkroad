@@ -68,6 +68,12 @@ var routeSamples = map[string][]string{
 
 	"POST /v1/github/token": {"/v1/github/token"},
 
+	"GET /v1/pds/users":                        {"/v1/pds/users"},
+	"POST /v1/pds/users":                       {"/v1/pds/users"},
+	"PUT /v1/pds/users/{handle}/did":           {"/v1/pds/users/alice.pds.example.com/did"},
+	"DELETE /v1/pds/users/{handle}":            {"/v1/pds/users/alice.pds.example.com"},
+	"POST /v1/pds/login/start":                 {"/v1/pds/login/start"},
+	"POST /v1/pds/login/verify":                {"/v1/pds/login/verify"},
 	"POST /v1/inbox/claim":                     {"/v1/inbox/claim"},
 	"POST /v1/inbox/jobs/{id}/heartbeat":       {"/v1/inbox/jobs/job_1/heartbeat"},
 	"POST /v1/inbox/jobs/{id}/route":           {"/v1/inbox/jobs/job_1/route"},

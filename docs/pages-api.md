@@ -351,9 +351,10 @@ page or share ID, or else the page is read back from the page
 URL in the message the button sits under.
 
 Only private messages and button presses from the owner's Telegram user are
-acted on; everything else is ignored without a reply. With the inbox
-configured (`docs/inbox.md`), private messages from allowed people go there,
-as does the owner's own text that is not one of these commands if the owner
+acted on; everything else is ignored without a reply, except the one-time
+links of `docs/pds-login.md`, which work for the person they were made for. With
+the inbox configured (`docs/inbox.md`), private messages from allowed people go
+there, as does the owner's own text that is not one of these commands if the owner
 allowed their own ID, and `/start` from someone unknown asks the owner to allow
 them. The owner is
 `AP_OWNER_TELEGRAM_USER_ID`, or `AP_OWNER_TELEGRAM_CHAT_ID` when that is a

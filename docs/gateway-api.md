@@ -148,6 +148,8 @@ cluster-internal only).
   private chat).
   `AP_TELEGRAM_COMMANDS`: `on` (default) | `off`. See "Telegram command" in
   `docs/pages-api.md`.
+- `AP_PDS_LOGIN_IDENTITY`: enables Telegram sign-in codes for the PDS and names
+  the only identity that may use them. See `docs/pds-login.md`.
 - `AP_INBOX_IDENTITY`: the identity that answers the Telegram inbox
   (`docs/inbox.md`), for example `sa:agents-untrusted:agent`. Not set: no inbox.
   Needs the bot commands above to be on; the gateway refuses to start otherwise.

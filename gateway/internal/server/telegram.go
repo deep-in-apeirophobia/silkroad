@@ -79,9 +79,10 @@ const (
 
 // RunTelegramCommands long-polls the bot and answers the owner's commands
 // and button presses until ctx ends. It also takes in messages from the people
-// allowed to use the inbox (inbox_telegram.go) and the few things registered
-// people may do with their apps (shareusers.go). Anyone can message the bot, so
-// everything else is ignored without a reply.
+// allowed to use the inbox (inbox_telegram.go), the few things registered people
+// may do with their apps (shareusers.go), and the PDS sign-in links the owner
+// hands out (linkPDSUser). Anyone can message the bot, so everything else is
+// ignored without a reply.
 func (s *Server) RunTelegramCommands(ctx context.Context, bot TelegramBot) {
 	owner := s.cfg.TelegramOwner
 	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
@@ -147,6 +148,11 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u pr
 	}
 	if m.UsersShared != nil && s.inboxConfigured() && s.fromTelegramOwner(m.From.ID, m.Chat) {
 		s.telegramReply(ctx, bot, s.telegramPicked(ctx, m.UsersShared))
+		return nil
+	}
+	// Before the inbox, which would take "/start <link>" from a stranger for a
+	// request to be let in.
+	if s.linkPDSUser(ctx, m) {
 		return nil
 	}
 	if s.inboxConfigured() && !(s.fromTelegramOwner(m.From.ID, m.Chat) && s.isOwnerCommand(m.Text) && !m.Relayed()) {
