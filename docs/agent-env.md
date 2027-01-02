@@ -5,11 +5,11 @@ two long-lived T3 Code servers in the cluster that the owner pairs with from
 their laptop and phone, so cluster agents appear as T3 environments.
 
 The first draft of this file assumed several things about T3 Code. They were
-checked against T3 Code v0.1.15 (the version the image pins) and are recorded
+checked against T3 Code v0.1.18 (the version the image pins) and are recorded
 below as facts with their sources. Sources are files in
-<https://github.com/pingdotgg/t3code> at tag `v0.1.15` unless marked as an
-experiment; experiments ran the v0.1.15 Linux release binary with a
-throwaway state directory, and the image itself under Docker.
+<https://github.com/pingdotgg/t3code> at tag `v0.1.18` unless marked as an
+experiment; experiments ran the image under Docker with a
+throwaway volume.
 
 ## Changes from the first draft
 
@@ -43,8 +43,8 @@ For `infra/` to reconcile against:
    see [Container contract](#container-contract).
 8. New optional variable `T3_HOST` (default `0.0.0.0`). `T3_ENV_LABEL` and
    `T3_PORT` work as planned.
-9. Image size: about 1.13 GB on disk, about 490 MB compressed. Idle memory:
-   about 210 MiB.
+9. Image size: about 1.13 GB on disk, about 520 MB compressed. Idle memory:
+   about 230 MiB.
 
 ## The two environments
 
@@ -73,8 +73,9 @@ Both run the same image. Differences are configuration only.
   `--read-only --cap-drop ALL --security-opt no-new-privileges`. T3's own docs
   say never to run the server as root (`docs/user/remote-access.md`).
 - PID 1 is `tini`, which forwards SIGTERM to the server and reaps processes
-  agents leave behind. On SIGTERM the server stops in about 2 seconds with
-  exit code 130 (experiment); the default 30 s grace period is enough.
+  agents leave behind. On SIGTERM the server stops with exit code 0, in about
+  2 seconds when idle and 12 with agent sessions open (experiment); the default
+  30 s grace period is enough.
 - Writable paths: `/data` (a persistent volume) and `/tmp` (emptyDir, must
   allow exec, which emptyDir does by default). Layout of `/data`:
 
@@ -112,8 +113,8 @@ Both run the same image. Differences are configuration only.
   of start on a new volume (migrations included) and 2 seconds on a used one
   in image tests. The cluster allows ten minutes for a cold start, including
   installation of the additional provider CLIs.
-- Contains: T3 Code 0.1.15 (the standalone Linux server, `t3`), Claude Code
-  2.1.337 (native binary), git, gh 2.106.0, the `ap` binary from this repo,
+- Contains: T3 Code 0.1.18 (the standalone Linux server, `t3`), Claude Code
+  2.1.358 (native binary), git, gh 2.106.0, the `ap` binary from this repo,
   and small tools (curl, jq, make, unzip, xz, python3, openssh-client, less,
   procps), and Nix for everything else (below). No compilers, no Node.js, no
   Docker, no kubectl.
@@ -129,6 +130,26 @@ Both run the same image. Differences are configuration only.
   image. With `AGENT_GITHUB_APP=1` (cluster-main) the `github` skill is
   copied too: pull requests, comments and their errors through the App
   (`docs/github-app.md`). Elsewhere it is removed.
+
+## Rules for agents
+
+`cluster-main` only; `cluster-untrusted` mounts neither file.
+
+- `infra/agents/cluster-main/AGENTS.md` holds the owner's rules for every agent
+  there. It is mounted at `/etc/agent-rules/AGENTS.md`. `providers.sh` links
+  `~/.agents/AGENTS.md` to it, and to that one file link `~/.claude/CLAUDE.md`,
+  `~/.claude-api/CLAUDE.md`, `~/.codex/AGENTS.md` and
+  `~/.config/opencode/AGENTS.md`. It creates only missing links: a file put in
+  place of any of them stays, and overrides the rules there.
+- `infra/agents/cluster-main/claude/` is mounted at `/etc/claude-code`, where
+  Claude Code reads managed settings. They add to the `settings.json` files on
+  the volume, which nothing here writes, and apply to both Claude homes. Their
+  one hook stops `pkill -f` and `pgrep -f` commands that match their own shell.
+- Both are ConfigMaps without a name suffix. A merged edit reaches the running
+  pod about a minute after Flux applies it and applies to new sessions, with no
+  restart.
+- Checked with a fake model API: a turn through T3 in each of the four provider
+  instances sends the rules once, and the hook runs in both Claude instances.
 
 ## Nix
 
@@ -171,7 +192,10 @@ in a repository with a flake, `nix shell nixpkgs#... -c` elsewhere. The skill
   from npm on a fresh volume, checks their SHA-512 digests and reuses
   `/data/provider-cache` across restarts. The weekly untrusted recycle
   clears this cache along with T3's database. The script adds missing T3
-  provider instances and preserves explicit settings.
+  provider instances and preserves explicit settings. OpenCode 2 comes from the
+  npm package `@opencode/cli`; `opencode-ai` stops at 1.x, which T3 supports
+  only in part. OpenCode 2 converts OpenCode 1's database on its first run, and
+  1.x cannot use it afterwards.
 - Each namespace has its own optional `agent-model` Secret. Use separate
   spend-limited credentials in `agents-untrusted`. OpenCode uses
   `OPENROUTER_API_KEY` and is restricted to OpenRouter by default.
@@ -241,8 +265,7 @@ network"), checked by experiment.
    code. The client accepts
    either an address with a code or a full pairing URL
    (`resolveRemotePairingTarget` in `packages/shared/src/remote.ts`). The
-   field names are from the v0.1.15 web client; the owner's 0.1.10 desktop
-   app was not walked through.
+   field names are from the v0.1.18 web client.
 3. Repeat step 1 for the phone and enter the same address and the new code in
    the mobile app. Each device is a separate session.
 
@@ -283,11 +306,11 @@ terminal only.
 
 Not used, and why:
 
-- **Linked environments** (`t3 environment link`, Settings → Labs) let agents
+- **Linked environments** (`t3 environment link`) let agents
   on one T3 server launch and steer threads on another (peer links, OAuth to
   `/mcp`; `docs/internals/05_remote.md`). The owner may later link the
   laptop's server to `cluster-main` so laptop agents can delegate to it; that
-  is optional, needs the Labs setting on both sides, and is separate from
+  is optional and is separate from
   being able to watch and steer the cluster from the laptop.
 - **T3 Connect** (T3's relay, `t3 up --connect`) reaches hosts through T3's
   cloud and a Cloudflare tunnel with a T3 account. It would bypass the
@@ -325,7 +348,10 @@ Not used, and why:
   - remove worktrees inactive for 14 days;
   - but keep any worktree with uncommitted changes (`worktreeKeepWhen:
     uncommitted-changes`, T3's default safety rule; ignored files such as
-    `.env` and build output do not count). Active sessions are never touched.
+    `.env` and build output do not count). In a worktree that stays for that
+    reason, T3 still deletes ignored `node_modules` folders and tool caches
+    marked with `CACHEDIR.TAG`, such as Cargo's `target`. Active sessions are
+    never touched.
 
   So "wiped on task completion" means within an hour of the thread being
   settled, and not while uncommitted work would be lost. The owner can change
@@ -334,12 +360,10 @@ Not used, and why:
   in that file logs `failed to parse settings.json, using defaults`; the
   seeded file loads without the warning. That the rules then remove a real
   worktree was not tested.
-- The seed also sets `linkedEnvironmentsEnabled: true` (T3's Labs setting,
-  off by default), so the owner's T3 can link either environment. Without it
-  T3 refuses with "Linked environments is off on that machine". It is in the
-  seed because `cluster-untrusted` loses a hand-made change at every weekly
-  recreation. Checked on T3 0.1.15 in both environments: with the key set by
-  hand the settings file loads without a parse warning. Whether a link lets
+- The seed also sets `linkedEnvironmentsEnabled: true`, a Labs setting up to
+  0.1.15. Since 0.1.16 linked environments are always on and the key does
+  nothing; the file still loads without a parse warning. Links are one-way
+  unless "Also link back" is ticked (`docs/user/remote-access.md`). Whether a link lets
   the linked side start work on the owner's machine is not documented and
   was not tested; unlink `cluster-untrusted` if that matters to you.
 - `cluster-untrusted` is recreated weekly: the pod and its `/data` volume are
@@ -347,9 +371,48 @@ Not used, and why:
   [Linking](#linking)); the owner re-pairs after each recreate. Its
   environment ID changes too.
 - Upgrading T3 means a new image. A foreground `t3 serve` never updates
-  itself (`docs/internals/07_server-updates.md`). Do not roll back to an older
-  T3 on an existing volume: the database is migrated forward on start
-  (v0.1.15 is at migration 133) and older servers cannot read it.
+  itself (`docs/internals/07_server-updates.md`).
+
+## Upgrading T3 Code
+
+T3 migrates its database on start, forward only and without a backup of its
+own. v0.1.15 is at migration 133, v0.1.18 at 185. `databaseMigration` in the
+health response shows the current one. An older T3 on a migrated database is
+worse than an error: 0.1.15 starts, passes the health check and only logs
+`Database migration history diverges from this build` (experiment). To go back,
+restore the copy.
+
+Copy the databases just before the upgrade, while T3 runs. SQLite's backup
+includes what is still in the `-wal` file, which can be most of the data; a
+plain `cp` of `statev2.sqlite` loses it.
+
+```sh
+kubectl -n agents-main exec -i t3-0 -c t3 -- python3 - <<'EOF'
+import os, shutil, sqlite3, time
+home, t3 = "/data/home/.local/share/opencode", "/data/t3/userdata"
+to = "/data/backup/" + time.strftime("%Y%m%d-%H%M%S")
+os.makedirs(to, 0o700)
+for path in f"{t3}/statev2.sqlite", f"{home}/opencode.db":
+    if not os.path.exists(path):
+        continue
+    copy = sqlite3.connect(f"{to}/{os.path.basename(path)}")
+    sqlite3.connect(f"file:{path}?mode=ro", uri=True).backup(copy)
+    print(path, copy.execute("pragma integrity_check").fetchone()[0])
+shutil.copy(f"{t3}/settings.json", to)
+print("copied to", to)
+EOF
+```
+
+It must print `ok` for each database. The copy is on the same volume: it
+protects against a bad upgrade, not against losing the volume.
+
+To go back, with Flux suspended (`flux suspend kustomization agents`) and the
+StatefulSet of `cluster-main` scaled to 0, on the node, in the volume's
+directory: move `t3/userdata/statev2.sqlite*`,
+`home/.local/share/opencode/opencode.db*` and `provider-cache` aside, and put
+the two copies in their places, owned by uid 1000. Then revert the image tag and
+`providers.sh` together, and resume Flux. Work done after the copy is lost.
+Never scale `cluster-untrusted` to 0 for this: that deletes its volume.
 
 ## Not verified
 

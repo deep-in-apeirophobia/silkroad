@@ -14,5 +14,19 @@ configMapGenerator:
     files:
       - github-ssh.conf
       - github-known-hosts
+  # Rules for every agent here, and Claude Code's managed settings (a hook).
+  # No name suffix: an edit reaches the running pod within about a minute and
+  # applies to new sessions, without the restart a new name would cause.
+  - name: agent-rules
+    options:
+      disableNameSuffixHash: true
+    files:
+      - AGENTS.md
+  - name: claude-managed-settings
+    options:
+      disableNameSuffixHash: true
+    files:
+      - claude/managed-settings.json
+      - claude/self-pkill.py
 patches:
   - path: environment.yaml
