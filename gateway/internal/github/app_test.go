@@ -251,7 +251,7 @@ func TestAppOwnerToken(t *testing.T) {
 	if !reflect.DeepEqual(g.bodies[0], map[string]any{"permissions": map[string]any{"metadata": "read"}}) {
 		t.Errorf("listing token request %v", g.bodies[0])
 	}
-	if p := g.bodies[1]["permissions"].(map[string]any); p["contents"] != "write" || p["pull_requests"] != "write" || len(p) != 5 {
+	if p := g.bodies[1]["permissions"].(map[string]any); p["contents"] != "write" || p["pull_requests"] != "write" || p["workflows"] != "write" || len(p) != 6 {
 		t.Errorf("permissions %v", p)
 	}
 
