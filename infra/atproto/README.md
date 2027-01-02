@@ -52,6 +52,11 @@ Alternatively use `ssh://git@knot.atrin.dev:2222/<repo-path>`. Admission is
 closed. New repositories use SHA-1 for GitHub compatibility. There is no
 local CI runner or Tangled frontend.
 
+Private repositories are readable by their owner and collaborators only.
+Tangled's mirror, which a knot lets in by default, is not
+(`KNOT_SYNC_INDEXERS`), so they do not appear on `tangled.org`: use Git. A
+repository made while that was unset keeps the mirror on its own list.
+
 ## Operations
 
 - The Flux entry point is `infra/clusters/main/atproto.yaml`. The two
