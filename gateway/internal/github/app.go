@@ -35,6 +35,7 @@ var appPermissions = map[string]string{
 	"contents":      "write",
 	"issues":        "write",
 	"pull_requests": "write",
+	"workflows":     "write", // pushes that touch .github/workflows/
 }
 
 // App mints installation tokens for a GitHub App. The private key stays

@@ -50,12 +50,13 @@ gh pr merge 12 --squash
   `--comment`.
 - Expect the default branch to reject direct pushes. Open a pull request,
   and merge it only when asked to.
+- Changes to `.github/workflows/` are pushed like any other file. If GitHub
+  still answers "refusing to allow a GitHub App to create or update
+  workflow", the gateway or the App lacks the Workflows permission: tell the
+  owner.
 
 ## What the token cannot do
 
-- Push a change to `.github/workflows/`: GitHub rejects the push ("refusing
-  to allow a GitHub App to create or update workflow"). Push the other
-  changes without it and give the owner the workflow change to apply.
 - Start or re-run a workflow (`gh workflow run`, `gh run rerun`). A push to
   the branch starts its workflows again.
 - Change repository settings, secrets, branch rules or webhooks.

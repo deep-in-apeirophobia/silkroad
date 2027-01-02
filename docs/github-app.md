@@ -17,9 +17,9 @@ git / gh ──> ap github ... ──> gateway ──> api.github.com
 - Only repositories covered by `AP_GITHUB_APP_REPOSITORIES` are served: by
   name, or every repository of an owner with `owner/*`. The services
   repository is always refused.
-- A token covers one repository with write access to contents, pull requests
-  and issues, and read access to checks and Actions (GitHub adds
-  `metadata: read`). GitHub expires it after one hour.
+- A token covers one repository with write access to contents, pull
+  requests, issues and workflow files, and read access to checks and Actions
+  (GitHub adds `metadata: read`). GitHub expires it after one hour.
 - An owner token has the same permissions on every repository of an owner
   that an `owner/*` entry covers, minus the services repository. Only
   `gh auth token` and `gh auth status` ask for one (T3 Code, below).
@@ -37,6 +37,7 @@ the same page of an organization).
    - Contents: Read and write
    - Pull requests: Read and write
    - Issues: Read and write
+   - Workflows: Read and write
    - Checks: Read-only
    - Actions: Read-only
    - Metadata: Read-only (GitHub selects it)
@@ -161,11 +162,12 @@ same for one call. Do not export a token for a whole session.
 ### What gh can and cannot do
 
 Pull requests (create, edit, review, merge), issues, `gh pr checks` and
-reading workflow runs and logs are covered. These are not:
+reading workflow runs and logs are covered. So is pushing changes to
+`.github/workflows/`: a workflow on a pushed branch runs before anybody
+reviews it and can read the repository's Actions secrets, so keep sensitive
+ones in an environment restricted to the default branch. These are not
+covered:
 
-- Pushing changes to files under `.github/workflows/`. GitHub requires the
-  Workflows permission, left out on purpose because workflows can read a
-  repository's secrets.
 - Starting a workflow with `workflow_dispatch` or re-running one (Actions is
   read-only). Workflows triggered by a push, a pull request or
   `repository_dispatch` do run.
