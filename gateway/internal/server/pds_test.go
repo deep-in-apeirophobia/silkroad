@@ -15,7 +15,7 @@ import (
 
 const (
 	aliceDID    = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
-	pdsBobDID      = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"
+	pdsBobDID   = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"
 	aliceHandle = "alice.pds.example.com"
 	aliceTG     = 777
 )

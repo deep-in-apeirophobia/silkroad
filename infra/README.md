@@ -1062,6 +1062,8 @@ host `https://<app>.<user id>.tinyapps.atrin.dev/`, and links on
 They only need Telegram, not the tailnet or T3. To let someone in:
 
 - They send `/start` to the bot, and you press Allow. Or
+- you send the bot `/allow` and pick them, or `/allow <Telegram ID or Bluesky
+  handle>`. `/people` lists everyone and removes them. Or
 - **OWNER** `ap user add telegram:<numeric user id> --name <name>`, or `ap user add
   bluesky:did:plc:<id> --telegram <numeric user id>`. The Telegram account must be
   that person's own: it writes, approves and publishes for them. Without
@@ -1672,15 +1674,15 @@ have the inbox:
 
    `claim failed ... inbox_unavailable` means that the gateway has no
    `AP_INBOX_IDENTITY`; `forbidden` means that it is another identity.
-4. **OWNER** Let yourself in first and try it: `ap user add telegram:<your id>
-   --name <name>`, then write to the bot. The turn appears in T3 on
+4. **OWNER** Let yourself in first and try it: send `/allow me` to the bot, then
+   write to it. The turn appears in T3 on
    `cluster-untrusted`, in a project with that name. No real model or real
    Telegram was part of the tests.
-5. Others send `/start` to the bot, and you press Allow.
+5. Others: send `/allow` and pick them, or let them send `/start` and press Allow.
 
 **Pause:** `ap inbox pause` keeps messages queued, `ap inbox resume` goes on.
-**Stop one person:** `ap user rm telegram:<id>`, which also takes their apps and
-links down. **Turn it off:** remove both settings and push. After a
+**Stop one person:** `/people` in the bot, or `ap user rm telegram:<id>`. Both also
+take their apps and links down. **Turn it off:** remove both settings and push. After a
 recreation nothing has to be done: threads go on with their recent history.
 
 ### Step 5 (first half): observability

@@ -333,7 +333,8 @@ button presses) and answers the owner:
   permanent link is not one tap to lose. A link made by the inbox names the
   person it is for.
 - `/inbox`, when the inbox is configured: the allowed people with their queued
-  and running jobs, and a Pause or Resume button.
+  and running jobs, and a Pause or Resume button. `/people` and `/allow` show and
+  change the owner's list of people ("People" in `docs/inbox.md`).
 - `/help`, `/start`: usage. At startup the bot sets these commands as the
   owner chat's command menu.
 

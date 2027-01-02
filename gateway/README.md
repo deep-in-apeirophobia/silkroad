@@ -273,9 +273,12 @@ also match `ghcr.io.evil.example`), or a malformed URL or viewer name.
 - A long reply is stored as up to 4 messages, each waiting for the one before to
   leave the queue.
 - The people of the inbox and the owner's list (`share_users`) are one list, kept
-  in step in the same transaction: Allow adds to both, and `ap user rm` takes
+  in step in the same transaction: Allow adds to both, and removing someone takes
   apps and links down, after closing the inbox. If the bucket is down the
-  person stays listed; repeat the command.
+  person stays listed; repeat the command. `ap user add`, `ap user rm` and the
+  bot's `/allow` and `/people` share `saveShareUser` and `removeShareUser`.
+- Open pickers of `/allow` are in memory: after a restart the button says that it
+  has expired.
 - The sweep also deletes conversations, with their messages, jobs and replies,
   30 days after the last activity. It runs without S3 too. People stay on
   record, since their status keeps a refused person from asking again.

@@ -59,6 +59,9 @@ type Config struct {
 	// InboxIdentity is the identity that runs the Telegram inbox
 	// (docs/inbox.md). Empty turns the inbox off. It needs TelegramOwner.
 	InboxIdentity string
+	// Bluesky looks up handles for the owner's /allow and /people. Nil: only
+	// DIDs work there.
+	Bluesky BlueskyDirectory
 	// ArtifactMaxBytes caps one artifact. Default DefaultArtifactMaxBytes.
 	ArtifactMaxBytes int64
 	// SweepInterval is how often expired pages are deleted. Default
@@ -139,7 +142,8 @@ type Server struct {
 	inboxNews chan struct{}
 	// inboxPolled is when the runner last asked for a job, or the start.
 	inboxPolled    time.Time
-	inboxMenus     map[int64]bool // people whose command menu is set; the poller's only
+	inboxMenus     map[int64]bool     // people whose command menu is set; the poller's only
+	userPicks      map[int32]userPick // pickers the owner has open, by request id; the poller's only
 	mInboxMessages *metrics.CounterVec
 	mInboxJobs     *metrics.CounterVec
 }
@@ -175,6 +179,7 @@ func New(cfg Config) *Server {
 		siteLimits: defaultSiteLimits,
 		inboxNews:  make(chan struct{}),
 		inboxMenus: map[int64]bool{},
+		userPicks:  map[int32]userPick{},
 	}
 	s.stopping, s.stop = context.WithCancel(context.Background())
 	s.inboxPolled = s.now()
