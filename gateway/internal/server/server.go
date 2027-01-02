@@ -74,6 +74,9 @@ type Config struct {
 	// PDSLogin configures Telegram sign-in codes for the AT Protocol PDS
 	// (docs/pds-login.md).
 	PDSLogin PDSLoginConfig
+	// AppSource keeps the source of inbox people's apps in Git
+	// (docs/app-source.md).
+	AppSource AppSourceConfig
 	// Now and SendTimeout are overridable for tests.
 	Now         func() time.Time
 	SendTimeout time.Duration
@@ -112,6 +115,11 @@ type Server struct {
 	tgMu       sync.Mutex
 	tgAnswered map[int64]time.Time
 	tgAsked    map[int64]time.Time // lists turned into questions, by message id
+
+	// Only RunAppSource uses appSourceFailed.
+	appSourceFailed map[string]appSourceFailure
+	appSourceWake   chan struct{}
+	mAppSources     *metrics.CounterVec
 
 	shareUserMu sync.Mutex // users' shares: quotas and the certificate
 	sitemapMu   sync.Mutex
@@ -224,6 +232,9 @@ func New(cfg Config) *Server {
 		"Protected-service commit checks by result (on_default_branch, refused, error).", "result")
 	s.mGitHubTokens = m.Counter("ap_gateway_github_tokens_total",
 		"GitHub App token requests by result (ok, invalid, forbidden, unavailable, error).", "result")
+	s.appSourceFailed, s.appSourceWake = map[string]appSourceFailure{}, make(chan struct{}, 1)
+	s.mAppSources = m.Counter("ap_gateway_app_sources_total",
+		"Work on the repositories of people's apps by result (pushed, pushed_branch: main had moved, unchanged, access, refused: the archive, exposed: not private, error).", "result")
 	s.mPDSLogins = m.Counter("ap_gateway_pds_logins_total",
 		"PDS sign-in codes by result (sent, send_failed, unlinked, throttled, ok, wrong).", "result")
 	m.GaugeFunc("ap_gateway_services", "Services with an owner on record (deployed, or deleted without purge).", func() (float64, error) {

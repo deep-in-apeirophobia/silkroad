@@ -164,7 +164,7 @@ func (s *Server) saveShareUser(ctx context.Context, u shareSubject, telegramID i
 		// Everyone on the list may write to the inbox.
 		welcome := func(store.InboxPerson, store.InboxConversation) []store.Message { return nil }
 		if s.inboxConfigured() {
-			welcome = s.inboxNotice(inboxWelcome)
+			welcome = s.inboxNotice(inboxWelcome + s.inboxHelp())
 		}
 		if _, added, err = s.st.AllowInboxPerson(ctx, telegramID, store.CleanLine(name, personNameRunes), s.now(), welcome); err != nil {
 			return v, false, fmt.Errorf("allow inbox person: %w", err)

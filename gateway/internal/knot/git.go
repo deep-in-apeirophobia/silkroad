@@ -133,7 +133,10 @@ func (s *Snapshot) Tree() ID {
 }
 
 func (s *Snapshot) tree(d *dir) ID {
-	type entry struct{ sort, mode, name string; id ID }
+	type entry struct {
+		sort, mode, name string
+		id               ID
+	}
 	entries := make([]entry, 0, len(d.files)+len(d.dirs))
 	for name, f := range d.files {
 		mode := "100644"
