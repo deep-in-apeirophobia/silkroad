@@ -62,6 +62,12 @@ const (
 	btnAllow      = 'w' // w<person id>: let them use the inbox
 	btnIgnore     = 'i' // i<person id>: do not
 	btnPause      = 'z' // z1 or z0: pause or resume the inbox, then redraw /inbox
+	// The owner's list of people (people_telegram.go).
+	btnPeople       = 'l' // l: redraw /people
+	btnPeopleAdd    = 'A' // A: open Telegram's picker
+	btnPeopleMe     = 'm' // m: add the owner
+	btnPersonAsk    = 'q' // q<user label>: ask whether to remove them
+	btnPersonRemove = 'k' // k<user label>: remove them
 
 	// For registered people (shareusers.go, inbox_telegram.go), not only the
 	// owner. handleUserButton takes these first, so no code may be in both lists.
@@ -81,7 +87,7 @@ func (s *Server) RunTelegramCommands(ctx context.Context, bot TelegramBot) {
 	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
 	menu := telegramCommands
 	if s.inboxConfigured() {
-		menu = append(slices.Clone(menu), inboxOwnerCommand)
+		menu = append(slices.Clone(menu), inboxOwnerCommands...)
 	}
 	if err := bot.SetCommands(sctx, owner, menu); err != nil && ctx.Err() == nil {
 		s.log.Warn("telegram: set the command menu", "err", err)
@@ -137,6 +143,10 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, bot TelegramBot, u pr
 	}
 	m := u.Message
 	if m == nil || m.From == nil {
+		return nil
+	}
+	if m.UsersShared != nil && s.inboxConfigured() && s.fromTelegramOwner(m.From.ID, m.Chat) {
+		s.telegramReply(ctx, bot, s.telegramPicked(ctx, m.UsersShared))
 		return nil
 	}
 	if s.inboxConfigured() && !(s.fromTelegramOwner(m.From.ID, m.Chat) && s.isOwnerCommand(m.Text)) {
@@ -210,9 +220,9 @@ func (s *Server) telegramReply(ctx context.Context, bot TelegramBot, r provider.
 		if r.Edit != 0 {
 			refused = err != nil && buttonsRefused(err)
 		}
-		if refused && len(r.Buttons) > 0 {
+		if refused && (len(r.Buttons) > 0 || r.RequestUsers != nil) {
 			s.log.Warn("telegram: reply refused with buttons, sending it without them", "err", err)
-			r.Buttons = nil
+			r.Buttons, r.RequestUsers = nil, nil
 			err = try()
 		}
 	}
@@ -261,6 +271,14 @@ func (s *Server) telegramCommand(ctx context.Context, m *provider.TelegramMessag
 		if s.inboxConfigured() {
 			return s.telegramInboxStatus(ctx, 0)
 		}
+	case "/people":
+		if s.inboxConfigured() {
+			return s.telegramPeople(ctx, 0, "")
+		}
+	case "/allow":
+		if s.inboxConfigured() {
+			return s.telegramAllow(ctx, m)
+		}
 	}
 	s.mTelegramCommands.Inc("invalid")
 	return tgText("Unknown command.\n\n" + telegramUsage)
@@ -281,7 +299,7 @@ func telegramCommandName(text string) string {
 // commands rather than a message for the inbox.
 func (s *Server) isOwnerCommand(text string) bool {
 	switch telegramCommandName(text) {
-	case "/share", "/shares", "/start", "/help", "/inbox":
+	case "/share", "/shares", "/start", "/help", "/inbox", "/people", "/allow":
 		return true
 	}
 	return false
@@ -565,6 +583,24 @@ func (s *Server) telegramButton(ctx context.Context, data string, m *provider.Te
 			break
 		}
 		return s.telegramPause(ctx, arg == "1", m)
+	case btnPeople, btnPeopleAdd, btnPeopleMe:
+		if !s.inboxConfigured() || arg != "" {
+			break
+		}
+		switch data[0] {
+		case btnPeopleAdd:
+			s.mTelegramCommands.Inc("help")
+			return s.askForPeople()
+		case btnPeopleMe:
+			me, _ := s.telegramArg("me")
+			return s.telegramPeople(ctx, m.MessageID, s.allowTelegram(ctx, me, m.Chat.FirstName))
+		}
+		return s.telegramPeople(ctx, m.MessageID, "")
+	case btnPersonAsk, btnPersonRemove:
+		if !s.inboxConfigured() || !userLabel.MatchString(arg) {
+			break
+		}
+		return s.telegramPersonButton(ctx, arg, data[0] == btnPersonRemove, m)
 	}
 	s.mTelegramCommands.Inc("invalid")
 	return tgText("That button no longer works.\n\n" + telegramUsage)

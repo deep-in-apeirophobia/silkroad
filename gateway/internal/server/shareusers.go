@@ -171,7 +171,15 @@ func (s *Server) dropInboxPerson(ctx context.Context, u store.ShareUser) error {
 	if with, err := s.st.ShareUsers(ctx, u.TelegramID); err != nil || len(with) > 1 {
 		return err
 	}
-	cancelled, err := s.st.DenyInboxPerson(ctx, u.TelegramID, s.now())
+	return s.closeInbox(ctx, u.TelegramID)
+}
+
+// closeInbox ends what the Telegram account may do in the inbox, at once.
+func (s *Server) closeInbox(ctx context.Context, telegramID int64) error {
+	if telegramID == 0 {
+		return nil
+	}
+	cancelled, err := s.st.DenyInboxPerson(ctx, telegramID, s.now())
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
