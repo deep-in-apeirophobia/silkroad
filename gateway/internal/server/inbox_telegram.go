@@ -18,7 +18,7 @@ import (
 // requests from others, and the owner's buttons.
 
 const (
-	inboxWelcome = "You can now use this bot. An AI agent answers your messages, and the bot's owner can read the conversation.\n\n" + inboxUsage
+	inboxWelcome = "You can now use this bot. An AI agent answers your messages, and the bot's owner can read the conversation.\n\n"
 
 	inboxUsage = `Write what you want, and an agent answers; it can take a few minutes. It can also build a web app and publish it at your own address.
 
@@ -102,7 +102,7 @@ func (s *Server) telegramInbox(ctx context.Context, bot TelegramBot, m *provider
 	}
 	switch telegramCommandName(m.Text) {
 	case "/start", "/help":
-		return reply("command", "An AI agent answers here, and the bot's owner can read the conversation.\n\n"+inboxUsage)
+		return reply("command", "An AI agent answers here, and the bot's owner can read the conversation.\n\n"+s.inboxHelp())
 	case "/threads":
 		r, err := s.inboxThreads(ctx, p)
 		if err != nil {
@@ -128,6 +128,15 @@ func (s *Server) telegramInbox(ctx context.Context, bot TelegramBot, m *provider
 			return false, err
 		}
 		return answer("command", s.userApps(ctx, users))
+	case "/git":
+		if s.cfg.AppSource.Repos == nil {
+			break // like any other text
+		}
+		text, err := s.telegramGit(ctx, p, m.Text)
+		if err != nil {
+			return false, err
+		}
+		return reply("command", text)
 	case "/new":
 		in.New = true
 		_, in.Text = commandText(m.Text)
@@ -212,8 +221,11 @@ func (s *Server) inboxMenu(ctx context.Context, bot TelegramBot, telegramID int6
 	}
 	s.inboxMenus[telegramID] = true
 	menu := inboxCommands
+	if s.cfg.AppSource.Repos != nil {
+		menu = slices.Insert(slices.Clone(menu), len(menu)-1, appSourceCommand) // before /help
+	}
 	if telegramID == s.cfg.TelegramOwner {
-		menu = slices.Concat(inboxCommands[:len(inboxCommands)-1], inboxOwnerCommands, telegramCommands)
+		menu = slices.Concat(menu[:len(menu)-1], inboxOwnerCommands, telegramCommands)
 	}
 	sctx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)
 	defer cancel()
@@ -317,7 +329,7 @@ func (s *Server) telegramDecide(ctx context.Context, personID string, allow bool
 		s.mTelegramCommands.Inc("invalid")
 		return tgText("That button no longer works.")
 	}
-	p, err := s.st.DecideInboxRequest(ctx, personID, allow, s.now(), s.inboxNotice(inboxWelcome))
+	p, err := s.st.DecideInboxRequest(ctx, personID, allow, s.now(), s.inboxNotice(inboxWelcome+s.inboxHelp()))
 	if errors.Is(err, store.ErrNotFound) {
 		s.mTelegramCommands.Inc("invalid")
 		return tgText("That button no longer works.")

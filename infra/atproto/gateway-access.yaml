@@ -1,0 +1,23 @@
+# Lets the gateway call the PDS and the knot for docs/app-source.md. Not in use
+# until kustomization.yaml names it ("Switching it on" there).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-to-pds-and-knot
+  namespace: atproto
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: app, operator: In, values: [pds, knot]}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agent-platform
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+      ports:
+        - port: 3000
+        - port: 5555

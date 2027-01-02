@@ -201,6 +201,8 @@ also match `ghcr.io.evil.example`), or a malformed URL or viewer name.
   `ap_gateway_artifact_requests_total{op,result}`,
   `ap_gateway_artifact_bytes_total{direction}` and
   `ap_gateway_storage_errors_total{op}`.
+- `ap_gateway_telegram_polls_total{result}` (`ok`, `error`) shows whether the
+  bot's polling works: about six `ok` a minute when nobody writes.
 
 ## Services
 

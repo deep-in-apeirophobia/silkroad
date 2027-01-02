@@ -23,6 +23,7 @@ import (
 	"agent-platform/gateway/internal/auth"
 	"agent-platform/gateway/internal/bluesky"
 	"agent-platform/gateway/internal/github"
+	"agent-platform/gateway/internal/knot"
 	"agent-platform/gateway/internal/kube"
 	"agent-platform/gateway/internal/pgdb"
 	"agent-platform/gateway/internal/provider"
@@ -122,6 +123,8 @@ type config struct {
 
 	telegramAPI      string
 	pdsLoginIdentity string
+
+	sourceKnot, sourcePDS, sourceAccount, sourcePassword, sourceSSH string
 }
 
 func loadConfig() config {
@@ -181,6 +184,12 @@ func loadConfig() config {
 
 		telegramAPI:      get("AP_TELEGRAM_API_URL", ""),
 		pdsLoginIdentity: get("AP_PDS_LOGIN_IDENTITY", ""),
+
+		sourceKnot:     get("AP_APP_SOURCE_KNOT_URL", ""),
+		sourcePDS:      get("AP_APP_SOURCE_PDS_URL", ""),
+		sourceAccount:  get("AP_APP_SOURCE_ACCOUNT", ""),
+		sourcePassword: get("AP_APP_SOURCE_PASSWORD", ""),
+		sourceSSH:      get("AP_APP_SOURCE_SSH_URL", ""),
 	}
 }
 
@@ -339,6 +348,10 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	appSource, err := appSourceConfig(cfg)
+	if err != nil {
+		return err
+	}
 
 	st, err := store.Open(cfg.dbPath)
 	if err != nil {
@@ -372,6 +385,8 @@ func run(log *slog.Logger) error {
 		Services: services,
 		GitHub:   githubApp,
 		PDSLogin: pdsLogin,
+
+		AppSource: appSource,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -393,6 +408,11 @@ func run(log *slog.Logger) error {
 	go func() {
 		srv.RunPDSLogins(ctx)
 		close(pdsLoginsDone)
+	}()
+	appSourceDone := make(chan struct{})
+	go func() {
+		srv.RunAppSource(ctx)
+		close(appSourceDone)
 	}()
 	sweeperDone := make(chan struct{})
 	go func() {
@@ -438,6 +458,7 @@ func run(log *slog.Logger) error {
 	srv.WaitBackground()
 	<-senderDone
 	<-sweeperDone
+	<-appSourceDone
 	<-botDone
 	return err
 }
@@ -511,6 +532,35 @@ func pdsLoginConfig(cfg config, bot *provider.Telegram, viewers []string) (serve
 		return server.PDSLoginConfig{}, errors.New("AP_PDS_LOGIN_IDENTITY needs the Telegram bot to answer commands (AP_TELEGRAM_BOT_TOKEN, AP_TELEGRAM_COMMANDS and the owner's user id)")
 	}
 	return server.PDSLoginConfig{Identity: id, Bot: bot}, nil
+}
+
+// appSourceConfig turns on Git repositories for the source of people's apps
+// (docs/app-source.md). All of its settings or none.
+func appSourceConfig(cfg config) (server.AppSourceConfig, error) {
+	set := 0
+	for _, v := range []string{cfg.sourceKnot, cfg.sourcePDS, cfg.sourceAccount, cfg.sourcePassword, cfg.sourceSSH} {
+		if v != "" {
+			set++
+		}
+	}
+	switch {
+	case set == 0:
+		return server.AppSourceConfig{}, nil
+	case set < 5:
+		return server.AppSourceConfig{}, errors.New("set all of AP_APP_SOURCE_KNOT_URL, _PDS_URL, _ACCOUNT, _PASSWORD and _SSH_URL, or none")
+	case cfg.inboxIdentity == "":
+		return server.AppSourceConfig{}, errors.New("AP_APP_SOURCE_* needs the Telegram inbox (AP_INBOX_IDENTITY)")
+	}
+	pds := strings.TrimRight(cfg.sourcePDS, "/")
+	// Without a time limit of its own: knot.Client sets one for each call.
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return server.AppSourceConfig{
+		SSHURL: cfg.sourceSSH,
+		Repos: &knot.Client{KnotURL: strings.TrimRight(cfg.sourceKnot, "/"), PDSURL: pds,
+			Account: cfg.sourceAccount, Password: cfg.sourcePassword, HTTP: client},
+		// The PDS knows its own accounts' handles and asks Bluesky for the rest.
+		ResolveHandle: (&bluesky.Client{BaseURL: pds, HTTP: client}).ResolveHandle,
+	}, nil
 }
 
 type objectStorage struct {
